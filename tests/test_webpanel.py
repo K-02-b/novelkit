@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import re
@@ -24,7 +23,6 @@ import tempfile
 import time
 import traceback
 from pathlib import Path
-from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -40,7 +38,7 @@ from services import library as lib  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import glossary_edit as glossary_edit_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
-from novelkit import text as nktext  # noqa: E402
+from novelkit import storage, text as nktext  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -639,6 +637,39 @@ def test_editor_save_backs_up_and_is_atomic() -> None:
         expect(result["chars"] == len("Rewritten.\n"), str(result))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_row_edit_preserves_untouched_text_and_requires_version() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder)
+        origin, target = work / "1_origin.txt", work / "1_translated.txt"
+        origin.write_text("门开了。\n风停了。\n门开了。", encoding="utf-8")
+        original = b" The door opened. \r\n\r\nThe wind stopped.\r\nThe door opened.\r\n"
+        target.write_bytes(original)
+        revision = storage.version(work, 1)
+        for row, text, version in [(None, "a", revision), (True, "a", revision),
+                                   (0, "a", revision), (4, "a", revision),
+                                   (1, "a", None), (1, "  ", revision)]:
+            try:
+                editor_service.save_translation_row(work, 1, row, text, version)
+                raise AssertionError("非法选择未被拒绝")
+            except editor_service.EditorError:
+                pass
+        same = editor_service.save_translation_row(work, 1, 1, "The door opened.", revision)
+        expect(not same["changed"] and not same["backup"])
+        result = editor_service.save_translation_row(work, 1, 3, "It opened.\nAgain.", revision)
+        expected = b" The door opened. \r\n\r\nThe wind stopped.\r\nIt opened.\r\n\r\nAgain.\r\n"
+        expect(target.read_bytes() == expected)
+        expect((work / result["backup"]).read_bytes() == original)
+        expect(result["version"] == storage.version(work, 1) != revision)
+        for version in [revision, result["version"]]:
+            if version != revision:
+                origin.write_text("修订后的中文。", encoding="utf-8")
+            try:
+                editor_service.save_translation_row(work, 1, 1, "Overwritten.", version)
+                raise AssertionError("过期行号覆盖了新内容")
+            except storage.Conflict:
+                expect(target.read_bytes() == expected)
 
 
 def test_editor_creates_new_chapter_and_reports_unchanged() -> None:
@@ -1971,6 +2002,7 @@ def main() -> int:
         ("对齐: 不丢不重", test_alignment_covers_everything_exactly_once),
         ("对齐: 极端输入不崩", test_alignment_handles_pathological_input),
         ("编辑: 写前备份 + 原子替换", test_editor_save_backs_up_and_is_atomic),
+        ("编辑: 单行校稿保护重复段、换行与版本", test_row_edit_preserves_untouched_text_and_requires_version),
         ("编辑: 新建章节 / 未修改识别", test_editor_creates_new_chapter_and_reports_unchanged),
         ("编辑: 新建拒绝覆盖已有章节", test_editor_create_refuses_to_overwrite_existing),
         ("编辑: 删除本章并备份", test_editor_delete_chapter_backs_up),

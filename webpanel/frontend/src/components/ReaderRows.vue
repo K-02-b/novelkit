@@ -1,6 +1,6 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount, computed, nextTick } from 'vue'
-import { MessageSquareText, X } from '@lucide/vue'
+import { MessageSquareText, X, Check } from '@lucide/vue'
 import { cleanSelection } from '../text'
 import Passage from './Passage.vue'
 const props = defineProps({
@@ -10,10 +10,12 @@ const props = defineProps({
   matcher: Object,
   chosen: Set,
   picking: Boolean,
-  fresh: Set,
+  changes: Map,
+  comparing: Boolean,
+  selectable: Boolean,
   size: Number,
 })
-const emit = defineEmits(['toggle', 'matches'])
+const emit = defineEmits(['toggle', 'matches', 'selection'])
 const body = ref(null)
 const tip = ref(null)
 const bubble = ref(null)
@@ -44,7 +46,19 @@ async function show(e, item, pinned = false) {
   position.value = { left: x + 'px', top: y + 'px' }
 }
 function onKey(e) {
-  if (e.key === 'Escape') dismiss()
+  if (e.key === 'Escape' && tip.value) {
+    e.preventDefault()
+    dismiss()
+  }
+}
+function selectionChanged() {
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed) return emit('selection', '')
+  const root = selection.getRangeAt(0).commonAncestorContainer
+  const element = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement
+  if (!body.value.contains(element) || !element?.closest('.zh p')) return emit('selection', '')
+  const text = selection.toString().trim()
+  emit('selection', /[\u3400-\u9fff]/.test(text) && !text.includes('\n') ? text : '')
 }
 function cleanCopy(event) {
   const selection = window.getSelection()
@@ -82,7 +96,28 @@ function jump(step) {
   hit.scrollIntoView({ block: 'center' })
   emit('matches', active.value + 1, matches.length)
 }
-defineExpose({ jump })
+function locate(number) {
+  body.value?.querySelector(`[data-row="${number}"]`)?.scrollIntoView({ block: 'center' })
+}
+// Store a visible row and its offset, not the whole chapter or a page height
+// that changes as the controls open and close.
+function anchor() {
+  const container = body.value
+  if (!container || container.getBoundingClientRect().top > 120) return
+  const row = [...container.children].find((el) => el.getBoundingClientRect().bottom > 100)
+  if (row) return { number: Number(row.dataset.row), top: row.getBoundingClientRect().top }
+}
+function restore(point) {
+  if (!point) return
+  const row = body.value?.children[point.number - 1]
+  if (row) window.scrollBy(0, row.getBoundingClientRect().top - point.top)
+}
+function showAbove(number, bottom) {
+  const rect = body.value?.children[number - 1]?.getBoundingClientRect()
+  if (rect && rect.bottom > bottom - 8 && rect.top > 100)
+    window.scrollBy(0, Math.min(rect.bottom - bottom + 8, rect.top - 100))
+}
+defineExpose({ jump, locate, anchor, restore, showAbove })
 watch(() => [props.rows, props.query, props.mode, props.matcher], resetMatches, { flush: 'post' })
 const events = [
   ['click', dismiss],
@@ -92,15 +127,19 @@ const events = [
 ]
 onMounted(() => {
   resetMatches()
+  document.addEventListener('selectionchange', selectionChanged)
   events.forEach((args) => window.addEventListener(...args))
 })
-onBeforeUnmount(() => events.forEach((args) => window.removeEventListener(...args)))
+onBeforeUnmount(() => {
+  document.removeEventListener('selectionchange', selectionChanged)
+  events.forEach((args) => window.removeEventListener(...args))
+})
 </script>
 <template>
   <div
     id="reader-body"
     ref="body"
-    :class="['reader-body', mode]"
+    :class="['reader-body', mode, { picking }]"
     :style="{ '--size': size + 'px' }"
     @copy="cleanCopy"
   >
@@ -108,19 +147,25 @@ onBeforeUnmount(() => events.forEach((args) => window.removeEventListener(...arg
       v-for="(row, i) in rows"
       :key="i"
       class="parallel"
-      :class="{ picked: chosen.has(i + 1), fresh: fresh.has(i) }"
+      :class="{ picked: chosen.has(i + 1), fresh: changes.has(i + 1) }"
       :data-row="i + 1"
     >
       <div class="gutter">
-        <label v-if="picking && row.zh_parts.length" class="pick" :title="'选择第 ' + (i + 1) + ' 行'">
+        <label
+          v-if="selectable && row.zh_parts.length"
+          class="pick"
+          :title="'选择第 ' + (i + 1) + ' 行进行校稿'"
+        >
           <input
             type="checkbox"
             :aria-label="'选择第 ' + (i + 1) + ' 行'"
             :checked="chosen.has(i + 1)"
             @change="$emit('toggle', i + 1)"
           />
+          <span>{{ i + 1 }}</span>
+          <Check v-if="chosen.has(i + 1)" :size="12" />
         </label>
-        <span>{{ i + 1 }}</span>
+        <span v-else>{{ i + 1 }}</span>
         <button
           v-if="row.note"
           class="note ghost icon"
@@ -134,6 +179,10 @@ onBeforeUnmount(() => events.forEach((args) => window.removeEventListener(...arg
         </button>
       </div>
       <div v-for="side of sides" :class="['passage', side]" :key="side">
+        <div v-if="side === 'en' && comparing && changes.has(i + 1)" class="old-text">
+          <small>{{ changes.get(i + 1) == null ? '原文分组已改变，请核对上下段' : '修改前' }}</small>
+          <p v-if="changes.get(i + 1) != null">{{ changes.get(i + 1) || '此行无译文' }}</p>
+        </div>
         <Passage
           v-for="(text, j) of row[side + '_parts']"
           :key="j"

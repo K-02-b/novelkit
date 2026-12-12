@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import {
   BookOpen,
   BookA,
@@ -27,6 +27,15 @@ import JobLog from './components/JobLog.vue'
 const route = useRoute()
 const work = computed(() => route.params.work)
 const drawer = ref(false)
+const openNav = ref(null)
+const closeNav = ref(null)
+const wide = window.matchMedia('(min-width: 961px)')
+function syncDrawer() {
+  if (wide.matches) drawer.value = false
+}
+watch(drawer, (visible) => {
+  if (!wide.matches) nextTick(() => (visible ? closeNav : openNav).value?.focus({ preventScroll: true }))
+})
 const light = usePreference('light', false)
 watch(light, (v) => (document.documentElement.dataset.theme = v ? 'light' : 'dark'), { immediate: true })
 watch(
@@ -50,9 +59,13 @@ onMounted(() => {
       workspace.tools = data.tools
     })
     .catch(report)
+  wide.addEventListener('change', syncDrawer)
   window.addEventListener('keydown', closeMenu)
 })
-onUnmounted(() => window.removeEventListener('keydown', closeMenu))
+onUnmounted(() => {
+  wide.removeEventListener('change', syncDrawer)
+  window.removeEventListener('keydown', closeMenu)
+})
 const tabs = [
   ['reader', Languages, '中英对照'],
   ['glossary', BookA, '术语库'],
@@ -62,12 +75,19 @@ const tabs = [
 <template>
   <a class="skip" href="#content" @click.prevent="$refs.content.focus()">跳至正文</a>
   <div v-if="drawer" class="backdrop" @click="drawer = false"></div>
-  <aside id="sidebar" class="sidebar" :class="{ open: drawer }">
+  <aside aria-label="工作台导航" id="sidebar" class="sidebar" :class="{ open: drawer }">
     <div class="brand row">
       <RouterLink to="/overview" class="row"
         ><span class="logo"><BookOpen :size="22" /></span>NovelKit</RouterLink
       >
-      <button class="mobile-only icon ghost" aria-label="关闭导航" @click="drawer = false"><X /></button>
+      <button
+        ref="closeNav"
+        class="mobile-only icon ghost"
+        aria-label="关闭导航"
+        @click="drawer = false"
+      >
+        <X />
+      </button>
     </div>
     <nav class="side-nav" aria-label="主导航" @click="drawer = false">
       <RouterLink to="/overview"><Library />作品概览</RouterLink>
@@ -113,11 +133,12 @@ const tabs = [
       <a v-if="workspace.health.auth_required" href="/logout"><LogOut />退出登录</a>
     </div>
   </aside>
-  <div class="stage">
+  <div class="stage" :inert="drawer">
     <header class="topbar">
       <div class="row tight flex truncate">
         <button
           class="mobile-only ghost icon"
+          ref="openNav"
           aria-label="打开导航"
           aria-controls="sidebar"
           :aria-expanded="drawer"
@@ -152,7 +173,7 @@ const tabs = [
       /></RouterView>
     </main>
   </div>
-  <div class="notices" aria-live="polite">
+  <div class="notices" aria-live="polite" :inert="drawer">
     <button
       v-for="item in notices"
       :key="item.id"

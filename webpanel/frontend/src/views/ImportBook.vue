@@ -1,8 +1,18 @@
 <script setup>
-import { ref, computed, shallowRef, onBeforeUnmount } from 'vue'
+import { ref, computed, shallowRef, onBeforeUnmount, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { UploadCloud, FileText, Check, ChevronDown, RotateCcw } from '@lucide/vue'
-import { notify, remove, post, refreshWorks, fileData } from '../api'
+import { UploadCloud, FileText, Check, ChevronDown, RotateCcw, Search, ArrowRight } from '@lucide/vue'
+import {
+  notify,
+  remove,
+  post,
+  refreshWorks,
+  fileData,
+  workspace,
+  request,
+  workPath,
+  useLoader,
+} from '../api'
 import { suggestedSelection, bookRoute } from '../book'
 import LoadingState from '../components/LoadingState.vue'
 const router = useRouter()
@@ -15,10 +25,62 @@ const work = ref('')
 const intro = ref(null)
 const start = ref(1)
 const overwrite = ref(false)
+const query = ref('')
 const picked = ref(new Set())
 const preview = ref(null)
 const selected = computed(() => [...picked.value].filter((i) => i !== intro.value))
 const eligible = computed(() => scan.value?.items.filter((i) => !i.empty) || [])
+const matches = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return (
+    scan.value?.items.filter(
+      (item) =>
+        !q || item.title.toLowerCase().includes(q) || String(item.chapter_number ?? '').includes(q),
+    ) ?? []
+  )
+})
+const range = computed(() => {
+  if (!selected.value.length || !Number.isSafeInteger(start.value)) return ''
+  return selected.value.length === 1
+    ? '第 ' + start.value + ' 章'
+    : '第 ' + start.value + ' 至 ' + (start.value + selected.value.length - 1) + ' 章'
+})
+const existing = computed(() => workspace.works.find((w) => w.name === work.value))
+const inventory = ref(null)
+const lookup = useLoader()
+watch(existing, (current) => {
+  inventory.value = null
+  overwrite.value = false
+  lookup.load(
+    (signal) => (current ? request(workPath(current.name, '/inventory'), { signal }) : null),
+    (data) => {
+      inventory.value = data
+    },
+  )
+})
+const overlaps = computed(() => {
+  if (!inventory.value) return []
+  const missing = new Set(inventory.value.missing_origin)
+  return inventory.value.numbers.filter(
+    (n) =>
+      !missing.has(n) &&
+      ((n === 0 && intro.value != null) ||
+        (n >= start.value && n < start.value + selected.value.length)),
+  )
+})
+watch([start, intro, picked], () => {
+  overwrite.value = false
+})
+function append() {
+  intro.value = null
+  start.value = inventory.value.next_number
+}
+function selectMatches() {
+  picked.value = new Set([
+    ...picked.value,
+    ...matches.value.filter((i) => !i.empty && i.index !== intro.value).map((i) => i.index),
+  ])
+}
 let disposed = false
 function discard(id) {
   if (id) remove('/api/import/epub/' + id, {}, { keepalive: true }).catch(() => {})
@@ -28,6 +90,7 @@ function reset() {
   scan.value = null
   error.value = ''
   preview.value = null
+  query.value = ''
   overwrite.value = false
   start.value = 1
 }
@@ -82,7 +145,7 @@ async function upload(file) {
   }
 }
 async function submit() {
-  if (committing.value || !selected.value.length) return
+  if (committing.value || !selected.value.length || (overlaps.value.length && !overwrite.value)) return
   if (
     overwrite.value &&
     !confirm(`确认覆盖《${work.value}》中的同名原文？已存在的译文仍会保留，请在导入后核对。`)
@@ -122,7 +185,7 @@ function fileChanged(event) {
 <template>
   <div class="title-row">
     <p class="eyebrow">IMPORT</p>
-    <h1>导入 EPUB</h1>
+    <h1>导入中文 EPUB</h1>
   </div>
   <p class="intro">
     选择文件后会上传到当前面板服务器进行解析。确认导入后才会写入作品目录。请只处理自己拥有版权或已获授权的文件。
@@ -148,6 +211,10 @@ function fileChanged(event) {
       <UploadCloud :size="40" /><strong>点击选择或拖入 EPUB 文件</strong><span>单个文件最多 71 MiB</span>
     </button>
     <p class="alert" v-if="error" role="alert">{{ error }}</p>
+    <p class="row wrap tight import-switch">
+      想用英文小说作参考？
+      <RouterLink class="text-link" to="/styles?add=1">添加英文 TXT 或 EPUB <ArrowRight /></RouterLink>
+    </p>
   </div>
   <form v-else @submit.prevent="submit">
     <fieldset :disabled="committing" class="stack">
@@ -176,7 +243,21 @@ function fileChanged(event) {
               class="numeric"
           /></label>
         </div>
-        <label class="check"><input type="checkbox" v-model="overwrite" />备份后覆盖同名原文</label>
+        <div v-if="existing" class="stack tight">
+          <div class="row wrap">
+            <p class="quiet">已存在同名作品。可更改作品名称，或接着上次的章节导入。</p>
+            <button type="button" class="small" v-if="inventory" @click="append">
+              从第 {{ inventory.next_number }} 章续接，不导入简介
+            </button>
+          </div>
+          <p class="alert" v-if="overlaps.length" role="alert">
+            将覆盖 {{ overlaps.length }} 章原文，已有译文仍会保留。请先确认章号。
+          </p>
+          <p v-if="lookup.error.value" class="alert">{{ lookup.error.value }}</p>
+          <label v-if="overlaps.length" class="check"
+            ><input type="checkbox" v-model="overwrite" />备份后覆盖同名原文</label
+          >
+        </div>
       </section>
       <section class="card section stack">
         <div class="row wrap between">
@@ -193,8 +274,27 @@ function fileChanged(event) {
         <p class="muted">
           按书内阅读顺序连续编号。默认跳过目录、空白页和阅读顺序之外的附加文件。点击标题可展开预览。
         </p>
+        <div class="row wrap" v-if="scan.items.length > 8">
+          <label class="search flex"
+            ><Search /><input
+              type="search"
+              v-model="query"
+              aria-label="查找导入章节"
+              placeholder="查找章节标题或章号"
+          /></label>
+          <button
+            type="button"
+            class="small"
+            v-if="query"
+            :disabled="!matches.length"
+            @click="selectMatches"
+          >
+            加选搜索结果
+          </button>
+        </div>
         <div class="scan-list">
-          <div v-for="item of scan.items" :key="item.index" class="scan-row">
+          <p v-if="!matches.length" class="empty">没有找到该章节</p>
+          <div v-for="item of matches" :key="item.index" class="scan-row">
             <div class="row">
               <input
                 type="checkbox"
@@ -227,9 +327,19 @@ function fileChanged(event) {
         <p class="alert" v-if="error" role="alert">{{ error }}</p>
         <div class="row wrap between">
           <span class="muted"
-            >已选正文 {{ selected.length }} 章{{ intro !== null ? '，另含简介' : '' }}</span
+            >已选正文 {{ selected.length }} 章{{ intro !== null ? '，另含简介' : ''
+            }}{{ range ? ' · ' + range : '' }}</span
           >
-          <button class="primary" :disabled="!selected.length || !work || committing">
+          <button
+            class="primary"
+            :disabled="
+              !selected.length ||
+              !work ||
+              committing ||
+              lookup.busy.value ||
+              (!!overlaps.length && !overwrite)
+            "
+          >
             <Check />{{ committing ? '正在导入…' : '确认导入' }}
           </button>
         </div>

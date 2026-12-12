@@ -219,6 +219,7 @@ def api_health(handler, match, body, query) -> None:
         "workspace_root": str(library.workspace_root()),
         "auth_required": bool(AUTH_TOKEN),
         "tool_proxy": bool(TOOL_PROXY_ENABLED),
+        "sample_available": works_service.has_sample(),
         "job": jobs_service.latest(),
     })
 
@@ -738,6 +739,17 @@ def api_style_preview(handler, match, body, query) -> None:
                              "warnings": chosen.warnings, "block": chosen.block})
 
 
+@storage.locked()
+def api_sample(handler, match, body, query) -> None:
+    try:
+        result = works_service.import_sample(library.workspace_root())
+    except FileExistsError:
+        return _error(handler, "工作区已有同名目录，示例未导入。请刷新作品概览。", 409)
+    except works_service.WorkError as exc:
+        return _error(handler, str(exc))
+    _json_response(handler, result)
+
+
 def api_epub_scan(handler, match, body, query) -> None:
     payload = str(body.get("data") or "")
     if not payload:
@@ -808,6 +820,19 @@ def api_chapter_text(handler, match, body, query) -> None:
                              f"{number}_{side}.txt"})
 
 
+def api_translation_row(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    try:
+        result = editor_service.save_translation_row(
+            work, int(match.group("num")), body.get("row"), body.get("text"), body.get("version")
+        )
+    except editor_service.EditorError as exc:
+        return _error(handler, str(exc), 400)
+    _json_response(handler, result)
+
+
 @storage.locked()
 def api_chapter_save(handler, match, body, query) -> None:
     """保存一章原文或译文（写前自动备份到 .backups/）。"""
@@ -856,6 +881,7 @@ ROUTES: List[Route] = [
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/inventory$"), api_chapter_inventory),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/text/(?P<num>\d+)$"), api_chapter_text),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/text/(?P<num>\d+)$"), api_chapter_save),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/chapter/(?P<num>\d+)/row$"), api_translation_row),
     ("DELETE", re.compile(r"^/api/works/(?P<work>[^/]+)/chapter/(?P<num>\d+)$"), api_chapter_delete),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/translate$"), api_translate),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/retranslate$"), api_retranslate),
@@ -879,6 +905,7 @@ ROUTES: List[Route] = [
     ("POST", re.compile(r"^/api/settings/credentials$"), api_credentials_save),
     ("POST", re.compile(r"^/api/settings/credentials/verify$"), api_credentials_verify),
     ("DELETE", re.compile(r"^/api/import/epub/(?P<scan>[a-f0-9]+)$"), api_epub_discard),
+    ("POST", re.compile(r"^/api/import/sample$"), api_sample),
     ("POST", re.compile(r"^/api/import/epub/scan$"), api_epub_scan),
     ("POST", re.compile(r"^/api/import/epub/commit$"), api_epub_commit),
 ]
@@ -972,6 +999,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 if not 0 < length <= 8192:
                     raise ValueError
                 query = parse_qs(self.rfile.read(length).decode("utf-8"))
+                self._body_pending = False
             except ValueError:
                 self.close_connection = True
                 _error(self, "登录表单无效")
@@ -1039,7 +1067,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             return b""
         if length > MAX_BODY:
             raise ValueError("请求体过大")
-        return self.rfile.read(length)
+        raw = self.rfile.read(length)
+        self._body_pending = len(raw) != length
+        return raw
 
     # -- 外部工具反代 -------------------------------------------------------
 
@@ -1124,7 +1154,15 @@ class PanelHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def end_headers(self) -> None:
+        # An early response (for example a login challenge) may leave the
+        # submitted body unread. It must not become the next HTTP request.
+        if getattr(self, "_body_pending", False):
+            self.send_header("Connection", "close")
+        super().end_headers()
+
     def _dispatch(self, method: str) -> None:
+        self._body_pending = method in ("POST", "DELETE")
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
@@ -1149,6 +1187,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return _error(self, "Content-Type 必须是 application/json", 415)
                 try:
                     body = self._read_body()
+                    self._body_pending = False
                 except ValueError as exc:
                     return _error(self, str(exc), 413 if "过大" in str(exc) else 400)
             # 同一个路径可能同时注册了 GET 与 POST（例如 /api/settings/credentials）。

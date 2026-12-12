@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { splitTags } from '../styleRefs'
+import { splitTags, uniqueTags, hasTag } from '../styleRefs'
 const value = defineModel({ type: String, required: true })
 const props = defineProps({
   tags: { type: Array, default: () => [] },
@@ -8,28 +8,24 @@ const props = defineProps({
 })
 const selected = computed(() => splitTags(value.value))
 const choices = computed(() =>
-  [
-    ...new Set([
-      ...props.tags,
-      ...selected.value,
-      '奇幻',
-      '升级流',
-      'LitRPG',
-      '都市',
-      '悬疑',
-      '言情',
-      '科幻',
-    ]),
-  ].slice(0, 12),
+  uniqueTags([
+    ...props.tags,
+    ...selected.value,
+    '奇幻',
+    '升级流',
+    'LitRPG',
+    '都市',
+    '悬疑',
+    '言情',
+    '科幻',
+  ]).slice(0, 12),
 )
 function active(tag) {
-  return selected.value.some((t) => t.toLowerCase() === tag.toLowerCase())
+  return hasTag(selected.value, tag)
 }
 function toggle(tag) {
   value.value = (
-    active(tag)
-      ? selected.value.filter((t) => t.toLowerCase() !== tag.toLowerCase())
-      : [...selected.value, tag]
+    active(tag) ? selected.value.filter((t) => !hasTag([t], tag)) : [...selected.value, tag]
   ).join('，')
 }
 </script>

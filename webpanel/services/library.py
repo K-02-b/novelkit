@@ -141,6 +141,7 @@ def work_summary(work_dir: Path, root: Optional[Path] = None) -> Dict[str, Any]:
         "conflicts": len(conflicts),
         "blocked_conflicts": len([c for c in conflicts if c.get("action") == "ignored"]),
         "next_pending": pending[0] if pending else None,
+        "first_translated": next((n for n in origins if n in translated_set), None),
         "has_local_prompt": any((work_dir / n).exists()
                                 for n in (nkconfig.WORK_PROMPT_FILENAME, "提示词.txt")),
         "has_tracker": (work_dir / "global_glossary_tracker.json").exists(),

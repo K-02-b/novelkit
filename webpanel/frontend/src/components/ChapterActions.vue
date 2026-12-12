@@ -1,34 +1,74 @@
 <script setup>
-import { ref, reactive, computed, watch, onScopeDispose } from 'vue'
+import { ref, reactive, computed, watch, onScopeDispose, onMounted } from 'vue'
 import {
-  ChevronDown,
-  Sparkles,
   NotebookPen,
+  RefreshCw,
+  Sparkles,
   Languages,
   ListChecks,
   Trash2,
   Plus,
   PencilLine,
   Save,
+  X,
+  SlidersHorizontal,
+  Ellipsis,
+  BookPlus,
+  LoaderCircle,
+  ArrowUp,
+  LocateFixed,
+  Check,
 } from '@lucide/vue'
-import { notify, report, request, workPath, post, usePreference, useLoader } from '../api'
-import { running, startJob } from '../jobs'
-import { bookRoute, glossaryRows } from '../book'
+import { useRouter } from 'vue-router'
+import { report, request, workPath, post, usePreference, useLoader } from '../api'
+import { running, startJob, job, finished } from '../jobs'
+import { bookRoute, glossaryRows, chapterTitle } from '../book'
+import StyleLink from './StyleLink.vue'
+import ModelDialog from './ModelDialog.vue'
+const router = useRouter()
 const props = defineProps({ work: String, chapter: Object, disabled: Boolean })
-const emit = defineEmits(['add', 'delete'])
+const emit = defineEmits(['add', 'delete', 'edit', 'locate', 'refresh'])
 const selected = defineModel('selected', { type: Set, required: true })
 const picking = defineModel('picking', { type: Boolean, required: true })
-const open = usePreference('actionsOpen', !window.matchMedia('(max-width:720px)').matches)
+const options = ref(null)
+const more = ref(null)
+const model = ref(null)
+const actions = ref(null)
+const outside = ref(false)
+const scopeNames = { all: '前后文择优', past: '只查前文', future: '只查后文' }
 const rag = usePreference('rag', true)
 const ragScope = usePreference('ragScope', 'all')
 const ragAsk = usePreference('ragAsk', true)
 const ignoreDraft = ref(false)
 const rebuild = ref(false)
 const pending = ref(false)
-const needsKey = ref(false)
+const activeJob = computed(
+  () => job.current?.work === props.work && job.current.chapter === props.chapter.num,
+)
+let observer
+function key(e) {
+  if (
+    picking.value &&
+    e.key === 'Escape' &&
+    !e.defaultPrevented &&
+    !e.isComposing &&
+    !document.querySelector('dialog[open], .tooltip, .sidebar.open') &&
+    !e.target.matches('input:not([type=checkbox]), textarea, select')
+  )
+    picking.value = false
+}
+onMounted(() => {
+  observer = new IntersectionObserver(([entry]) => {
+    outside.value = entry.boundingClientRect.bottom <= 0
+  })
+  observer.observe(actions.value)
+  window.addEventListener('keydown', key)
+})
 let disposed = false
 onScopeDispose(() => {
   disposed = true
+  observer?.disconnect()
+  window.removeEventListener('keydown', key)
 })
 const canRefine = computed(() => props.chapter.en_paragraphs > 0 && props.chapter.zh_paragraphs > 0)
 const disabled = computed(() => pending.value || running.value || props.disabled)
@@ -41,6 +81,8 @@ const snippets = reactive({})
 const saved = reactive({})
 const snippetTab = ref('translate')
 const saving = ref(false)
+const promptFailure = ref('')
+const closing = ref(false)
 let queue = Promise.resolve()
 function fetchPrompts() {
   load(
@@ -65,6 +107,7 @@ function savePrompt(kind) {
       try {
         await post(path, { kind, text: snapshot })
         saved[kind] = snapshot
+        promptFailure.value = ''
       } finally {
         saving.value = false
       }
@@ -72,7 +115,50 @@ function savePrompt(kind) {
   return queue
 }
 function saveCurrent() {
-  savePrompt(snippetTab.value).catch(report)
+  savePrompt(snippetTab.value).catch((e) => {
+    promptFailure.value = e.message
+  })
+}
+async function closeOptions() {
+  if (closing.value) return false
+  closing.value = true
+  try {
+    for (const { id } of kinds.value) {
+      if (snippets[id] !== saved[id]) snippetTab.value = id
+      await savePrompt(id)
+    }
+    promptFailure.value = ''
+    options.value?.close()
+    return !disposed
+  } catch (e) {
+    promptFailure.value = e.message
+    return false
+  } finally {
+    closing.value = false
+  }
+}
+function discardPrompt() {
+  if (!confirm('放弃未能保存的补充提示词吗？')) return
+  Object.assign(snippets, saved)
+  promptFailure.value = ''
+  options.value.close()
+}
+async function changeStyle() {
+  if (await closeOptions())
+    router.push({ name: 'styles', query: { work: props.work, chapter: props.chapter.num } })
+}
+function showOptions() {
+  more.value.close()
+  snippetTab.value = canRefine.value ? 'refine' : 'translate'
+  options.value.showModal()
+}
+function manage(action) {
+  more.value.close()
+  emit(action)
+}
+function showLog() {
+  job.expanded = true
+  window.scrollTo({ top: 0 })
 }
 function reset() {
   selected.value = new Set()
@@ -81,6 +167,9 @@ function reset() {
   rebuild.value = false
 }
 watch(() => props.chapter.version, reset)
+watch(finished, (meta) => {
+  if (meta.work === props.work && meta.chapter === props.chapter.num && meta.state === 'done') reset()
+})
 watch(picking, (enabled) => {
   if (!enabled) selected.value = new Set()
 })
@@ -90,39 +179,46 @@ async function run(kind) {
   const { num, version, has_translated } = props.chapter
   const translating = kind === 'translate'
   const rows = [...selected.value].sort((a, b) => a - b)
+  const pickingAtClick = picking.value
+  const isCurrent = () =>
+    !disposed &&
+    props.chapter.version === version &&
+    picking.value === pickingAtClick &&
+    rows.length === selected.value.size &&
+    rows.every((row) => selected.value.has(row))
   if (kind === 'retranslate' && !rows.length) return
-  const scope = rows.length ? `选中的 ${rows.length} 段` : '整章'
-  if (translating && (has_translated || rebuild.value)) {
-    if (
-      !confirm(
-        '确定翻译整章？' +
-          (has_translated ? '将备份并替换现有译文。' : '') +
-          (rebuild.value ? '会重建本章自动生成的术语。' : ''),
-      )
-    )
-      return
-  } else if (
-    !translating &&
-    !confirm(`确定${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`)
-  )
-    return
-  const body = {
-    chapter: num,
-    version,
-    rag: rag.value,
-    rag_scope: ragScope.value,
-    rag_ask: ragAsk.value,
-  }
-  if (translating) Object.assign(body, { force: has_translated, rebuild_glossary: rebuild.value })
-  else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
+  if (picking.value && (translating || !rows.length)) return
+  if (more.value.open) more.value.close()
   pending.value = true
   try {
+    if (!(await model.value.ensure()) || !isCurrent()) return
+    const scope = rows.length ? `选中的 ${rows.length} 段` : '整章'
+    if (translating && (has_translated || rebuild.value)) {
+      if (
+        !confirm(
+          '确定翻译整章？' +
+            (has_translated ? '将备份并替换现有译文。' : '') +
+            (rebuild.value ? '会重建本章自动生成的术语。' : ''),
+        )
+      )
+        return
+    } else if (
+      !translating &&
+      !confirm(`确定${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`)
+    )
+      return
+    const body = {
+      chapter: num,
+      version,
+      rag: rag.value,
+      rag_scope: ragScope.value,
+      rag_ask: ragAsk.value,
+    }
+    if (translating) Object.assign(body, { force: has_translated, rebuild_glossary: rebuild.value })
+    else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
     await savePrompt(kind)
-    const credentials = await request('/api/settings/credentials')
-    if (disposed || props.chapter.version !== version) return
-    needsKey.value = !credentials.keys.API_KEY.configured
-    if (needsKey.value) return
-    if (await startJob(props.work, kind, body)) reset()
+    if (!isCurrent()) return
+    await startJob(props.work, kind, body)
   } catch (e) {
     report(e)
   } finally {
@@ -131,103 +227,221 @@ async function run(kind) {
 }
 </script>
 <template>
-  <section class="card actions">
-    <div class="row between wrap tight">
-      <button class="ghost action-toggle" :aria-expanded="open" @click="open = !open">
-        <ChevronDown :class="{ flip: open }" />本章操作 <small v-if="count">已选 {{ count }} 段</small>
-      </button>
-      <div class="row wrap tight">
+  <section ref="actions" class="card actions" aria-label="本章操作">
+    <div class="row wrap between action-line">
+      <div class="row tight action-main">
+        <template v-if="canRefine">
+          <button
+            :class="{ primary: !picking }"
+            :aria-pressed="picking"
+            :disabled="disabled"
+            @click="picking = !picking"
+          >
+            <ListChecks />{{ picking ? '退出选择' : '选择段落' }}
+          </button>
+          <button v-if="!picking" :disabled="disabled" @click="run('refine')">
+            <Sparkles />精修整章
+          </button>
+          <small v-else>勾选左侧行号进行校稿</small>
+        </template>
+        <button
+          v-else-if="chapter.zh_paragraphs"
+          class="primary"
+          :disabled="disabled"
+          @click="run('translate')"
+        >
+          <Languages />翻译本章
+        </button>
         <RouterLink
-          class="button small ghost"
-          :to="{ name: 'styles', query: { work, chapter: chapter.num } }"
-          ><NotebookPen />文风参考</RouterLink
+          v-else
+          class="button primary"
+          :to="{ ...bookRoute(work, 'edit', chapter.num), query: { side: 'origin' } }"
         >
-        <button class="ghost small" @click="$emit('add')"><Plus />指定术语</button>
-        <RouterLink class="button small ghost" :to="bookRoute(work, 'edit', chapter.num)"
-          ><PencilLine />编辑本章</RouterLink
+          <PencilLine />补充原文
+        </RouterLink>
+      </div>
+      <div class="row tight action-options">
+        <StyleLink :work="work" :chapter="chapter" />
+        <button class="small ghost" aria-label="翻译选项" aria-haspopup="dialog" @click="showOptions">
+          <SlidersHorizontal />翻译选项<span class="option-hint">{{
+            rag ? scopeNames[ragScope] : '检索已关'
+          }}</span>
+        </button>
+        <button
+          class="icon ghost"
+          aria-label="更多操作"
+          title="更多操作"
+          aria-haspopup="dialog"
+          @click="more.showModal()"
         >
-        <button class="small danger ghost" :disabled="disabled" @click="$emit('delete')">
-          <Trash2 />删除本章
+          <Ellipsis />
         </button>
       </div>
     </div>
-    <div v-show="open" class="action-inner stack">
-      <div class="row wrap">
-        <button class="primary" :disabled="disabled || !chapter.zh_paragraphs" @click="run('translate')">
-          <Languages />{{ chapter.has_translated ? '重新翻译本章' : '翻译本章' }}
-        </button>
-        <label class="check" title="让模型提名关键词，再检索其他章节中的相关段落"
-          ><input type="checkbox" v-model="rag" />跨章检索 RAG</label
-        >
-        <select v-if="rag" class="rag-scope" aria-label="检索范围" v-model="ragScope">
-          <option value="all">前后文择优</option>
-          <option value="past">只查前文</option>
-          <option value="future">只查后文</option>
-        </select>
-        <label v-if="rag" class="check" title="每个翻译或精修批次会多调用一次模型">
-          <input type="checkbox" v-model="ragAsk" />模型提名关键词
-        </label>
-        <label class="check" title="保留面板指定的手工词条，清除本章自动提取的旧记录"
-          ><input type="checkbox" v-model="rebuild" />重建本章术语<span v-if="termCount"
-            >（当前 {{ termCount }} 条）</span
-          ></label
-        >
-      </div>
-      <div v-if="canRefine" class="row wrap">
-        <button :aria-pressed="picking" :disabled="disabled" @click="picking = !picking">
-          <ListChecks />{{ picking ? '结束选择' : '选择段落' }}
-        </button>
-        <button :disabled="disabled || (picking && !count)" @click="run('refine')">
-          <Sparkles />{{ picking ? '精修选中 ' + count + ' 段' : '精修整章' }}
-        </button>
-        <button v-if="picking" :disabled="disabled || !count" @click="run('retranslate')">
-          局部重译
-        </button>
-        <button v-if="count" class="ghost" @click="selected = new Set()">清空选择</button>
-        <label class="check" title="精修时让模型先根据中文独立重译"
-          ><input type="checkbox" v-model="ignoreDraft" />精修时忽略初稿</label
-        >
-      </div>
-      <p v-else-if="!chapter.zh_paragraphs" class="quiet">请先在编辑器中添加原文。</p>
-      <div v-if="needsKey" class="alert">
-        尚未配置 API Key。<RouterLink class="text-link" to="/settings">打开模型设置</RouterLink>
-      </div>
-      <details class="prompts">
-        <summary>补充提示词 <small>按作品保存</small></summary>
-        <p v-if="error" class="alert">{{ error }} <button @click="fetchPrompts">重试</button></p>
-        <div v-else-if="kinds.length" class="stack">
-          <div class="row wrap tight">
-            <button
-              class="small"
-              v-for="kind of kinds"
-              :key="kind.id"
-              :aria-pressed="snippetTab === kind.id"
-              @click="snippetTab = kind.id"
-            >
-              {{ kind.label }}
-            </button>
-          </div>
-          <textarea
-            rows="3"
-            v-model="snippets[snippetTab]"
-            aria-label="补充提示词"
-            :placeholder="kinds.find((k) => k.id === snippetTab)?.placeholder"
-            @blur="saveCurrent"
-            @keydown.ctrl.s.prevent="saveCurrent"
-            @keydown.meta.s.prevent="saveCurrent"
-          />
-          <div class="row between">
-            <small>{{
-              saving
-                ? '正在保存…'
-                : snippets[snippetTab] === saved[snippetTab]
-                  ? '已同步'
-                  : '离开输入框时自动保存'
-            }}</small>
-            <button class="small" :disabled="saving" @click="saveCurrent"><Save />保存提示词</button>
-          </div>
+    <p class="quiet action-hint" v-if="ignoreDraft || rebuild">
+      {{
+        [ignoreDraft && '精修时忽略初稿', rebuild && '整章翻译时重建术语'].filter(Boolean).join(' · ')
+      }}
+    </p>
+    <dialog ref="more" aria-labelledby="more-title">
+      <div class="section stack">
+        <div class="row between">
+          <h2 id="more-title">{{ chapterTitle(chapter.num) }} · 更多操作</h2>
+          <button class="ghost icon" aria-label="关闭更多操作" @click="more.close()"><X /></button>
         </div>
-      </details>
+        <div class="stack tight more-list">
+          <RouterLink class="button" :to="bookRoute(work, 'edit', chapter.num)"
+            ><PencilLine />编辑本章</RouterLink
+          >
+          <button @click="manage('add')"><Plus />指定术语</button>
+          <button class="reload-small" @click="manage('refresh')"><RefreshCw />刷新章节</button>
+          <RouterLink
+            v-if="chapter.en_words"
+            class="button"
+            :to="{ name: 'styles', query: { work, chapter: chapter.num, collect: '1' } }"
+          >
+            <BookPlus />将本章译文加入参考库
+          </RouterLink>
+        </div>
+        <div class="stack tight more-list" v-if="!picking">
+          <small>以下操作会先备份章节文件，并要求确认。</small>
+          <button v-if="canRefine" :disabled="disabled" @click="run('translate')">
+            <Languages />重新翻译本章
+          </button>
+          <button class="danger ghost" :disabled="disabled" @click="manage('delete')">
+            <Trash2 />删除本章
+          </button>
+        </div>
+        <small v-else>退出段落选择后，才能重新翻译或删除整章。</small>
+      </div>
+    </dialog>
+
+    <dialog ref="options" aria-labelledby="options-title" @cancel.prevent="closeOptions">
+      <div class="stack section">
+        <div class="row between">
+          <h2 class="row tight" id="options-title"><SlidersHorizontal />翻译选项</h2>
+          <button class="ghost icon" aria-label="关闭翻译选项" @click="closeOptions"><X /></button>
+        </div>
+        <div class="stack tight">
+          <label class="check"><input type="checkbox" v-model="rag" />跨章检索 RAG</label>
+          <template v-if="rag">
+            <select aria-label="检索范围" v-model="ragScope">
+              <option v-for="(label, id) of scopeNames" :key="id" :value="id">{{ label }}</option>
+            </select>
+            <label class="check"><input type="checkbox" v-model="ragAsk" />模型提名关键词</label>
+            <p class="quiet">
+              检索其他章节中的相关段落。提名关键词会额外调用模型。检索偏好在此浏览器中保留。
+            </p>
+          </template>
+        </div>
+        <div class="stack tight">
+          <strong>仅本章</strong>
+          <label v-if="canRefine" class="check"
+            ><input type="checkbox" v-model="ignoreDraft" />精修时忽略初稿</label
+          >
+          <label class="check"
+            ><input type="checkbox" v-model="rebuild" />重建本章术语<span v-if="termCount"
+              >（当前 {{ termCount }} 条）</span
+            ></label
+          >
+          <p class="quiet">重建仅在整章翻译时生效，会保留手工指定的词条。</p>
+        </div>
+        <details class="prompts">
+          <summary>补充提示词 <small>按作品保存</small></summary>
+          <p v-if="error" class="alert">{{ error }} <button @click="fetchPrompts">重试</button></p>
+          <div v-else-if="kinds.length" class="stack">
+            <div class="row wrap tight">
+              <button
+                class="small"
+                v-for="kind of kinds"
+                :key="kind.id"
+                :aria-pressed="snippetTab === kind.id"
+                @click="snippetTab = kind.id"
+              >
+                {{ kind.label }}
+              </button>
+            </div>
+            <textarea
+              rows="3"
+              v-model="snippets[snippetTab]"
+              :readonly="closing"
+              aria-label="补充提示词"
+              :placeholder="kinds.find((k) => k.id === snippetTab)?.placeholder"
+              @blur="saveCurrent"
+              @keydown.ctrl.s.prevent="saveCurrent"
+              @keydown.meta.s.prevent="saveCurrent"
+            />
+            <div class="row between">
+              <small>{{
+                saving
+                  ? '正在保存…'
+                  : snippets[snippetTab] === saved[snippetTab]
+                    ? '已同步'
+                    : '离开输入框时自动保存'
+              }}</small>
+              <button class="small" :disabled="saving" @click="saveCurrent"><Save />保存提示词</button>
+            </div>
+          </div>
+        </details>
+        <div class="alert" v-if="promptFailure" role="alert">
+          补充提示词未保存。{{ promptFailure }} 可重试或先复制内容。
+          <button class="small" :disabled="closing || saving" @click="discardPrompt">放弃修改</button>
+        </div>
+        <div class="row wrap between">
+          <button class="small ghost" @click="changeStyle"><NotebookPen />配置文风参考</button>
+          <button class="primary" @click="closeOptions"><Check />完成</button>
+        </div>
+      </div>
+    </dialog>
+    <ModelDialog ref="model" />
+
+    <div
+      role="group"
+      aria-label="任务进度"
+      v-if="activeJob && running && outside"
+      class="reader-dock row tight"
+    >
+      <LoaderCircle class="spin accent" /><span role="status" class="truncate"
+        >正在处理{{ chapterTitle(chapter.num) }}…</span
+      >
+      <button class="small" @click="showLog"><ArrowUp />查看进度</button>
+    </div>
+    <div role="group" v-else-if="picking" class="reader-dock pick-tools row wrap" aria-label="段落校稿">
+      <div class="row tight pick-meta">
+        <strong role="status">{{ count ? '已选 ' + count + ' 段' : '点击行号选段' }}</strong>
+        <button
+          v-if="count"
+          class="small ghost"
+          aria-label="定位已选段落"
+          title="定位已选段落"
+          @click="$emit('locate')"
+        >
+          <LocateFixed />定位
+        </button>
+        <button v-if="count" class="small ghost" aria-label="清空选择" @click="selected = new Set()">
+          清空
+        </button>
+        <button class="icon ghost" aria-label="设置校稿选项" title="翻译选项" @click="showOptions">
+          <SlidersHorizontal />
+        </button>
+        <button
+          class="icon ghost"
+          aria-label="退出段落选择"
+          title="退出选择 (Esc)"
+          @click="picking = false"
+        >
+          <X />
+        </button>
+      </div>
+      <div v-if="count" class="row tight pick-actions">
+        <button v-if="count === 1" :disabled="disabled" @click="$emit('edit', [...selected][0])">
+          <PencilLine />手改译文
+        </button>
+        <button :disabled="disabled" @click="run('retranslate')">局部重译</button>
+        <button class="primary" :disabled="disabled" @click="run('refine')">
+          <Sparkles />精修选中 {{ count }} 段
+        </button>
+      </div>
     </div>
   </section>
 </template>

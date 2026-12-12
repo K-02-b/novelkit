@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from novelkit import config, glossary, storage  # noqa: E402
+from novelkit import align, config, glossary, storage  # noqa: E402
 
 _SIDES = {
     "origin": ("{num}_origin.txt", "原文"),
@@ -110,6 +110,35 @@ def save_text(work_dir: Path, num: int, side: str, text: str, *,
         "lines": len([line for line in text.splitlines() if line.strip()]),
         "changed": changed,
     }
+
+
+@storage.locked()
+def save_translation_row(work_dir: Path, num: int, row: int, text: str,
+                         expected: str) -> Dict[str, Any]:
+    """仅替换对照页选中的一行。行号必须绑定到当时的原文和译文版本。"""
+    if type(row) is not int or row < 1 or not isinstance(expected, str) or not expected:
+        raise EditorError("请重新加载章节后选择要修改的段落")
+    if not isinstance(text, str) or not text.strip():
+        raise EditorError("请输入译文。如需整段删除，请使用章节编辑器。")
+    source = _resolve_target(work_dir, num, "origin")
+    target = _resolve_target(work_dir, num, "translated")
+    storage.check_version(work_dir, num, expected)
+    try:
+        zh = align.split_paragraphs(source.read_text(encoding="utf-8"))
+        raw = target.read_bytes().decode("utf-8")
+        en = align.split_paragraphs(raw)
+        if not zh or not en:
+            raise EditorError("原文或译文为空，请先使用章节编辑器补齐内容")
+        rows = align.align_cached(source, target, zh, en)
+        if row > len(rows):
+            raise EditorError("找不到指定段落，请刷新后重试")
+        updated = align.merge_rows(rows, en, {row: align.split_paragraphs(text)}, raw=raw)
+        storage.check_version(work_dir, num, expected)
+        backup = storage.replace(target, updated) if updated != raw else ""
+    except (ValueError, OSError) as exc:
+        raise EditorError(f"无法保存段落：{exc}") from exc
+    return {"ok": True, "changed": updated != raw, "backup": backup,
+            "version": storage.version(work_dir, num)}
 
 
 _ORIGIN_RE = re.compile(r"^(\d+)_origin\.txt$")

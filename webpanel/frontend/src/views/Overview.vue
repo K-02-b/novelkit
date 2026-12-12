@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import {
   Plus,
-  ArrowUpRight,
+  NotebookPen,
+  Bookmark,
   ArrowRight,
   Search,
   Library,
@@ -13,13 +14,52 @@ import {
   BookA,
   PenLine,
 } from '@lucide/vue'
-import { workspace, refreshWorks } from '../api'
-import { bookRoute, chapterTitle, percent } from '../book'
+import { useRouter } from 'vue-router'
+import { workspace, refreshWorks, post, notify, report } from '../api'
+import { bookRoute, chapterTitle, percent, lastChapter, recentWork } from '../book'
 import LoadingState from '../components/LoadingState.vue'
+const router = useRouter()
+const importing = ref(false)
+async function importSample() {
+  if (importing.value) return
+  importing.value = true
+  try {
+    const sample = await post('/api/import/sample')
+    await refreshWorks()
+    if (router.currentRoute.value.name !== 'overview') return
+    await router.push(bookRoute(sample.work, 'reader', 1))
+    notify('已导入示例。试着点第 2 行，手改一句译文。')
+  } catch (e) {
+    report(e)
+  } finally {
+    importing.value = false
+  }
+}
 const query = ref('')
-const works = computed(() =>
-  workspace.works.filter((w) => w.name.toLowerCase().includes(query.value.trim().toLowerCase())),
-)
+const filter = ref('all')
+const recent = recentWork()
+const works = computed(() => {
+  const search = query.value.trim().toLowerCase()
+  return workspace.works
+    .map((w, i) => ({ ...w, last: lastChapter(w.name), cover: i % 4 }))
+    .filter(
+      (w) =>
+        w.name.toLowerCase().includes(search) &&
+        (filter.value === 'all' ||
+          (filter.value === 'pending' ? w.pending : w.first_translated != null)),
+    )
+    .sort((a, b) => Number(b.name === recent) - Number(a.name === recent))
+})
+function openStyle(w) {
+  return {
+    name: 'styles',
+    query: { work: w.name, chapter: w.next_pending ?? w.last ?? w.first_translated ?? undefined },
+  }
+}
+function clearFilters() {
+  query.value = ''
+  filter.value = 'all'
+}
 const totals = computed(() =>
   workspace.works.reduce((t, w) => ({ all: t.all + w.chapters, pending: t.pending + w.pending }), {
     all: 0,
@@ -27,9 +67,30 @@ const totals = computed(() =>
   }),
 )
 const stats = computed(() => [
-  { icon: Library, label: '全部作品', value: workspace.works.length, unit: '部' },
-  { icon: CheckCheck, label: '已译章节', value: totals.value.all - totals.value.pending, unit: '章' },
-  { icon: Hourglass, label: '待翻译', value: totals.value.pending, unit: '章' },
+  {
+    id: 'all',
+    icon: Library,
+    label: '全部作品',
+    value: workspace.works.length,
+    unit: '部',
+    title: '我的作品',
+  },
+  {
+    id: 'review',
+    icon: CheckCheck,
+    label: '已译章节',
+    value: totals.value.all - totals.value.pending,
+    unit: '章',
+    title: '已有译文的作品',
+  },
+  {
+    id: 'pending',
+    icon: Hourglass,
+    label: '待翻译',
+    value: totals.value.pending,
+    unit: '章',
+    title: '还有待译章节的作品',
+  },
 ])
 </script>
 <template>
@@ -38,21 +99,33 @@ const stats = computed(() => [
       <p class="eyebrow">LIBRARY</p>
       <h1>作品概览</h1>
     </div>
-    <RouterLink class="button primary" to="/import"><Plus />导入 EPUB</RouterLink>
+    <div class="row tight wrap" v-if="workspace.works.length">
+      <RouterLink class="button" to="/styles?add=1"><NotebookPen />添加英文参考</RouterLink>
+      <RouterLink class="button primary" to="/import"><Plus />导入中文 EPUB</RouterLink>
+    </div>
   </div>
   <LoadingState v-if="workspace.loading && !workspace.works.length" />
   <template v-else-if="workspace.works.length">
-    <div class="stats card">
-      <div class="row" v-for="s in stats" :key="s.label">
+    <div class="stats card" role="group" aria-label="按进度筛选作品">
+      <button
+        class="row"
+        v-for="s in stats"
+        :key="s.label"
+        :aria-pressed="filter === s.id"
+        :aria-label="s.title"
+        @click="filter = s.id"
+      >
         <span class="stat-icon"><component :is="s.icon" :size="21" /></span>
         <div>
           <p class="muted">{{ s.label }}</p>
           <b>{{ s.value.toLocaleString() }}</b><small> {{ s.unit }}</small>
         </div>
-      </div>
+      </button>
     </div>
     <div class="row between wrap list-title">
-      <h2>我的作品</h2>
+      <h2>
+        {{ stats.find((s) => s.id === filter).title }} <small>{{ works.length }} 部</small>
+      </h2>
       <div class="row tight">
         <label class="search"
           ><Search /><input type="search" placeholder="搜索作品" aria-label="搜索作品" v-model="query"
@@ -63,16 +136,24 @@ const stats = computed(() => [
       </div>
     </div>
     <div v-if="works.length" class="shelf">
-      <article class="card work" v-for="(w, i) in works" :key="w.name">
+      <article class="card work" v-for="w in works" :key="w.name">
         <div class="row">
-          <div class="book" :class="'cover-' + (i % 4)" aria-hidden="true"><BookOpen :size="21" /></div>
+          <div class="book" :class="'cover-' + w.cover" aria-hidden="true"><BookOpen :size="21" /></div>
           <div class="flex">
             <RouterLink class="book-title" :to="bookRoute(w.name)">{{ w.name }}</RouterLink>
-            <p class="muted">{{ w.chapters }} 章 · {{ w.glossaries }} 份章节术语表</p>
+            <p class="muted">
+              {{ w.chapters }} 章 ·
+              {{ w.pending ? '还剩 ' + w.pending + ' 章待译' : w.chapters ? '全书已译' : '暂无原文' }}
+            </p>
           </div>
-          <RouterLink class="icon ghost" :aria-label="'打开' + w.name" :to="bookRoute(w.name)"
-            ><ArrowUpRight
-          /></RouterLink>
+          <RouterLink
+            v-if="w.last != null"
+            class="button small resume"
+            :to="bookRoute(w.name, 'reader', w.last)"
+            :title="'继续上次打开的' + chapterTitle(w.last)"
+          >
+            <Bookmark :size="15" />继续 · {{ chapterTitle(w.last) }}
+          </RouterLink>
         </div>
         <div>
           <div class="row between">
@@ -81,17 +162,25 @@ const stats = computed(() => [
           </div>
           <progress :value="percent(w)" max="100" :aria-label="w.name + '翻译进度'" />
         </div>
-        <div class="row wrap tight">
+        <div class="row wrap tight work-actions">
           <RouterLink
-            v-if="w.next_pending != null"
+            v-if="filter === 'review'"
+            class="text-link"
+            :to="bookRoute(w.name, 'reader', w.first_translated)"
+          >
+            校稿 · {{ chapterTitle(w.first_translated) }} <ArrowRight />
+          </RouterLink>
+          <RouterLink
+            v-else-if="w.next_pending != null"
             class="text-link"
             :to="bookRoute(w.name, 'reader', w.next_pending)"
             >待译 · {{ chapterTitle(w.next_pending) }}<ArrowRight
           /></RouterLink>
           <RouterLink v-else class="text-link" :to="bookRoute(w.name, w.chapters ? 'reader' : 'edit')"
-            >{{ w.chapters ? '继续阅读' : '添加章节' }}<ArrowRight
+            >{{ w.chapters ? '对照校稿' : '添加章节' }}<ArrowRight
           /></RouterLink>
           <span class="flex" />
+          <RouterLink class="ghost small button" :to="openStyle(w)"><NotebookPen />文风</RouterLink>
           <RouterLink class="ghost small button" :to="bookRoute(w.name, 'glossary')"
             ><BookA />术语库
             <small v-if="w.conflicts" class="warn">{{ w.conflicts }} 条记录</small></RouterLink
@@ -102,7 +191,7 @@ const stats = computed(() => [
         </div>
       </article>
     </div>
-    <div v-else class="empty">没有找到匹配的作品<button @click="query = ''">清空搜索</button></div>
+    <div v-else class="empty">没有找到匹配的作品<button @click="clearFilters">清空筛选</button></div>
   </template>
   <section v-else-if="!workspace.error" class="card welcome">
     <div>
@@ -111,7 +200,13 @@ const stats = computed(() => [
       <p>先预览 EPUB，选好要导入的章节。阅读和手工校稿无需密钥，准备让 AI 翻译时再配置模型。</p>
       <div class="row wrap">
         <RouterLink class="button primary" to="/import">选择 EPUB <ArrowRight /></RouterLink>
-        <RouterLink class="button" to="/settings">配置模型</RouterLink>
+        <RouterLink class="button" to="/styles?add=1"><NotebookPen />添加英文参考</RouterLink>
+      </div>
+      <div class="sample-cta stack tight" v-if="workspace.health.sample_available">
+        <button @click="importSample" :disabled="importing">
+          <BookOpen />{{ importing ? '正在导入…' : '导入示例《云海来信》' }}
+        </button>
+        <small>在工作区新建一部两章的短篇。第 1 章可直接校稿，第 2 章可试译。</small>
       </div>
     </div>
     <div class="books-art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>

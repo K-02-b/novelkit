@@ -45,27 +45,35 @@ Open [the local panel](http://127.0.0.1:8897/) and keep the terminal running. St
 
 ## Try the sample
 
-You can read, edit, and manage terms without a model key. In another terminal, copy the [sample book](docs/examples/云海来信) into the default workspace. The command stops if a book with that name already exists.
+You can read, edit, and manage terms without a model key. On an empty shelf, click **导入示例《云海来信》** to create an editable copy in your workspace and open chapter 1. The panel leaves any existing folder with that name untouched.
+
+<details>
+<summary>Copy the sample manually if your shelf already contains books</summary>
+
+In another terminal, copy the [sample book](docs/examples/云海来信) into the default workspace. The command stops if a book with that name already exists.
 
 ```bash
 python3 -c "from shutil import copytree; copytree('docs/examples/云海来信', 'works/云海来信')"
 ```
 
-On Windows, replace `python3` with `py -3`. If you use a custom workspace, copy the sample there instead.
+On Windows, replace `python3` with `py -3`. If you use a custom workspace, copy the sample there instead. Refresh **作品概览** (Library) and open **云海来信**.
 
-1. Refresh **作品概览** (Library) and click the title **云海来信**. Chapter 1 has an English draft. Click a highlighted term to check its translations.
+</details>
+
+1. Chapter 1 has an English draft. Click a highlighted term to check its translations.
 2. Open **术语库** (Glossary) and search for 小舟. You’ll see separate entries for the person and the boat.
-3. Go back to the library and click **待译 · 第 2 章** (Next untranslated chapter). You can use this chapter for your first translation.
+3. In **中英对照**, click row **2**, then **手改译文**. Try replacing *The room was empty.* with *No one was inside.* Save and click **对比原译** to check your edit.
+4. Click **待译 · 第 2 章** to continue to the next untranslated chapter. Click the chapter number to search or filter the chapter list.
 
 ## Translate a chapter
 
 | Task | Where to go |
 | --- | --- |
-| Bring your own book | Choose **导入 EPUB** and check the reading order, optional introduction, and starting number. For plain text, follow the sample folder layout. |
+| Bring your own book | Choose **导入中文 EPUB** and check the reading order, optional introduction, and starting number. To append a volume, choose the suggested next number. For plain text, follow the sample folder layout. |
 | Connect a model | Open **设置 → 模型 API**. Save the base URL, model ID, and API key. **验证连接** requests the model list. NovelKit uses OpenAI-compatible Chat Completions and defaults to DeepSeek. |
-| Set terminology | In **作品术语库**, choose **固定术语** for one consistent rendering or **语境术语** to record different meanings. A book-specific entry takes precedence over a global entry, followed by the earliest chapter that established that sense. |
-| Draft | In **中英对照** (Parallel reader), expand **本章操作** and click **翻译本章**. Open the job bar to follow the log. |
-| Revise | Choose **选择段落** and select the aligned rows you want to change. Use **局部重译** for a fresh translation or **精修** for edits with reasons. Use **编辑** for manual changes. |
+| Set terminology | Select a phrase in the Chinese text and click **指定术语**. Choose **固定术语** for one consistent rendering or **语境术语** to record different meanings. A book-specific entry takes precedence over a global entry, followed by the earliest chapter that established that sense. |
+| Draft | Open an untranslated chapter and click **翻译本章**. Under **翻译选项**, you can adjust retrieval and add instructions. |
+| Revise | Click one or more row numbers. The bottom bar offers **局部重译** for a fresh translation, **精修** for edits with reasons, or **手改译文** to edit one aligned row yourself. Use **对比原译** to review changes. |
 
 Glossary updates guide future requests. They leave existing prose untouched. **跨章检索 RAG** retrieves relevant passages from other chapters. It looks both backward and forward by default. Choose **只查前文** to limit retrieval to earlier chapters. Uncheck **模型提名关键词** to skip the extra model request per batch.
 
@@ -73,9 +81,9 @@ Glossary updates guide future requests. They leave existing prose untouched. **�
 
 ## Style references
 
-1. Open **文风参考库 → 添加参考书**. Upload an English EPUB or UTF-8 TXT file, or choose **已有译文** to save snapshots of chapters you have edited. Add genre tags.
+1. Click **文风参考** in the reader. Import an English EPUB or UTF-8 TXT file, or choose **已有译文** to save snapshots of edited translations. To start with the chapter you just finished, open **更多操作 → 将本章译文加入参考库**. Add genre tags.
 2. Select chapters and click **AI 总结选中章节**. Leave the selection empty to sample across the book. Review the draft, choose **填入说明并合并分类**, edit the guidance and save it. You can also write your own notes.
-3. In **作品参考**, select a target book and enable **本书启用**. Match books by shared tags, pin specific chapters, or combine both. Preview the exact style block for a chapter before saving.
+3. Choose **按分类匹配** to bring over genre tags, or select up to four sample chapters and choose **固定到作品**. Confirm the target book, preview the style block and save. You can combine both options.
 
 References are off by default for each book. Import and matching run on the panel server. AI analysis asks for confirmation before sending up to 12,000 sample characters across at most eight chapters to the configured provider. Translation uses chapter statistics and saved guidance by default. Sending English excerpts requires a separate opt-in.
 
@@ -87,7 +95,7 @@ Each book is a folder under `works/`. Source chapters are UTF-8 text files such 
 
 - **Previous files** are kept under the book’s `.backups/`. Entire books moved to the trash go to `works/.trash/` by default.
 - **Concurrent edits** keep the current manuscript intact. Look in the workspace’s `.pending/` for the model result and merge it manually.
-- **Unsaved drafts** can be recovered in the same browser tab when session storage is available. Save before closing the tab.
+- **Unsaved drafts in the chapter editor** can be recovered in the same browser tab when session storage is available. Save before closing the tab.
 - **Older chapter glossaries** may lack manual-entry markers. Before rebuilding one, open and save important terms or promote them to book scope.
 
 ## Command line

@@ -1,38 +1,44 @@
 <script setup>
 import { computed, ref, onMounted, watch } from 'vue'
-import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { BookOpen, NotebookPen, BookMarked, Library, Plus, Search, ArrowLeft } from '@lucide/vue'
 import { notify, request, useLoader } from '../api'
-import { bookRoute } from '../book'
-import { sourceName } from '../styleRefs'
+import { bookRoute, chapterTitle } from '../book'
+import { sourceName, hasTag, uniqueTags } from '../styleRefs'
 import ImportStyle from '../components/ImportStyle.vue'
 import StyleDetail from '../components/StyleDetail.vue'
 import StylePolicy from '../components/StylePolicy.vue'
 import LoadingState from '../components/LoadingState.vue'
 import '../styles.css'
 const route = useRoute()
+const router = useRouter()
 const target = typeof route.query.work === 'string' ? route.query.work : ''
-const origin = typeof route.query.chapter === 'string' ? route.query.chapter : ''
-const tab = ref(target ? 'policy' : 'library')
+const origin =
+  typeof route.query.chapter === 'string' && /^\d+$/.test(route.query.chapter) ? route.query.chapter : ''
+const collecting = route.query.collect === '1' && !!target && !!origin
+const addingFile = route.query.add === '1'
+const returnRoute = bookRoute(target, 'reader', origin)
+const tab = ref(target && !route.query.book && !collecting ? 'policy' : 'library')
 const books = ref([])
-const tags = computed(() => [...new Set(books.value.flatMap((b) => b.tags))])
+const tags = computed(() => uniqueTags(books.value.flatMap((b) => b.tags)))
 const keyword = ref('')
 const tag = ref('')
 const filter = ref('')
-const activeId = ref('')
+const activeId = ref(route.query.book || '')
 const active = computed(() => books.value.find((b) => b.id === activeId.value))
 const filtered = computed(() =>
   books.value.filter(
     (b) =>
-      (!tag.value || b.tags.includes(tag.value)) &&
+      (!tag.value || hasTag(b.tags, tag.value)) &&
       (!filter.value || b.kind === filter.value) &&
       [b.title, ...b.tags].join(' ').toLowerCase().includes(keyword.value.trim().toLowerCase()),
   ),
 )
-const adding = ref(false)
+const adding = ref('')
 const selectedWork = ref(target)
 const selectedChapter = ref(origin)
 const initialPins = ref([])
+const initialGenres = ref([])
 const dirty = ref(false)
 const saving = ref(false)
 const { busy, error, load } = useLoader()
@@ -40,6 +46,16 @@ watch([filtered, dirty, saving], ([list, editing, pending]) => {
   if (!editing && !pending && !list.some((entry) => entry.id === activeId.value))
     activeId.value = list[0]?.id || ''
 })
+// Tab can focus a field the browser considers visible behind a sticky footer.
+function revealControl({ target }) {
+  if (!target.matches(':focus-visible')) return
+  const footer = target
+    .closest('.style-detail, .style-config, .style-dialog')
+    ?.querySelector('.style-save')
+  if (!footer || footer.contains(target)) return
+  if (target.getBoundingClientRect().bottom > footer.getBoundingClientRect().top - 8)
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
 function rememberTarget(name, num) {
   selectedWork.value = name
   selectedChapter.value = num == null ? '' : String(num)
@@ -50,11 +66,13 @@ function allow() {
 }
 onBeforeRouteLeave(allow)
 onBeforeRouteUpdate(allow)
-function go(next, pins = []) {
+function go(next, { pins = [], genres = [] } = {}) {
   if (tab.value === next || !allow()) return
   dirty.value = false
   initialPins.value = pins
+  initialGenres.value = genres
   tab.value = next
+  window.scrollTo({ top: 0 })
 }
 function choose(id) {
   if (activeId.value === id || !allow()) return
@@ -62,32 +80,53 @@ function choose(id) {
   activeId.value = id
 }
 function refresh(id = activeId.value) {
-  load(
+  return load(
     (signal) => request('/api/styles', { signal }),
     (data) => {
       books.value = data.books
       activeId.value = data.books.some((b) => b.id === id) ? id : data.books[0]?.id || ''
-      if (!tags.value.includes(tag.value)) tag.value = ''
+      if (!hasTag(tags.value, tag.value)) tag.value = ''
     },
   )
 }
-onMounted(() => refresh())
-function openAdd() {
+onMounted(async () => {
+  await refresh()
+  if (!error.value && (collecting || addingFile)) openAdd(collecting ? 'translation' : 'original')
+})
+function openAdd(kind = 'original') {
   if (!allow()) return
-  adding.value = true
+  adding.value = kind
+}
+function cancelAdd() {
+  adding.value = ''
+  if (collecting) router.replace(returnRoute)
+  else if (addingFile) router.replace({ name: 'styles' })
 }
 function added(b) {
-  adding.value = false
+  adding.value = ''
   dirty.value = false
+  notify('已加入参考库，未调用模型')
+  if (collecting || addingFile) {
+    router.replace({
+      name: 'styles',
+      query: { ...(target && { work: target, chapter: origin }), book: b.id },
+    })
+    return
+  }
   tab.value = 'library'
   keyword.value = filter.value = tag.value = ''
   refresh(b.id)
-  notify('已加入参考库，未调用模型')
+  window.scrollTo({ top: 0 })
+}
+function applied(shouldReturn) {
+  initialPins.value = []
+  initialGenres.value = []
+  if (shouldReturn) router.replace(returnRoute)
 }
 function updated(b) {
   const i = books.value.findIndex((entry) => entry.id === b.id)
   if (i >= 0) books.value[i] = { ...b, count: b.chapters.length }
-  if (!tags.value.includes(tag.value)) tag.value = ''
+  if (!hasTag(tags.value, tag.value)) tag.value = ''
 }
 function dropped() {
   dirty.value = false
@@ -96,15 +135,20 @@ function dropped() {
 }
 </script>
 <template>
-  <div class="style-page stack">
+  <div class="style-page stack" @focusin="revealControl">
     <div class="row wrap between">
       <div>
-        <RouterLink v-if="target" class="text-link small" :to="bookRoute(target, 'reader', origin)"
-          ><ArrowLeft />返回 {{ target }}</RouterLink
+        <RouterLink v-if="target" class="text-link small" :to="returnRoute"
+          ><ArrowLeft />返回《{{ target }}》{{ origin ? chapterTitle(origin) : '' }}</RouterLink
         >
         <h1>文风参考库</h1>
       </div>
-      <button v-if="tab === 'library'" class="primary" :disabled="saving" @click="openAdd">
+      <button
+        v-if="tab === 'library' || books.length"
+        :class="{ primary: tab === 'library' }"
+        :disabled="saving || busy"
+        @click="openAdd()"
+      >
         <Plus />添加参考书
       </button>
     </div>
@@ -123,11 +167,11 @@ function dropped() {
         <p>
           上传一部英文小说，或选几章自己校对过的译文。为参考书添加分类，提炼对白、节奏和叙事习惯，再按作品选择要沿用的写法。
         </p>
-        <button @click="openAdd"><Plus />添加第一部参考书</button>
+        <button @click="openAdd()"><Plus />添加第一部参考书</button>
         <small>导入时只保存到工作区，作品默认不使用参考库。</small>
       </div>
-      <div v-else class="style-grid">
-        <aside class="style-catalog stack">
+      <div v-else-if="!((collecting || addingFile) && adding)" class="style-grid">
+        <aside class="style-catalog stack" aria-label="参考书列表">
           <fieldset class="stack tight" :disabled="dirty || saving">
             <label class="search"
               ><Search /><input
@@ -170,6 +214,7 @@ function dropped() {
           v-if="active"
           :key="activeId"
           :id="activeId"
+          :target="selectedWork"
           :tags="tags"
           @update="updated"
           @dropped="dropped"
@@ -182,17 +227,28 @@ function dropped() {
     </template>
     <StylePolicy
       v-else
-      :work="selectedWork"
+      :target-work="selectedWork"
       :chapter="selectedChapter"
       @target="rememberTarget"
       :books="books"
       :tags="tags"
       :initial-pins="initialPins"
-      @applied="initialPins = []"
-      @library="go('library')"
+      :initial-genres="initialGenres"
+      :return-work="target"
+      :return-chapter="origin"
+      @applied="applied"
+      @add="openAdd"
       @dirty="dirty = $event"
       @busy="saving = $event"
     />
-    <ImportStyle v-if="adding" :tags="tags" :source="target" @saved="added" @close="adding = false" />
+    <ImportStyle
+      v-if="adding"
+      :tags="tags"
+      :source="selectedWork"
+      :initial-mode="adding"
+      :source-chapter="collecting ? Number(origin) : null"
+      @saved="added"
+      @close="cancelAdd"
+    />
   </div>
 </template>

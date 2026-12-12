@@ -61,6 +61,10 @@ export const notices = ref([])
 let nextId = 0
 export function notify(message, type = 'success') {
   const id = ++nextId
+  // Fast successive saves shouldn't cover the manuscript with confirmations.
+  notices.value = notices.value.filter(
+    (item) => item.type !== 'success' && !(item.type === type && item.message === message),
+  )
   notices.value.push({ id, message, type })
   setTimeout(() => dismiss(id), type === 'error' ? 8500 : 4500)
 }

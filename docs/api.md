@@ -32,17 +32,20 @@ for number, row in enumerate(chapter["rows"], 1):
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| GET | `/api/health` | 服务、工作区、登录要求和最近任务 |
-| GET | `/api/works` | 作品清单、进度和下一待译章 |
+| GET | `/api/health` | 服务、工作区、登录要求、示例可用性 `sample_available` 和最近任务 |
+| GET | `/api/works` | 作品清单、进度、首个待译章 `next_pending` 和首个有双语文件的章号 `first_translated` |
 | GET | `/api/works/<work>/chapters` | 各章文件状态、字数与词数 |
 | GET | `/api/works/<work>/inventory` | 章号、缺少原文或译文的章号、下一可用章号 |
 | GET | `/api/works/<work>/chapter/<n>` | 对齐行、术语、批注与版本 |
+| POST | `/api/works/<work>/chapter/<n>/row` | 手改一行译文。必传 `row`、`text` 和 `version`，返回 `changed`、`backup`、`version` |
 | GET | `/api/works/<work>/text/<n>` | 用 `?side=origin` 读原文，`?side=translated` 读译文 |
 | POST | `/api/works/<work>/text/<n>` | 保存 `side`、`text` 和读取时的 `version`。新建时加 `create: true` |
 | GET | `/api/works/<work>/search` | 查询参数 `q`，返回正文命中结果 |
 | DELETE | `/api/works/<work>/chapter/<n>` | 传入 `version`。默认同时删除本章术语，可用 `include_glossary: false` 保留 |
 | POST | `/api/works/<work>/rename` | `name` 指定新书名 |
 | DELETE | `/api/works/<work>` | 将整部作品移入工作区的 `.trash/` |
+
+**修改一行译文。** 用对照接口取得 `rows`，找到要改的行。将从 1 开始的 `row`、该行完整英文 `text` 和原样返回的 `version` 提交到 `/api/works/<work>/chapter/<n>/row`。文本不能为空，多段之间用换行分隔。服务端重新核对原文和译文版本，只替换选中行对应的英文。保存后请重新读取对照，分段变化可能导致行号变化。这个操作不调用模型。
 
 ### 如何避免覆盖他人的修改
 
@@ -147,6 +150,7 @@ for number, row in enumerate(chapter["rows"], 1):
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
+| POST | `/api/import/sample` | 传 `{}`，导入随项目提供的《云海来信》。同名目录已存在时返回 409 |
 | POST | `/api/import/epub/scan` | `filename` 为文件名，`data` 为文件内容的 Base64 字符串，返回 `scan_id`、`items` 和建议选择 |
 | POST | `/api/import/epub/commit` | 提交 `scan_id`、`work`、`body_indices`、`start_number`，可选 `include_intro`、`intro_index` 和 `overwrite` |
 | DELETE | `/api/import/epub/<scan>` | 放弃扫描并释放缓存，`<scan>` 是扫描返回的 `scan_id` |

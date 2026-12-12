@@ -7,10 +7,23 @@ export function bookRoute(work, name = 'reader', num) {
 export function lastChapterKey(work) {
   return 'novelkit:last-chapter:' + work
 }
+const recentKey = 'novelkit:recent-work'
+export function recentWork() {
+  try {
+    return localStorage.getItem(recentKey)
+  } catch {
+    return null
+  }
+}
 export function remember(work, num) {
   try {
-    if (num == null) localStorage.removeItem(lastChapterKey(work))
-    else localStorage.setItem(lastChapterKey(work), String(num))
+    if (num == null) {
+      localStorage.removeItem(lastChapterKey(work))
+      if (recentWork() === work) localStorage.removeItem(recentKey)
+    } else {
+      localStorage.setItem(lastChapterKey(work), String(num))
+      localStorage.setItem(recentKey, work)
+    }
   } catch {
     /* optional */
   }
@@ -69,4 +82,45 @@ export function suggestedSelection(scan) {
         i.index !== scan.suggested_intro,
     )
     .map((i) => i.index)
+}
+
+export function isPending(chapter) {
+  return chapter.has_origin && !chapter.has_translated
+}
+
+// Wrap to skipped earlier chapters, without ever offering the current chapter.
+export function nextPending(chapters, current) {
+  const waiting = chapters.filter((c) => c.num !== current && isPending(c))
+  return (waiting.find((c) => c.num > current) || waiting[0])?.num
+}
+
+export function chapterMatches(chapters, filter, query) {
+  const q = query.normalize('NFKC').replace(/\s+/g, '')
+  return chapters.filter((c) => {
+    if (filter === 'pending' && !isPending(c)) return false
+    if (filter === 'translated' && !c.has_translated) return false
+    return String(c.num).includes(q) || chapterTitle(c.num).replaceAll(' ', '').includes(q)
+  })
+}
+
+// Compare by source span, not by English sentence. Repeated English and merged
+// paragraphs are common. Don't attribute an earlier translation to a new span.
+export function rowChanges(previous, current) {
+  const changes = new Map()
+  function spans(rows) {
+    let source = 0
+    let orphan = 0
+    return rows.map(({ zh_parts, en_parts }) => {
+      const length = zh_parts.length
+      const key = [source, length, length ? 0 : ++orphan].join('/')
+      source += length
+      if (length) orphan = 0
+      return [key, en_parts.join('\n')]
+    })
+  }
+  const before = new Map(spans(previous))
+  spans(current).forEach(([key, text], index) => {
+    if (before.get(key) !== text) changes.set(index + 1, before.get(key))
+  })
+  return changes
 }

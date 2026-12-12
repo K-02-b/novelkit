@@ -37,6 +37,11 @@
 .style-live.card {
   margin: 0;
 }
+@media (min-width: 1081px) {
+  .style-config .style-live {
+    max-height: calc(100dvh - 120px - env(safe-area-inset-bottom));
+  }
+}
 .style-catalog,
 .style-live {
   position: sticky;
@@ -240,5 +245,102 @@ select.rag-scope {
   }
   .style-dialog .style-pick {
     flex-wrap: nowrap;
+  }
+}
+
+.style-save {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  padding-block: 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  z-index: 2;
+}
+#app:has(.style-page .style-save) .notices {
+  bottom: auto;
+  top: max(12px, env(safe-area-inset-top));
+}
+.style-save .primary {
+  flex-shrink: 0;
+}
+.preview-jump {
+  display: none;
+}
+.style-page .text-link {
+  overflow-wrap: anywhere;
+}
+.style-page .style-welcome .row {
+  justify-content: center;
+}
+.style-page .style-live {
+  scroll-margin-top: 16px;
+}
+.style-page .style-rule > strong {
+  overflow-wrap: anywhere;
+}
+.style-page .style-save:last-child,
+.style-dialog .style-save {
+  margin-bottom: -10px;
+}
+.style-page :is(input, textarea, select, button, summary),
+.style-dialog :is(input, textarea, select, button, summary) {
+  scroll-margin-bottom: 115px;
+}
+@media (max-width: 1080px) {
+  .preview-jump {
+    display: inline-flex;
+  }
+  .style-policy:has(.preview-jump) .style-save > small {
+    display: none;
+  }
+}
+@media (max-width: 620px) {
+  .style-dialog .style-save .primary {
+    flex: 1 1 100%;
+  }
+  .style-page .style-save,
+  .style-dialog .style-save {
+    gap: 8px;
+  }
+  .style-page .style-save .primary {
+    padding-inline: 10px;
+  }
+  .style-page .style-rule .stack .row,
+  .style-page .style-welcome .row {
+    flex-wrap: wrap;
+  }
+}
+
+.style-apply .apply-message {
+  flex-basis: 100%;
+}
+.style-page .policy-actions.card {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 12px 16px;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  border: 1px solid var(--strong);
+  box-shadow: var(--shadow);
+}
+@media (max-width: 1080px) {
+  .style-apply .sync-button {
+    display: none;
+  }
+  .style-page .policy-actions.card {
+    padding: 10px;
+    gap: 5px;
+  }
+  .policy-actions button.small {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 430px) {
+  .style-apply .row {
+    width: 100%;
+  }
+  .style-apply button {
+    flex: 1;
+    padding-inline: 6px;
+    font-size: 13px;
   }
 }

@@ -82,7 +82,7 @@ def create_epub(path):
 
 
 @contextlib.contextmanager
-def fixture():
+def fixture(*, empty=False):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         for name in ["scripts", "novelkit", "webpanel/static", "webpanel/services"]:
@@ -91,7 +91,8 @@ def fixture():
         (root / "config").mkdir()
         shutil.copy(ROOT / "config/prompt.txt", root / "config")
         (root / "config/glossary.json").write_text("{}", encoding="utf-8")
-        for name in [BOOK, "第二本"]:
+        shutil.copytree(ROOT / "docs/examples/云海来信", root / "docs/examples/云海来信")
+        for name in ([] if empty else [BOOK, "第二本"]):
             work = root / "works" / name
             work.mkdir(parents=True)
             for n in [0, 1, 2]:
@@ -164,10 +165,10 @@ def run(page, root, base, model):
     assert page.request.post(base + api + "/translate", data={"chapter": 1, "force": "false"}).status == 409
     assert not model.calls
     page.locator(".book-title").filter(has_text=BOOK).click()
-    expect(page.locator(".chapter-nav select")).to_have_value("0")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "0")
     expect(page.locator(".passage.zh").first).to_contain_text(BOOK)
     button("下一章").first.click()
-    expect(page.locator(".chapter-nav select")).to_have_value("1")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "1")
     expect(page.locator(".parallel")).to_have_count(3)
     assert "null" not in page.locator("body").inner_text()
     search = page.get_by_role("searchbox", name="本章搜索")
@@ -188,16 +189,20 @@ def run(page, root, base, model):
         "The door opened.\n\nThe wind scattered leaves.\n\nThe door opened.\n")
     button("选择段落").click()
     page.get_by_label("选择第 1 行", exact=True).check()
+    button("翻译选项").click()
     page.get_by_label("精修时忽略初稿").check()
     page.get_by_label("重建本章术语").check()
     page.get_by_label("跨章检索").uncheck()
+    button("完成").click()
     go("/#/work/第二本/reader/1", ".parallel")
     expect(button("选择段落")).to_be_visible()
+    button("翻译选项").click()
     expect(page.get_by_label("精修时忽略初稿")).not_to_be_checked()
     expect(page.get_by_label("重建本章术语")).not_to_be_checked()
     expect(page.get_by_label("跨章检索")).not_to_be_checked()
+    button("完成").click()
     go(route, ".parallel")
-    expect(page.locator(".chapter-nav select")).to_have_value("1")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "1")
     pending = []
     late = page.request.get(base + api + "/chapter/2")
     page.route("**/chapter/2", lambda intercept: pending.append(intercept), times=1)
@@ -206,7 +211,7 @@ def run(page, root, base, model):
     go("/#/work/第二本/reader/1", ".parallel")
     expect(page.locator(".passage.zh").first).to_contain_text("第二本")
     pending.pop().fulfill(response=late)
-    expect(page.locator(".chapter-nav select")).to_have_value("1")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "1")
     expect(page.locator(".passage.zh").first).to_contain_text("第二本")
     print("PASS login, navigation, Chinese book names, delayed reads, search, copy and selection isolation")
 
@@ -249,7 +254,8 @@ def run(page, root, base, model):
 
     go(route + "/reader/2", ".parallel")
     button("翻译本章").click()
-    expect(page.locator(".actions .alert")).to_contain_text("API Key")
+    expect(page.locator(".actions dialog[open]")).to_contain_text("API Key")
+    button("关闭模型配置").click()
     go("/#/settings", "input[type=password]")
     page.get_by_label("API 地址").fill(f"http://127.0.0.1:{model.server_port}/v1")
     page.get_by_label("模型 ID").fill("test-model")
@@ -262,8 +268,22 @@ def run(page, root, base, model):
     page.reload()
     expect(page.get_by_label("模型 ID")).to_have_value("test-model")
     go(route + "/reader/2", ".parallel")
+    button("翻译选项").click()
     page.locator(".prompts summary").click()
-    page.get_by_label("补充提示词").fill("请保持过去时。")
+    prompt = page.get_by_label("补充提示词")
+    prompt.fill("请保持过去时。")
+    # Keep the draft visible on blur and on close until saving really succeeds.
+    def fail_prompt(intercept):
+        intercept.fulfill(status=500, json={"ok": False, "error": "模拟写入失败"})
+
+    page.route("**/snippets", fail_prompt)
+    button("完成").click()
+    expect(page.locator("dialog[open] [role=alert]")).to_contain_text("模拟写入失败")
+    expect(prompt).to_have_value("请保持过去时。")
+    expect(prompt).to_be_editable()
+    page.unroute("**/snippets", fail_prompt)
+    button("完成").click()
+    expect(page.locator("dialog[open]")).to_have_count(0)
     model.result = {"translated_content": "A new chapter."}
     model.release.clear()
     button("翻译本章").click()
@@ -276,7 +296,11 @@ def run(page, root, base, model):
     model.release.set()
     expect_job("已完成")
     expect(page.locator(".en p").first).to_have_text("A new chapter.")
+    expect(button("选择段落")).to_be_visible()
+    expect(button("重新翻译本章")).not_to_be_visible()
+    button("更多操作").click()
     expect(button("重新翻译本章")).to_be_visible()
+    button("关闭更多操作").click()
     print("PASS settings, prompt flush, CLI translation, SSE resume and reader refresh")
 
     go(route + "/reader/1", ".parallel")
@@ -301,6 +325,7 @@ def run(page, root, base, model):
     model.result = {"translated_content": "Cancelled result."}
     model.started.clear()
     model.release.clear()
+    button("更多操作").click()
     button("重新翻译本章").click()
     expect_job("进行中")
     assert model.started.wait(12)
@@ -314,6 +339,7 @@ def run(page, root, base, model):
     model.result = {"translated_content": "Late result."}
     model.started.clear()
     model.release.clear()
+    button("更多操作").click()
     button("重新翻译本章").click()
     expect_job("进行中")
     assert model.started.wait(12)
@@ -367,8 +393,9 @@ def run(page, root, base, model):
     expect(page.locator("main select")).to_have_value("3")
     assert (work / "3_origin.txt").read_text() == "第三章。"
     go(route + "/reader/3", ".parallel")
+    button("更多操作").click()
     button("删除本章").click()
-    expect(page.locator(".chapter-nav select")).to_have_value("2")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "2")
     assert not (work / "3_origin.txt").exists()
     print("PASS editor draft recovery, 409, save, create and delete")
 
@@ -379,8 +406,10 @@ def run(page, root, base, model):
     expect(page.locator(".passage.zh").first).to_contain_text("第1章")
     assert (root / "works/倒序/1_origin.txt").read_text().startswith("第1章")
     assert (root / "works/倒序/2_origin.txt").read_text().startswith("第2章")
+    button("更多操作").click()
     button("删除本章").click()
-    expect(page.locator(".chapter-nav select")).to_have_value("2")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "2")
+    button("更多操作").click()
     button("删除本章").click()
     expect(page.get_by_label("新章号")).to_have_value("1")
     page.locator("textarea.editor").fill("恢复章节")
@@ -398,8 +427,11 @@ def run(page, root, base, model):
         if width == 390:
             button("打开导航").click()
             expect(page.locator("#sidebar")).to_be_visible()
+            expect(button("关闭导航")).to_be_focused()
+            expect(page.locator(".stage")).to_have_attribute("inert", "")
             page.keyboard.press("Escape")
             expect(page.locator("#sidebar")).not_to_be_visible()
+            expect(button("打开导航")).to_be_focused()
     assert not errors, errors
     print("PASS EPUB import, seven views and four viewport sizes")
 

@@ -1,11 +1,25 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
-import { Pin, Sparkles, Save, Trash2, LoaderCircle, Search, ChevronDown, RefreshCw } from '@lucide/vue'
+import { ref, computed, watch, nextTick } from 'vue'
+import {
+  Pin,
+  Sparkles,
+  Save,
+  Trash2,
+  LoaderCircle,
+  Search,
+  ChevronDown,
+  RefreshCw,
+  Tags,
+} from '@lucide/vue'
 import { request, post, remove, notify, report, useLoader } from '../api'
 import { sourceName, splitTags, chapterLabel } from '../styleRefs'
 import StyleTags from './StyleTags.vue'
 import LoadingState from './LoadingState.vue'
-const props = defineProps({ id: String, tags: Array })
+import ModelDialog from './ModelDialog.vue'
+const model = ref(null)
+const draftPanel = ref(null)
+const guideBox = ref(null)
+const props = defineProps({ id: String, tags: Array, target: String })
 const emit = defineEmits(['dirty', 'busy', 'update', 'dropped', 'use'])
 const path = '/api/styles/' + props.id
 const { load, error, busy } = useLoader()
@@ -45,7 +59,7 @@ function setBook(data) {
   trouble.value = ''
 }
 function refresh() {
-  if (dirty.value && !confirm('放弃未保存的文风说明和分类更改吗？')) return
+  if ((dirty.value || draft.value) && !confirm('放弃未保存的文风草稿、说明和分类更改吗？')) return
   load(
     (signal) => request(path, { signal }),
     (data) => setBook(data.book),
@@ -90,23 +104,26 @@ async function discard() {
 }
 async function summarize() {
   if (status.value) return
-  const scope = selected.value.size ? '已选的 ' + selected.value.size + ' 章' : '全书'
-  if (
-    !confirm(
-      '从' +
-        scope +
-        '中抽样，向当前配置的模型发送最多 8 章、合计 12,000 个正文字符，可能产生费用。确认有权使用这些内容，并生成文风草稿吗？',
-    )
-  )
-    return
   status.value = 'ai'
   trouble.value = ''
   try {
+    if (!(await model.value.ensure())) return
+    const scope = selected.value.size ? '已选的 ' + selected.value.size + ' 章' : '全书'
+    if (
+      !confirm(
+        '从' +
+          scope +
+          '中抽样，向当前配置的模型发送最多 8 章、合计 12,000 个正文字符，可能产生费用。确认有权使用这些内容，并生成文风草稿吗？',
+      )
+    )
+      return
     draft.value = await post(path + '/summarize', {
       version: book.value.version,
       numbers: [...selected.value],
       consent: true,
     })
+    await nextTick()
+    draftPanel.value?.scrollIntoView({ block: 'nearest' })
   } catch (e) {
     trouble.value = e.message
   } finally {
@@ -119,6 +136,10 @@ function useDraft() {
     .slice(0, 12)
     .join('，')
   draft.value = null
+  nextTick(() => {
+    guideBox.value?.focus({ preventScroll: true })
+    guideBox.value?.scrollIntoView({ block: 'center' })
+  })
 }
 function show(n) {
   open.value = open.value === n ? null : n
@@ -131,16 +152,16 @@ function show(n) {
       },
     )
 }
-function use() {
-  emit(
-    'use',
-    [...selected.value].map((num) => ({ book: props.id, num })),
-  )
+function use(byCategory) {
+  if (dirty.value || draft.value || status.value) return
+  if (byCategory) emit('use', { genres: book.value.tags })
+  else emit('use', { pins: [...selected.value].map((num) => ({ book: props.id, num })) })
 }
 </script>
 <template>
   <LoadingState v-if="busy || error || !book" :error="error" @retry="refresh" />
   <section v-else class="card section stack style-detail">
+    <ModelDialog ref="model" />
     <div class="row between wrap">
       <div class="row wrap tight">
         <span class="badge positive">{{ sourceName(book.kind) }}</span>
@@ -200,21 +221,10 @@ function use() {
             <LoaderCircle class="spin" v-if="status === 'ai'" /><Sparkles v-else />
             {{ status === 'ai' ? '正在分析…' : selected.size ? 'AI 总结选中章节' : 'AI 总结全书' }}
           </button>
-          <button :disabled="!selected.size || selected.size > 4 || dirty || !!draft" @click="use">
-            <Pin />固定到作品
-          </button>
+          <small>最多抽取 8 章，先生成草稿供你审阅。</small>
         </div>
-        <p class="quiet">
-          AI 最多抽取 8 章，生成可编辑的文风草稿。{{
-            selected.size > 4
-              ? '固定参考最多选 4 章。'
-              : dirty
-                ? '先保存修改，再固定到作品。'
-                : '勾选 1 到 4 章可固定到指定作品。'
-          }}
-        </p>
       </div>
-      <div v-if="draft" class="style-draft stack">
+      <div v-if="draft" ref="draftPanel" class="style-draft stack">
         <div class="row wrap between tight">
           <strong>AI 文风草稿</strong
           ><small>已抽取 {{ draft.sampled.length }} 章 · {{ draft.chars.toLocaleString() }} 字符</small>
@@ -255,6 +265,7 @@ function use() {
         >文风说明
         <textarea
           rows="6"
+          ref="guideBox"
           v-model="guide"
           maxlength="800"
           placeholder="可以直接填写，也可以先生成 AI 草稿。记录对白、动作、内心活动和叙事的写法，避免写入具体角色或情节。"
@@ -264,18 +275,39 @@ function use() {
     </fieldset>
     <div v-if="trouble" class="alert" role="alert">
       {{ trouble }}
-      <RouterLink to="/settings" v-if="trouble.includes('API Key')" class="text-link"
-        >打开设置</RouterLink
-      >
-      <button class="small" @click="refresh" v-else-if="trouble.includes('刷新')">
+      <button class="small" @click="refresh" v-if="trouble.includes('刷新')">
         <RefreshCw />刷新参考书
       </button>
     </div>
-    <div class="row between wrap tight">
-      <small>{{ draft ? '请先处理 AI 草稿' : dirty ? '有未保存的修改' : '已与参考库同步' }}</small>
-      <button class="primary" :disabled="!dirty || !title.trim() || !!status || !!draft" @click="save">
+    <div class="stack tight style-rule" v-if="!draft">
+      <strong>{{ target ? '用于《' + target + '》' : '用于待译作品' }}</strong>
+      <p class="quiet">按分类匹配会在同类书中自动选章。想每次都用指定样本，可勾选 1 到 4 章固定使用。</p>
+    </div>
+    <div class="row between wrap tight style-save style-apply">
+      <small v-if="dirty || draft">{{ draft ? '请先处理 AI 草稿' : '保存修改后即可用于作品' }}</small>
+      <div v-else class="row wrap tight">
+        <button :disabled="!book.tags.length || !!status" @click="use(true)"><Tags />按分类匹配</button>
+        <button
+          :class="{ primary: selected.size && selected.size <= 4 }"
+          :disabled="!selected.size || selected.size > 4 || !!status"
+          @click="use(false)"
+        >
+          <Pin />固定到作品
+        </button>
+      </div>
+      <button
+        :class="dirty ? 'primary' : 'ghost sync-button'"
+        :disabled="!dirty || !title.trim() || !!status || !!draft"
+        @click="save"
+      >
         <Save />保存参考书
       </button>
+      <small class="apply-message" v-if="!draft && !dirty">
+        <span v-if="selected.size > 4" class="warn">已选 {{ selected.size }} 章，最多固定 4 章。</span>
+        <span v-else-if="selected.size">已选 {{ selected.size }} 章，下一步预览匹配效果。</span>
+        <span v-else-if="!book.tags.length">添加分类或勾选章节，即可用于作品。</span>
+        <span v-else>已与参考库同步。勾选样本章后可固定使用。</span>
+      </small>
     </div>
   </section>
 </template>

@@ -323,7 +323,7 @@ def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
     if expected_version:
         argv += ["--expected-version", expected_version]
     scope = f"{len(rows)} 段" if rows else "全章"
-    mode = "重译" if ignore_draft else "Refine"
+    mode = "精修（忽略初稿）" if ignore_draft else "精修"
     return start("refine", argv, work=work, chapter=chapter,
                  label=f"{mode} {work} 第 {chapter} 章 · {scope}")
 

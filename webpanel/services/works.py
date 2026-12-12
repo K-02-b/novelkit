@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
@@ -34,6 +35,37 @@ _BAD_NAME = re.compile(r"[\\/:*?\"<>|\x00-\x1f]")
 
 class WorkError(Exception):
     """参数/状态不合法，调用方据此返回 400。"""
+
+
+SAMPLE_NAME = "云海来信"
+_SAMPLE = _ROOT / "docs" / "examples" / SAMPLE_NAME
+_SAMPLE_FILES = ("1_origin.txt", "1_translated.txt", "2_origin.txt", "glossary.json")
+
+
+def has_sample() -> bool:
+    return all((_SAMPLE / filename).is_file() for filename in _SAMPLE_FILES)
+
+
+def import_sample(root: Path) -> Dict[str, Any]:
+    """只复制随项目提供的四份示例文件，不接受客户端路径。"""
+    if not has_sample():
+        raise WorkError("安装目录中缺少示例文件")
+    target = root / SAMPLE_NAME
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".sample-") as temp:
+            staging = Path(temp) / SAMPLE_NAME
+            staging.mkdir()
+            for filename in _SAMPLE_FILES:
+                (staging / filename).write_bytes((_SAMPLE / filename).read_bytes())
+            if target.exists() or target.is_symlink():
+                raise FileExistsError
+            staging.rename(target)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise WorkError(f"无法导入示例：{exc}") from exc
+    return {"ok": True, "work": SAMPLE_NAME}
 
 
 def valid_work_name(name: str) -> bool:

@@ -6,6 +6,10 @@ import {
   initialChapter,
   glossaryRows,
   lastChapter,
+  recentWork,
+  chapterMatches,
+  nextPending,
+  rowChanges,
   remember,
   percent,
   suggestedSelection,
@@ -30,10 +34,14 @@ test('store progress by book and preserve false preferences including RAG', () =
   }
   remember('甲', 0)
   remember('乙', 3)
+  assert.equal(recentWork(), '乙')
   assert.equal(lastChapter('甲'), 0)
   assert.equal(lastChapter('乙'), 3)
   remember('甲', null)
   assert.equal(lastChapter('甲'), null)
+  assert.equal(recentWork(), '乙')
+  remember('乙', null)
+  assert.equal(recentWork(), null)
   usePreference('rag', true).value = false
   assert.equal(usePreference('rag', true).value, false)
   delete globalThis.localStorage
@@ -134,4 +142,34 @@ test('copy keeps duplicate paragraphs, not empty rows or decoration', () => {
     'Same.\n\nNext.\n\nSame.',
   )
   assert.equal(cleanSelection('  first \n\n   second   \n'), 'first\nsecond')
+})
+
+test('pending skips orphan translations, the current number and wraps to the intro', () => {
+  const list = [0, 2, 4, 21, 105].map((num) => ({
+    num,
+    has_origin: num !== 4,
+    has_translated: num === 2 || num === 4,
+  }))
+  assert.equal(nextPending(list, 2), 21)
+  assert.equal(nextPending(list, 21), 105)
+  assert.equal(nextPending(list, 105), 0)
+  assert.equal(nextPending(list.slice(0, 3), 0), undefined)
+  assert.deepEqual(
+    chapterMatches(list, 'pending', '').map((c) => c.num),
+    [0, 21, 105],
+  )
+  assert.deepEqual(chapterMatches(list, 'all', '第 ２１ 章'), [list[3]])
+  assert.deepEqual(chapterMatches(list, 'translated', '４'), [list[2]])
+  assert.deepEqual(chapterMatches(list, 'all', '简介'), [list[0]])
+})
+test('changes distinguish identical sentences and do not compare unrelated alignments', () => {
+  const row = (zh, ...en) => ({ zh_parts: [...zh], en_parts: en })
+  const before = [row('甲', 'A'), row('乙', 'B'), row('丙', 'A'), row('丁', 'D')]
+  assert.deepEqual([...rowChanges(before, before)], [])
+  assert.deepEqual(
+    [...rowChanges(before, [before[0], row('乙', 'A'), before[2], before[3]])],
+    [[2, 'B']],
+  )
+  assert.deepEqual([...rowChanges(before, [row('甲乙', 'AB'), before[2], before[3]])], [[1, undefined]])
+  assert.deepEqual([...rowChanges([row('甲')], [row('甲', 'A')])], [[1, '']])
 })

@@ -98,14 +98,28 @@ def run(page, root, base, model):
     expect(button("保存参考书")).to_be_disabled()
     expect(button("固定到作品")).to_be_enabled()
     sizes("library")
+    # On a short phone screen Tab used to land behind the sticky footer.
+    page.set_viewport_size({"width": 320, "height": 568})
+    guide = page.locator(".style-detail textarea")
+    guide.evaluate("el => window.scrollBy(0, el.getBoundingClientRect().top - innerHeight + 45)")
+    button("AI 总结选中章节").press("Tab")
+    expect(guide).to_be_focused()
+    assert guide.evaluate("""el => el.getBoundingClientRect().bottom <=
+        document.querySelector('.style-apply').getBoundingClientRect().top""")
+    expect(button("固定到作品")).to_be_in_viewport()
+    assert page.evaluate("""[...document.querySelectorAll('.notice')].every(el =>
+        el.getBoundingClientRect().bottom <= document.querySelector('.style-apply').getBoundingClientRect().top)""")
+    page.set_viewport_size({"width": 1360, "height": 900})
     print(
         "PASS authenticated TXT import, selected sample only, editable AI draft and explicit save"
     )
 
     button("固定到作品").click()
     target = page.get_by_label("待译作品")
-    expect(page.locator(".style-pinned")).to_have_count(1)
+    expect(target).to_have_value("")
+    expect(page.locator(".choose-work")).to_contain_text("Between Stations")
     target.select_option(label=BOOK)
+    expect(page.locator(".style-pinned")).to_have_count(1)
     expect(target).to_have_value(BOOK)
     expect(page.get_by_label("本书启用")).to_be_checked()
     page.get_by_label("待译章节").select_option("2")
@@ -148,9 +162,11 @@ def run(page, root, base, model):
     print("PASS translated snapshots, genre filtering, mixed source matching, five viewport widths")
 
     page.get_by_role("link", name="中英对照", exact=True).click()
-    expect(page.locator(".chapter-nav select")).to_have_value("2")
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "2")
+    button("翻译选项").click()
     page.get_by_label("检索范围").select_option("past")
     page.get_by_label("模型提名关键词").uncheck()
+    button("完成").click()
     model.result = {"translated_content": "The door opened.\nLeaves fell.\nThe door opened again."}
     button("翻译本章").click()
     expect(page.locator(".joblog [role=status]")).to_have_text("已完成", timeout=20000)
@@ -168,6 +184,15 @@ def run(page, root, base, model):
     button("移除").click()
     expect(page.locator(".style-book")).to_have_count(1)
     assert any((root / "works" / ".trash").glob("style-*"))
+    button("移除").click()
+    expect(button("添加第一部参考书")).to_be_visible()
+    button("作品参考").click()
+    expect(page.locator(".style-pinned")).to_contain_text("参考书已移除")
+    page.locator(".style-pinned button").click()
+    page.get_by_label("作品分类").fill("")
+    page.get_by_label("本书启用").uncheck()
+    button("保存并返回第 2 章").click()
+    expect(page.locator(".style-link")).to_contain_text("未启用")
     assert not errors, errors
     print("PASS style injection through real CLI, independent RAG controls, deletion to trash")
 

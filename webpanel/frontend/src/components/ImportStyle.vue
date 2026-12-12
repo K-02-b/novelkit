@@ -5,7 +5,7 @@ import { request, post, remove, fileData, workspace, workPath } from '../api'
 import { chapterTitle } from '../book'
 import { splitTags } from '../styleRefs'
 import StyleTags from './StyleTags.vue'
-const props = defineProps({ tags: Array, source: String })
+const props = defineProps({ tags: Array, source: String, sourceChapter: Number, initialMode: String })
 const emit = defineEmits(['close', 'saved'])
 const modal = ref(null)
 const mode = ref('original')
@@ -39,7 +39,10 @@ function clear(next) {
   picked.value = new Set()
   search.value = ''
 }
-onMounted(() => modal.value.showModal())
+onMounted(() => {
+  modal.value.showModal()
+  if (props.initialMode === 'translation') loadWork(props.source || '', props.sourceChapter)
+})
 onBeforeUnmount(() => {
   alive = false
   discard(token.value)
@@ -79,7 +82,7 @@ async function loadFile(file) {
     working.value = ''
   }
 }
-async function loadWork(name) {
+async function loadWork(name, number = null) {
   clear('translation')
   if (!name) return
   work.value = name
@@ -90,6 +93,12 @@ async function loadWork(name) {
     items.value = result.chapters
       .filter((c) => c.en_words)
       .map((c) => ({ index: c.num, title: chapterTitle(c.num), words: c.en_words }))
+    if (number != null) {
+      if (items.value.some((c) => c.index === number)) {
+        picked.value = new Set([number])
+        title.value = (name + ' · ' + chapterTitle(number) + '译文').slice(0, 120)
+      } else error.value = '当前章没有可用的英文译文，请选择其他章节'
+    }
     if (!items.value.length) error.value = '这部作品还没有可参考的英文译文'
   } catch (e) {
     error.value = e.message
@@ -230,11 +239,13 @@ async function save() {
         </template>
       </fieldset>
       <p class="alert" role="alert" v-if="error">{{ error }}</p>
-      <div class="row wrap between">
+      <div class="row wrap between style-save">
         <span class="quiet" role="status" v-if="working"
           ><LoaderCircle class="spin" /> {{ working }}</span
         >
-        <span v-else class="quiet">保存后可生成 AI 文风总结</span>
+        <span v-else class="quiet"
+          >{{ picked.size ? '已选 ' + picked.size + ' 章 · ' : '' }}保存后可生成 AI 文风总结</span
+        >
         <button class="primary" :disabled="!!working || !picked.size || !title.trim()">
           加入参考库
         </button>
