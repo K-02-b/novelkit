@@ -103,7 +103,7 @@ def create_client(
     openai = _import_openai()
     return openai.OpenAI(
         api_key=api_key or config.get_api_key(),
-        base_url=base_url or config.DEFAULT_BASE_URL,
+        base_url=base_url or config.get_base_url(),
         timeout=timeout,
         max_retries=max_retries,
     )
@@ -119,7 +119,7 @@ def create_async_client(
     openai = _import_openai()
     return openai.AsyncOpenAI(
         api_key=api_key or config.get_api_key(),
-        base_url=base_url or config.DEFAULT_BASE_URL,
+        base_url=base_url or config.get_base_url(),
         timeout=timeout,
         max_retries=max_retries,
     )
@@ -442,8 +442,6 @@ _CONTENT_KEYS = (
     "translation",
     "translated_text",
     "translate_content",
-    "content",
-    "text",
     "译文",
     "英文正文",
 )
@@ -495,6 +493,28 @@ def _as_context_map(value: Any) -> Dict[str, Dict[str, str]]:
     return result
 
 
+def checked_message(response):
+    """Never publish interrupted or explicitly refused completions."""
+    if not getattr(response, "choices", None) or getattr(response, "error", None):
+        raise ResponseParseError("模型未返回候选结果")
+    choice = response.choices[0]
+    reason = getattr(choice, "finish_reason", None)
+    if (not getattr(choice, "message", None) or reason not in (None, "stop")
+            or getattr(choice.message, "refusal", None)):
+        raise ResponseParseError(f"模型输出不完整或被拒绝（{reason}），未写入")
+    return choice.message
+
+
+def validate_translation(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ResponseParseError("缺少非空译文字段")
+    if re.match(r"^(?:error:|no translation available|translation failed|"
+                r"(?:i(?:'m| am) sorry[,.\s]+)?i (?:cannot|can't|can’t|am unable to) (?:translate|assist|comply|provide|fulfill|process))",
+                value.strip(), re.I):
+        raise ResponseParseError("模型返回错误或拒绝信息，未写入")
+    return value.strip()
+
+
 def coerce_translation_payload(data: Any) -> Dict[str, Any]:
     """把模型返回的 JSON 规范化成统一结构。
 
@@ -502,21 +522,22 @@ def coerce_translation_payload(data: Any) -> Dict[str, Any]:
     {term: "译文"}，旧代码的 `merged[...].update(v)` 就会抛
     'str' object does not support item assignment 并中断整批任务。
     """
-    if isinstance(data, list):
-        data = next((item for item in data if isinstance(item, dict)), {})
+    if isinstance(data, list) and len(data) == 1:
+        data = data[0]
     if not isinstance(data, dict):
         raise ResponseParseError(f"模型返回的不是 JSON 对象，而是 {type(data).__name__}")
 
-    content = _pick(data, _CONTENT_KEYS)
-    if content is None:
-        # 退一步：取最长的字符串字段，通常就是正文
-        strings = [v for v in data.values() if isinstance(v, str)]
-        content = max(strings, key=len) if strings else ""
-    if not isinstance(content, str):
-        content = str(content)
+    terms = coerce_term_payload(data)
+    return {"translated_content": validate_translation(_pick(data, _CONTENT_KEYS)), **terms}
+
+
+def coerce_term_payload(data: Dict[str, Any]) -> Dict[str, Any]:
+    """整章、精修和局部重译共用错误检查及四类词条的规范化。"""
+    if (data.get("error") or data.get("refusal") or data.get("success") is False
+            or data.get("status") in ("error", "failed")):
+        raise ResponseParseError("模型返回了错误对象")
 
     return {
-        "translated_content": content.strip(),
         "new_fixed_terms": _as_str_map(_pick(data, _FIXED_KEYS) or {}),
         "new_contextual_terms": _as_context_map(_pick(data, _CONTEXT_KEYS) or {}),
         "new_aesthetic_sentences": _as_str_map(_pick(data, _AESTHETIC_KEYS) or {}),
@@ -547,6 +568,8 @@ def salvage_plain_translation(text: str) -> Optional[Dict[str, Any]]:
     stripped = text.strip()
     stripped = re.sub(r"^```[a-zA-Z]*\s*", "", stripped)
     stripped = re.sub(r"\s*```$", "", stripped)
+    if stripped.lstrip().startswith(("{", "[")) or re.search(r'"translated_content"\s*:', stripped):
+        return None
     return coerce_translation_payload({"translated_content": stripped.strip()})
 
 

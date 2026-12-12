@@ -1,0 +1,62 @@
+import { createApp } from 'vue'
+import { createRouter, createWebHashHistory } from 'vue-router'
+import App from './App.vue'
+import Login from './views/Login.vue'
+import Overview from './views/Overview.vue'
+import Reader from './views/Reader.vue'
+import Editor from './views/Editor.vue'
+import Glossary from './views/Glossary.vue'
+import ImportBook from './views/ImportBook.vue'
+import Settings from './views/Settings.vue'
+import './style.css'
+
+if (location.pathname === '/login') {
+  createApp(Login).mount('#app')
+} else {
+  const router = createRouter({
+    history: createWebHashHistory(),
+    routes: [
+      {
+        path: '/overview',
+        name: 'overview',
+        alias: '/',
+        component: Overview,
+        meta: { title: '作品概览' },
+      },
+      {
+        path: '/work/:work/reader/:num(\\d+)?',
+        name: 'reader',
+        component: Reader,
+        props: true,
+        meta: { title: '中英对照' },
+      },
+      { path: '/work/:work/:num(\\d+)?', redirect: (to) => ({ name: 'reader', params: to.params }) },
+      {
+        path: '/work/:work/edit/:num(\\d+)?',
+        name: 'edit',
+        component: Editor,
+        props: true,
+        meta: { title: '章节编辑' },
+      },
+      {
+        path: '/work/:work/glossary',
+        name: 'glossary',
+        component: Glossary,
+        props: true,
+        meta: { title: '作品术语库' },
+      },
+      { path: '/global-glossary', name: 'global', component: Glossary, meta: { title: '全局术语库' } },
+      { path: '/settings', name: 'settings', component: Settings, meta: { title: '设置' } },
+      { path: '/import', name: 'import', component: ImportBook, meta: { title: '导入 EPUB' } },
+      { path: '/:pathMatch(.*)*', redirect: '/overview' },
+    ],
+    scrollBehavior: (_, __, position) => position || { top: 0 },
+  })
+
+  router.afterEach((route, _, failure) => {
+    if (!failure)
+      document.title = [route.params.work, route.meta.title, 'NovelKit'].filter(Boolean).join(' · ')
+  })
+
+  createApp(App).use(router).mount('#app')
+}

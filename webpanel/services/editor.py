@@ -11,11 +11,9 @@
 
 from __future__ import annotations
 
-import datetime
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -23,7 +21,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-_BACKUP_DIRNAME = ".backups"
+from novelkit import config, glossary, storage  # noqa: E402
+
 _SIDES = {
     "origin": ("{num}_origin.txt", "原文"),
     "translated": ("{num}_translated.txt", "译文"),
@@ -63,40 +62,15 @@ def read_text(work_dir: Path, num: int, side: str) -> str:
 
 
 def _backup(target: Path, work_dir: Path) -> str:
-    """把当前内容另存到 .backups/，返回相对作品目录的路径（没有旧文件则空串）。"""
-    if not target.exists():
-        return ""
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    folder = work_dir / _BACKUP_DIRNAME
-    folder.mkdir(parents=True, exist_ok=True)
-    backup = folder / f"{target.name}.bak-{stamp}"
     try:
-        backup.write_bytes(target.read_bytes())
-    except OSError:
-        return ""
-    try:
-        return str(backup.relative_to(work_dir))
-    except ValueError:             # pragma: no cover
-        return str(backup)
+        return storage.backup(target)
+    except OSError as exc:
+        raise EditorError(f"备份 {target.name} 失败，已停止操作：{exc}") from exc
 
 
-def _atomic_write(target: Path, text: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent), text=True)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
+@storage.locked()
 def save_text(work_dir: Path, num: int, side: str, text: str, *,
-              create: bool = False) -> Dict[str, Any]:
+              create: bool = False, expected: Optional[str] = None) -> Dict[str, Any]:
     """保存一章的原文或译文。text 为空字符串时**不删除**文件，只写空内容。
 
     create=True 表示"新建章节"：目标文件已经存在时**拒绝覆盖**，
@@ -107,19 +81,18 @@ def save_text(work_dir: Path, num: int, side: str, text: str, *,
     target = _resolve_target(work_dir, num, side)
     label = _SIDES[side][1]
 
+    storage.check_version(work_dir, num, expected)
     if create and target.exists():
         raise EditorConflict(f"第 {num} 章的{label}已经存在，换个章号，或直接在编辑器里打开它修改")
 
-    previous = ""
-    if target.exists():
-        try:
-            previous = target.read_text(encoding="utf-8")
-        except OSError:
-            previous = ""
-
-    backup = _backup(target, work_dir)
+    existed = target.exists()
+    previous = read_text(work_dir, num, side)
+    changed = not existed or previous != text
+    backup = _backup(target, work_dir) if changed else ""
     try:
-        _atomic_write(target, text)
+        if changed:
+            from novelkit.text import write_text_atomic
+            write_text_atomic(str(target), text)
     except OSError as exc:
         raise EditorError(f"写入失败：{exc}") from exc
 
@@ -131,10 +104,11 @@ def save_text(work_dir: Path, num: int, side: str, text: str, *,
         "label": label,
         "path": target.name,
         "backup": backup,
-        "created": not bool(previous) and bool(text),
+        "created": not existed,
+        "version": storage.version(work_dir, num),
         "chars": len(text),
         "lines": len([line for line in text.splitlines() if line.strip()]),
-        "changed": previous != text,
+        "changed": changed,
     }
 
 
@@ -177,7 +151,9 @@ _CHAPTER_SUFFIXES = (
 )
 
 
-def delete_chapter(work_dir: Path, num: int, *, include_glossary: bool = True) -> Dict[str, Any]:
+@storage.locked()
+def delete_chapter(work_dir: Path, num: int, *, include_glossary: bool = True,
+                   expected: Optional[str] = None) -> Dict[str, Any]:
     """删除一章：正文（原文/译文/回译/评审/精修）默认全删，术语库文件可选。
 
     会先把要删的文件备份到 .backups/，再删除；返回删掉了哪些。
@@ -189,28 +165,28 @@ def delete_chapter(work_dir: Path, num: int, *, include_glossary: bool = True) -
     if include_glossary:
         targets.append(work_dir / f"glossary_{num}.json")
 
-    removed, backups = [], []
+    storage.check_version(work_dir, num, expected)
+    targets = [target for target in targets if target.is_file()]
+    backups = [_backup(target, work_dir) for target in targets]
+    if not all(backups):
+        raise EditorError("备份不完整，取消删除")
+    removed = []
+    # Allow the last chapter to be recreated from the editor.
+    if targets:
+        (work_dir / ".novelkit").touch(exist_ok=True)
     for target in targets:
-        if not target.exists() or not target.is_file():
-            continue
-        backup = _backup(target, work_dir)
         try:
             target.unlink()
         except OSError as exc:
             raise EditorError(f"删除 {target.name} 失败：{exc}") from exc
         removed.append(target.name)
-        if backup:
-            backups.append(backup)
 
     if not removed:
         raise EditorError(f"第 {num} 章没有可删除的文件")
 
     # 章节文件变了，术语总表要跟着重建（章节归属来自各章 glossary 文件）
     try:
-        sys.path.insert(0, str(_ROOT))
-        from novelkit import glossary as nkglossary
-
-        nkglossary.GlossaryStore(str(work_dir)).write_tracker()
+        glossary.GlossaryStore(str(work_dir), str(config.GLOBAL_GLOSSARY_PATH)).write_tracker()
     except Exception:  # noqa: BLE001 — tracker 重建失败不该让删除回滚
         pass
 

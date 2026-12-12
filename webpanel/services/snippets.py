@@ -49,6 +49,8 @@ def _rel(path: Path) -> str:
         return str(path.relative_to(_PROJECT_ROOT))
     except ValueError:
         return str(path)
+
+
 MAX_LENGTH = 8000
 
 
@@ -56,15 +58,16 @@ def _load() -> Dict[str, Dict[str, str]]:
     try:
         with SNIPPETS_PATH.open("r", encoding="utf-8") as handle:
             data = json.load(handle)
-        if isinstance(data, dict):
-            return {
-                str(work): {str(k): str(v) for k, v in kinds.items() if v}
-                for work, kinds in data.items()
-                if isinstance(kinds, dict)
-            }
-    except (OSError, ValueError):
-        pass
-    return {}
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        raise OSError("补充提示词文件无法解析，请修复后重试") from exc
+    if not isinstance(data, dict) or any(
+        not isinstance(kinds, dict) or not all(isinstance(v, str) for v in kinds.values())
+        for kinds in data.values()
+    ):
+        raise OSError("补充提示词格式无效，未覆盖原文件")
+    return data
 
 
 def _save(data: Dict[str, Dict[str, str]]) -> Path:
@@ -82,6 +85,17 @@ def _save(data: Dict[str, Dict[str, str]]) -> Path:
             pass
         raise
     return SNIPPETS_PATH
+
+
+def move_work(old: str, new: str) -> None:
+    """提示词按作品名存储，随改名一起迁移。回收站使用独立的相对路径键。"""
+    data = _load()
+    if old not in data:
+        return
+    if new in data:
+        raise FileExistsError("目标名称已有关联的补充提示词，请换一个作品名")
+    data[new] = data.pop(old)
+    _save(data)
 
 
 def get_all(work: str) -> Dict[str, Any]:

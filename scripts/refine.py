@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from novelkit import align as nkalign  # noqa: E402
-from novelkit import config, llm  # noqa: E402
+from novelkit import config, llm, storage  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
 from novelkit import rag as nkrag  # noqa: E402
@@ -138,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Refine：逐段点评并修订译文，附改动理由",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--expected-version", help=argparse.SUPPRESS)
     parser.add_argument("--dir", required=True, metavar="PATH",
                         help="作品目录（相对路径优先在 works/ 工作区里查找）")
     parser.add_argument("--chapter", type=int, required=True)
@@ -252,7 +253,7 @@ def _future(work_dir: Path, target: int, param: int) -> str:
 
 
 def segment_plan(rows: List[Dict[str, Any]], wanted: List[int]) -> List[Dict[str, Any]]:
-    """把选中的对齐行整理成 refine 输入；只保留"有原文也有译文"的行。"""
+    """把选中的对齐行整理成 refine 输入；只保留有原文的行，允许补译缺段。"""
     plan: List[Dict[str, Any]] = []
     for number in wanted:
         row = rows[number - 1]
@@ -265,9 +266,10 @@ def segment_plan(rows: List[Dict[str, Any]], wanted: List[int]) -> List[Dict[str
 
 
 def apply_revisions(en_paras: List[str], rows: List[Dict[str, Any]],
-                    plan: List[Dict[str, Any]], revisions: Dict[int, Dict[str, str]]):
+                    plan: List[Dict[str, Any]], revisions: Dict[int, Dict[str, str]], *,
+                    original_text: Optional[str] = None):
     """把修订稿回填到英文段落里。返回 (新段落, 批注列表, 替换数)。"""
-    new_en = list(en_paras)
+    replacements = {}
     notes: List[Dict[str, Any]] = []
     changed = 0
 
@@ -287,35 +289,29 @@ def apply_revisions(en_paras: List[str], rows: List[Dict[str, Any]],
         reason = (revision.get("reason") or "").strip()
         before = item["en"]
 
-        indices = [i for i, part in enumerate(new_en) if part in item["en_parts"]]
-        if indices:
-            first, last = min(indices), max(indices)
-            new_en[first:last + 1] = paragraphs
-        else:
-            position = 0
-            for previous in reversed(range(number - 1)):
-                found = [i for i, part in enumerate(new_en) if part in (rows[previous].get("en_parts") or [])]
-                if found:
-                    position = max(found) + 1
-                    break
-            for offset, paragraph in enumerate(paragraphs):
-                new_en.insert(position + offset, paragraph)
-
-        if text != before:
+        replacements[number] = paragraphs
+        if paragraphs != item["en_parts"]:
             changed += 1
         notes.append({
             "row": number,
             "reason": reason or "（模型未给出理由）",
             "before": before,
             "after": text,
-            "changed": text != before,
+            "changed": paragraphs != item["en_parts"],
             "hash": text_hash(text),
         })
-    return new_en, notes, changed
+    return nkalign.merge_rows(rows, en_paras, replacements, raw=original_text), notes, changed
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    try:
+        return _run(build_parser().parse_args(argv))
+    except (storage.Conflict, OSError, ValueError) as exc:
+        ui.error(str(exc))
+        return EXIT_PARTIAL
+
+
+def _run(args: argparse.Namespace) -> int:
     work_dir = config.resolve_work_dir(args.dir)
     if not work_dir.is_dir():
         ui.error(f"工作目录不存在: {work_dir}")
@@ -327,8 +323,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         ui.error(f"需要原文与译文都存在才能 refine：{zh_path.name} / {en_path.name}")
         return EXIT_FATAL
 
-    zh_paras = nkalign.split_paragraphs(nktext.read_text(str(zh_path), ""))
-    en_paras = nkalign.split_paragraphs(nktext.read_text(str(en_path), ""))
+    with storage.locked():
+        revision = storage.check_version(work_dir, args.chapter, args.expected_version)
+        zh_paras = nkalign.split_paragraphs(zh_path.read_text(encoding="utf-8"))
+        raw = en_path.read_bytes().decode("utf-8")
+        en_paras = nkalign.split_paragraphs(raw)
     if not zh_paras or not en_paras:
         ui.error("原文或译文为空，无法 refine")
         return EXIT_FATAL
@@ -355,11 +354,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_FATAL
 
     store = nkglossary.GlossaryStore(str(work_dir), str(GLOBAL_GLOSSARY))
-    # 精修是"就地改写"，所以**不注入本章自己确立的术语**：
+    # 精修不注入本章旧的自动译法，但保留人工指定的译法。
     # 本章 glossary_<N>.json 里的词条多半是上一轮（翻译或精修）自动产出的，
     # 而用户这次的要求很可能正是"这个词应该换个译法"；把它当既定译法注入
     # 会让模型不敢改。作品级 / 全局术语库照常注入（那是人工基准）。
-    combined = store.merged_before_chapter(args.chapter)
+    combined = store.merged_for_translation(args.chapter)
     chapter_text = "\n".join(zh_paras)
     future_ctx = _future(work_dir, args.chapter, args.future)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
@@ -452,43 +451,29 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         def attempt():
             response = llm.call_chat(client, retries=0, **params)
-            data = llm.extract_json(response.choices[0].message.content or "")
+            data = llm.extract_json(llm.checked_message(response).content or "")
             if not isinstance(data, dict):
                 raise llm.ResponseParseError("返回不是 JSON 对象")
             revisions = data.get("revisions")
             if not isinstance(revisions, list) or not revisions:
                 raise llm.ResponseParseError("返回结果缺少 revisions 数组")
-            return data
+            parsed = [parse_revision(item) for item in revisions]
+            expected = {seg["row"] for seg in batch}
+            if (len(parsed) != len(expected) or not all(parsed)
+                    or {r["row"] for r in parsed} != expected):
+                raise llm.ResponseParseError("修订行号缺失、重复或与选择不符，拒绝猜测顺序")
+            for r in parsed:
+                llm.validate_translation(r["text"])
+            return llm.coerce_term_payload(data), parsed
 
         try:
-            data = llm.run_with_retry(
+            data, matched = llm.run_with_retry(
                 attempt, retries=args.retries, base_delay=args.retry_delay,
                 on_retry=lambda n, exc, delay: ui.warn(
                     f"第 {n} 次重试（{delay:.1f}s 后）：{str(exc).splitlines()[0][:120]}"))
         except Exception as exc:  # noqa: BLE001
             failures.append(f"第 {index} 批：{exc}")
             ui.error(f"第 {index} 批失败：{exc}")
-            continue
-
-        parsed = [r for r in (parse_revision(item) for item in data["revisions"]) if r]
-        wanted_rows = {seg["row"] for seg in batch}
-        matched = [r for r in parsed if r["row"] in wanted_rows and r["text"]]
-
-        if not matched and parsed:
-            # 模型常常自己重新编号（返回 1,2,3 而不是真实行号）。
-            # 数量与顺序都对得上时按顺序对号入座，避免整批白跑。
-            usable = [r for r in parsed if r["text"]]
-            if len(usable) == len(batch):
-                ui.warn(f"第 {index} 批模型未按行号返回（返回 {[r['row'] for r in parsed]}），"
-                        f"已按顺序对应到 {sorted(wanted_rows)}")
-                matched = [{**r, "row": seg["row"]} for r, seg in zip(usable, batch)]
-
-        if not matched:
-            ui.error(f"第 {index} 批没有可用修订：请求行号 {sorted(wanted_rows)}，"
-                     f"模型返回行号 {[r['row'] for r in parsed] or '（无）'}")
-            if not parsed:
-                ui.error(f"  模型返回片段：{str(data)[:400]}")
-            failures.append(f"第 {index} 批：行号不匹配")
             continue
 
         for r in matched:
@@ -500,44 +485,47 @@ def main(argv: Optional[List[str]] = None) -> int:
             if isinstance(value, dict) and value:
                 bucket = term_payload.setdefault(key, {})
                 for term, item in value.items():
-                    bucket.setdefault(term, item)
+                    if key == "new_contextual_terms":
+                        for context, translation in item.items():
+                            bucket.setdefault(term, {}).setdefault(context, translation)
+                    else:
+                        bucket.setdefault(term, item)
 
-    if not all_revisions:
-        ui.error("模型没有返回任何可用修订")
+    if failures or not all_revisions:
+        ui.error("存在失败批次，本次修订未写入")
         for line in failures:
             ui.error(f"  {line}")
         return EXIT_PARTIAL
 
-    new_en, notes, changed = apply_revisions(en_paras, rows, plan, all_revisions)
-    nktext.write_text_atomic(str(en_path), "\n\n".join(new_en) + "\n")
-    ui.ok(f"已写回译文：{len(notes)} 段有批注，其中 {changed} 段实际改动")
+    new_text, notes, changed = apply_revisions(en_paras, rows, plan, all_revisions, original_text=raw)
+    with storage.translation_commit(work_dir, args.chapter, revision, new_text):
+        store.reset()
+        store.merged_for_translation(args.chapter)
+        ui.ok(f"已写回译文：{len(notes)} 段有批注，其中 {changed} 段实际改动")
 
-    # 批注落盘（按行合并，保留历史批注）
-    notes_file = notes_path(work_dir, args.chapter)
-    merged = merge_notes(load_notes(work_dir, args.chapter), notes)
-    merged["chapter"] = args.chapter
-    nktext.write_json_atomic(str(notes_file), merged)
-    ui.info(f"批注已写入 {notes_file.name}（共 {len(merged['notes'])} 条）")
+        # 批注落盘（按行合并，保留历史批注）
+        notes_file = notes_path(work_dir, args.chapter)
+        merged = merge_notes(load_notes(work_dir, args.chapter), notes)
+        merged["chapter"] = args.chapter
+        storage.backup(notes_file)
+        nktext.write_json_atomic(str(notes_file), merged)
+        ui.info(f"批注已写入 {notes_file.name}（共 {len(merged['notes'])} 条）")
 
-    # 术语入库：与整章翻译同一套规则
-    proposed = nkglossary.build_chapter_glossary(term_payload)
-    if any(proposed.values()):
-        clean, conflicts = store.sanitize_chapter(
-            args.chapter, proposed, allow_changes=args.allow_term_changes)
-        if any(clean.values()):
-            store.save_chapter(args.chapter, clean)
-        if (work_dir / "global_glossary_tracker.json").exists() or any(clean.values()):
-            store.write_tracker()
-        store.record_conflicts(conflicts)
-        blocked = [c for c in conflicts if c["action"] == "ignored"]
-        if blocked:
-            ui.warn(f"拦截 {len(blocked)} 条重复术语: "
-                    + "、".join(f"{c['term']}→{c['old']}" for c in blocked[:4]))
+        # 术语入库：与整章翻译同一套规则
+        proposed = nkglossary.build_chapter_glossary(term_payload)
+        if any(proposed.values()):
+            clean, conflicts = store.sanitize_chapter(
+                args.chapter, proposed, allow_changes=args.allow_term_changes)
+            if any(clean.values()):
+                store.save_chapter(args.chapter, clean, conflicts=conflicts)
+            if (work_dir / "global_glossary_tracker.json").exists() or any(clean.values()):
+                store.write_tracker()
+            store.record_conflicts(conflicts)
+            blocked = [c for c in conflicts if c["action"] == "ignored"]
+            if blocked:
+                ui.warn(f"拦截 {len(blocked)} 条重复术语: "
+                        + "、".join(f"{c['term']}→{c['old']}" for c in blocked[:4]))
 
-    if failures:
-        for line in failures:
-            ui.error(f"  {line}")
-        return EXIT_PARTIAL
     return EXIT_OK
 
 

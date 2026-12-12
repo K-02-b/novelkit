@@ -13,9 +13,10 @@ from __future__ import annotations
 import datetime
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List
+
+from novelkit import text as nktext
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = _PROJECT_ROOT / ".env"
@@ -48,7 +49,7 @@ def _optional_default(key: str) -> str:
 def _read_env() -> str:
     try:
         return ENV_PATH.read_text(encoding="utf-8")
-    except OSError:
+    except FileNotFoundError:
         return ""
 
 
@@ -70,17 +71,16 @@ def status() -> Dict[str, Any]:
     text = _read_env()
     info: Dict[str, Any] = {}
     for key, description in REQUIRED_KEYS.items():
-        raw = _env_value(text, key) or os.environ.get(key, "")
+        raw = os.environ.get(key, _env_value(text, key))
         info[key] = {
             "configured": bool(raw),
             "length": len(raw),
-            "prefix": (raw[:6] + "…") if raw else "",
             "description": description,
         }
 
     # 可选项：base_url / model 不是密钥，直接把当前值回显，方便在面板里改。
     for key, description in OPTIONAL_KEYS.items():
-        raw = (_env_value(text, key) or os.environ.get(key, "") or "").strip()
+        raw = (os.environ.get(key, _env_value(text, key)) or "").strip()
         info[key] = {
             "configured": bool(raw),
             "length": len(raw),
@@ -141,6 +141,9 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not updates:
         return {"ok": False, "error": "提供的值为空"}
 
+    if any(any(c in value for c in "\r\n\x00") for value in updates.values()):
+        return {"ok": False, "error": "配置项必须是单行文本"}
+
     # dry-run：只解析并报告会改动哪些键，绝不碰磁盘。
     # 这样测试/预览凭据解析时不会意外覆盖真实 .env。
     if payload.get("dry_run"):
@@ -148,7 +151,7 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
             "ok": True,
             "dry_run": True,
             "would_update": sorted(updates.keys()),
-            "recognized": {k: f"{len(v)} 字符 · {v[:6]}…" for k, v in updates.items()},
+            "recognized": {k: f"{len(v)} 字符" for k, v in updates.items()},
             "env_path": os.path.relpath(ENV_PATH, _PROJECT_ROOT),
         }
 
@@ -177,17 +180,9 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
     backup_path = ENV_PATH.with_name(ENV_PATH.name + ".bak")
     backup = ""
     if ENV_PATH.exists():
-        try:
-            shutil.copy2(ENV_PATH, backup_path)
-            backup = os.path.relpath(backup_path, _PROJECT_ROOT)
-        except OSError:
-            pass
-
-    ENV_PATH.write_text(text, encoding="utf-8")
-    try:
-        os.chmod(ENV_PATH, 0o600)
-    except OSError:
-        pass
+        nktext.write_text_atomic(str(backup_path), original, mode=0o600)
+        backup = os.path.relpath(backup_path, _PROJECT_ROOT)
+    nktext.write_text_atomic(str(ENV_PATH), text, mode=0o600)
 
     # 让面板进程内立即生效（命令行脚本每次都重新读 .env）
     for key, value in updates.items():
@@ -224,7 +219,9 @@ def verify_model_api() -> Dict[str, Any]:
         # 只发一个最小请求：能列出模型信息就说明地址与 Key 都能用。
         client.models.list()
     except Exception as exc:  # noqa: BLE001 — 网络/鉴权/额度错误都归一成一句提示
-        return {"ok": False, "error": f"调用失败：{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": f"调用失败：{type(exc).__name__}，请检查地址和密钥"}
+    finally:
+        client.close()
 
     return {"ok": True, "message": f"模型服务可达（{model}）", "model": model,
             "base_url": base_url}

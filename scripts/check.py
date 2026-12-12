@@ -2,9 +2,9 @@
 """译文检查工具：中文/Emoji 检测、回译、AI 评审。
 
 用法示例（与旧版完全兼容）：
-    python checker.py --dir air --zh
-    python checker.py --dir air --back --review --chapter 1,3,5-10
-    python checker.py --dir air --back --chapter all --jobs 4
+    python scripts/check.py --dir air --zh
+    python scripts/check.py --dir air --back --review --chapter 1,3,5-10
+    python scripts/check.py --dir air --back --chapter all --jobs 4
 
 相对旧版的主要改进
 ------------------
@@ -29,7 +29,7 @@ from typing import List, Optional, Sequence, Set
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from novelkit import config, llm  # noqa: E402
+from novelkit import config, llm, storage  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 from novelkit import ui  # noqa: E402
 
@@ -68,6 +68,15 @@ def parse_chapters(chapter_str: Optional[str]):
 # 单条检查
 # --------------------------------------------------------------------------
 
+def _publish(path: str, content: str, revision: Optional[tuple[int, str]]) -> None:
+    target = Path(path)
+    with storage.locked():
+        if revision is not None:
+            number, expected = revision
+            storage.check_version(target.parent, number, expected)
+        storage.replace(target, content)
+
+
 async def run_back(
     client,
     content: str,
@@ -78,6 +87,7 @@ async def run_back(
     retry_delay: float = 1.0,
     force: bool = False,
     semaphore: Optional[asyncio.Semaphore] = None,
+    revision: Optional[tuple[int, str]] = None,
 ) -> bool:
     """把英文译文回译成中文，写入 output_path。"""
     if not force and os.path.exists(output_path):
@@ -92,7 +102,7 @@ async def run_back(
                 {"role": "user", "content": content},
             ],
         )
-        text = response.choices[0].message.content or ""
+        text = llm.checked_message(response).content or ""
         if not text.strip():
             raise llm.ResponseParseError("回译返回内容为空")
         return text
@@ -105,7 +115,7 @@ async def run_back(
 
     try:
         text = await llm.arun_with_retry(guarded, retries=retries, base_delay=retry_delay)
-        nktext.write_text_atomic(output_path, text)
+        _publish(output_path, text, revision)
         ui.ok(f"回译完成: {output_path}")
         return True
     except Exception as exc:  # noqa: BLE001
@@ -125,6 +135,7 @@ async def run_review(
     retry_delay: float = 1.0,
     force: bool = False,
     semaphore: Optional[asyncio.Semaphore] = None,
+    revision: Optional[tuple[int, str]] = None,
 ) -> bool:
     """对译文做 AI 评审，写入 output_path。"""
     if not force and os.path.exists(output_path):
@@ -141,7 +152,7 @@ async def run_review(
                 {"role": "user", "content": prompt},
             ],
         )
-        text = response.choices[0].message.content or ""
+        text = llm.checked_message(response).content or ""
         if not text.strip():
             raise llm.ResponseParseError("评审返回内容为空")
         return text
@@ -154,7 +165,7 @@ async def run_review(
 
     try:
         text = await llm.arun_with_retry(guarded, retries=retries, base_delay=retry_delay)
-        nktext.write_text_atomic(output_path, text)
+        _publish(output_path, text, revision)
         ui.ok(f"评审完成: {output_path}")
         return True
     except Exception as exc:  # noqa: BLE001
@@ -222,11 +233,19 @@ def collect_chapters(work_dir: Path, selection: Optional[Set[int]]) -> List[int]
 
 async def run_checks(args: argparse.Namespace, chapters: Sequence[int]) -> int:
     client = get_client(api_key=args.api_key, base_url=args.base_url, timeout=args.timeout)
+    try:
+        return await _run_with_client(client, args, chapters)
+    finally:
+        await client.close()
+
+
+async def _run_with_client(client, args: argparse.Namespace, chapters: Sequence[int]) -> int:
     semaphore = asyncio.Semaphore(max(1, args.jobs))
     work_dir = config.resolve_work_dir(args.dir)
     tasks = []
 
     for number in chapters:
+        revision = (number, storage.version(work_dir, number))
         translated = nktext.read_text(str(work_dir / f"{number}_translated.txt"), "")
         if not translated.strip():
             ui.warn(f"第 {number} 章译文为空，跳过")
@@ -238,7 +257,7 @@ async def run_checks(args: argparse.Namespace, chapters: Sequence[int]) -> int:
                     client, translated, args.model,
                     str(work_dir / f"{number}_back.txt"),
                     retries=args.retries, retry_delay=args.retry_delay,
-                    force=args.force, semaphore=semaphore,
+                    force=args.force, semaphore=semaphore, revision=revision,
                 )
             )
 
@@ -253,7 +272,7 @@ async def run_checks(args: argparse.Namespace, chapters: Sequence[int]) -> int:
                     client, origin, translated, glossary, args.model,
                     str(work_dir / f"{number}_review.txt"),
                     retries=args.retries, retry_delay=args.retry_delay,
-                    force=args.force, semaphore=semaphore,
+                    force=args.force, semaphore=semaphore, revision=revision,
                 )
             )
 
@@ -275,8 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dir", required=True, metavar="PATH",
                         help="作品目录（相对路径优先在 works/ 工作区里查找）")
-    parser.add_argument("--model", default=config.DEFAULT_MODEL, help="用于回译/评审的模型")
-    parser.add_argument("--base_url", default=None, help="API 地址")
+    parser.add_argument("--model", default=config.get_model(), help="用于回译/评审的模型")
+    parser.add_argument("--base_url", default=config.get_base_url(), help="API 地址")
     parser.add_argument("--api_key", default=None, help="API Key（默认读取 .env）")
     parser.add_argument("--zh", action="store_true", help="检查译文中是否包含中文")
     parser.add_argument("--emoji", action="store_true", help="同时检查 Emoji / 特殊符号")

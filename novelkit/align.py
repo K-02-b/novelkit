@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import math
+import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -30,7 +33,6 @@ _ALIGN_GAP = 1.6
 _ALIGN_MERGE_PENALTY = 0.6
 _ALIGN_STEPS = ((1, 1), (1, 0), (0, 1), (2, 1), (1, 2), (2, 2), (3, 1), (1, 3))
 
-_ALIGN_CACHE: Dict[Tuple[str, float, float], List[Dict[str, Any]]] = {}
 _ALIGN_CACHE_MAX = 64
 # 等量合并（2:2 / 3:3）与拆成多个 1:1 的代价完全相同，DP 会随手挑一个，
 # 可能把段落边界切错一格（实测把"系统？"配到了下一行）。
@@ -123,21 +125,54 @@ def align_paragraphs(zh: List[str], en: List[str]) -> List[Dict[str, Any]]:
     return rows
 
 
+@lru_cache(maxsize=_ALIGN_CACHE_MAX)
+def _cached_rows(zh: Tuple[str, ...], en: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    return align_paragraphs(list(zh), list(en))
+
+
 def align_cached(zh_path: Path, en_path: Path, zh: List[str], en: List[str]) -> List[Dict[str, Any]]:
-    """按 (路径, mtime) 缓存对齐结果——同一章反复查看时不必重算。"""
-    def stamp(path: Path) -> float:
-        try:
-            return path.stat().st_mtime
-        except OSError:
-            return 0.0
+    """按本次读到的正文缓存。路径和时间戳相同也不能复用另一版正文的对齐结果。"""
+    return [dict(row) for row in _cached_rows(tuple(zh), tuple(en))]
 
-    key = (str(zh_path), stamp(zh_path), stamp(en_path))
-    cached = _ALIGN_CACHE.get(key)
-    if cached is not None:
-        return cached
 
-    rows = align_paragraphs(zh, en)
-    if len(_ALIGN_CACHE) >= _ALIGN_CACHE_MAX:
-        _ALIGN_CACHE.pop(next(iter(_ALIGN_CACHE)))
-    _ALIGN_CACHE[key] = rows
-    return rows
+def merge_rows(rows: List[Dict], original: List[str],
+               replacements: Dict[int, List[str]], *, raw: Optional[str] = None):
+    """Consume each original English span once, even for duplicate or empty rows.
+
+    With raw text supplied, splice just the selected spans so other paragraphs,
+    indentation, CRLF and blank lines survive a local edit byte-for-byte.
+    """
+    cursor = 0
+    result = []
+    edits = []
+    for number, row in enumerate(rows, 1):
+        parts = row.get("en_parts") or []
+        end = cursor + len(parts)
+        if original[cursor:end] != parts:
+            raise ValueError("对齐数据已失效，拒绝回填")
+        replacement = replacements.get(number)
+        if replacement and replacement != parts:
+            edits.append((cursor, end, replacement))
+        result.extend(replacement or parts)
+        cursor = end
+    if cursor != len(original):
+        raise ValueError("对齐数据不完整")
+    if raw is None:
+        return result
+
+    lines = [m for m in re.finditer(r"[^\r\n]+", raw) if m.group().strip()]
+    if [line.group().strip() for line in lines] != original:
+        raise ValueError("译文段落与对齐结果不一致")
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    sep = newline * 2
+    for start, end, paragraphs in reversed(edits):
+        block = sep.join(paragraphs)
+        if start != end:
+            raw = raw[:lines[start].start()] + block + raw[lines[end-1].end():]
+        elif start < len(lines):
+            pos = lines[start].start()
+            raw = raw[:pos] + block + sep + raw[pos:]
+        else:
+            pos = lines[-1].end() if lines else 0
+            raw = raw[:pos] + (sep if lines else "") + block + raw[pos:]
+    return raw

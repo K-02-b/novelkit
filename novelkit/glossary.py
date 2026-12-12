@@ -2,12 +2,12 @@
 
 术语优先级（本次重写的核心）
 --------------------------
-    全局 glossary.json（人工维护，最高权威）
+    作品 glossary.json > 全局 config/glossary.json
         > 最早记录该词义的章节（先到先得，一经确立不可被后续章节改写）
         > 后续章节
 
 两条关键规则：
-  1. **全局优先**：`glossary.json` 是人工整理的基准，任何章节都不能覆盖它。
+  1. **人工基准优先**：作品级和全局术语优先于任何章节，同一词义先用作品级译法。
      （旧版反过来——章节术语覆盖全局术语，AI 的幻觉可以顶掉人工译法。）
   2. **先到先得**：同一 (类别, 词, 语境) 只认第一次出现的译法。
      （旧版 contextual_terms 是"后来的语境覆盖先前的"，导致第 5 章能把第 0 章
@@ -31,13 +31,15 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+from pathlib import Path
 import datetime
 import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import text as nktext
+from . import text as nktext, storage
 
 CATEGORIES = ("fixed_terms", "contextual_terms", "aesthetic_sentences", "cultural_nuances")
 
@@ -66,7 +68,7 @@ def _normalise(glossary: Any) -> Dict[str, Dict[str, Any]]:
         for category in CATEGORIES:
             value = glossary.get(category)
             if isinstance(value, dict):
-                result[category] = value
+                result[category] = deepcopy(value)
     return result
 
 
@@ -77,8 +79,46 @@ def load_glossary_file(path: str) -> Optional[Dict[str, Dict[str, Any]]]:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             return _normalise(json.load(handle))
-    except (json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         return None
+
+
+def read_for_update(path: Path) -> Dict:
+    """编辑时不能把损坏或读不到的旧文件当作空术语库。保留额外元数据。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return empty_glossary()
+    except ValueError as exc:
+        raise storage.Conflict(f"无法解析 {path.name}，请修复文件后再保存") from exc
+    if not isinstance(data, dict) or any(not isinstance(data.get(c, {}), dict) for c in CATEGORIES):
+        raise storage.Conflict(f"{path.name} 的术语库格式不正确，未覆盖原文件")
+    for category in CATEGORIES:
+        data.setdefault(category, {})
+    return data
+
+
+def manual_keys(path: Path) -> set:
+    """没有人工标记的旧文件沿用原有的合并方式。"""
+    keys = read_for_update(path).get("_manual", [])
+    if not isinstance(keys, list) or any(
+        not isinstance(key, list) or len(key) != 3 or key[0] not in CATEGORIES
+        or not isinstance(key[1], str)
+        or (not isinstance(key[2], str) if key[0] == "contextual_terms" else key[2] is not None)
+        for key in keys
+    ):
+        raise storage.Conflict(f"{path.name} 的人工词条标记格式不正确，未覆盖原文件")
+    return {tuple(key) for key in keys}
+
+
+def write_chapter_file(path: Path, data: Dict, keys: set) -> None:
+    payload = read_for_update(path)
+    payload.update(_normalise(data))
+    payload.pop("_manual", None)
+    if keys:
+        payload["_manual"] = sorted(keys)
+    storage.backup(path)
+    nktext.write_json_atomic(str(path), payload)
 
 
 def compare_translation(old: str, new: str) -> str:
@@ -181,7 +221,7 @@ class GlossaryStore:
             self.work_glossary = loaded_work
 
         self._cache: Dict[int, Dict[str, Dict[str, Any]]] = {}
-        self._file_keys: Dict[int, Tuple[float, int]] = {}
+        self._file_keys: Dict[int, Tuple[int, int]] = {}
         self._merged: Optional[Dict[str, Dict[str, Any]]] = None
         self._merged_upto: int = -1
         # (category, term, context|None) -> (首次登记章节, 权威译法)
@@ -189,12 +229,12 @@ class GlossaryStore:
 
     # ---------------------------------------------------------------- 缓存
 
-    def _stat_key(self, path: str) -> Optional[Tuple[float, int]]:
+    def _stat_key(self, path: str) -> Optional[Tuple[int, int]]:
         try:
             stat = os.stat(path)
         except OSError:
             return None
-        return (stat.st_mtime, stat.st_size)
+        return (stat.st_mtime_ns, stat.st_size)
 
     def chapter(self, number: int, *, use_cache: bool = True) -> Dict[str, Dict[str, Any]]:
         """读取单章术语库（带 mtime+size 失效的缓存）。"""
@@ -204,7 +244,8 @@ class GlossaryStore:
             if key is not None and self._file_keys.get(number) == key and number in self._cache:
                 return self._cache[number]
             if key is None and not os.path.exists(path):
-                self._cache.setdefault(number, empty_glossary())
+                self._file_keys.pop(number, None)
+                self._cache[number] = empty_glossary()
                 return self._cache[number]
 
         data = load_glossary_file(path)
@@ -299,11 +340,39 @@ class GlossaryStore:
             self._apply(self.work_glossary, AUTHORITY_WORK, self._merged, self._estab)
             self._apply(self.global_glossary, AUTHORITY_GLOBAL, self._merged, self._estab)
 
-        for number in range(self._merged_upto, target_num):
+        numbers = range(self._merged_upto, target_num)
+        # An imported book may start at a large number or have gaps.
+        if target_num - self._merged_upto > 64:
+            numbers = (n for n in self.existing_chapters() if self._merged_upto <= n < target_num)
+        for number in numbers:
             self._apply(self.chapter(number), number, self._merged, self._estab)
         self._merged_upto = max(self._merged_upto, target_num)
 
         return self._merged
+
+    def manual_terms(self, number: int) -> Dict:
+        data = self.chapter(number)
+        result = empty_glossary()
+        for category, term, ctx in manual_keys(Path(self.work_dir) / f"glossary_{number}.json"):
+            value = data.get(category, {}).get(term)
+            if category == "contextual_terms":
+                if isinstance(value, dict) and ctx in value:
+                    result[category].setdefault(term, {})[ctx] = value[ctx]
+            elif value:
+                result[category][term] = value
+        return result
+
+    def merged_for_translation(self, number: int) -> Dict:
+        """Keep current manual choices, omit the chapter's previous auto output."""
+        base = self.merged_up_to(number)
+        manual = self.manual_terms(number)
+        if not any(manual.values()):
+            return base
+        merged = deepcopy(base)
+        self._apply(manual, number, merged, self._estab)
+        # Don't let this extra layer pollute later merged_up_to() calls.
+        self._merged = None
+        return merged
 
     def established(
         self, category: str, term: str, context: Optional[str] = None
@@ -349,7 +418,9 @@ class GlossaryStore:
                 return
 
             # 覆盖全局 glossary 是绝对禁止的
-            overridable = allow_changes and origin_chapter > AUTHORITY_GLOBAL
+            overridable = (allow_changes and origin_chapter >= 0 and
+                           (category, term, context) not in manual_keys(
+                               Path(self.work_dir) / f"glossary_{origin_chapter}.json"))
             conflicts.append(
                 {
                     "category": category,
@@ -357,6 +428,7 @@ class GlossaryStore:
                     "context": context,
                     "old": old_value,
                     "new": value,
+                    "chapter": number,
                     "origin_chapter": origin_chapter,
                     "origin": {AUTHORITY_WORK: "work", AUTHORITY_GLOBAL: "global"}.get(
                         origin_chapter, "chapter"),
@@ -421,7 +493,7 @@ class GlossaryStore:
     # -------------------------------------------------------------- 写入
 
     def save_chapter(self, number: int, chapter_glos: Dict[str, Dict[str, Any]],
-                     *, merge: bool = True) -> str:
+                     *, merge: bool = True, conflicts=()) -> str:
         """原子写入单章术语库，并使合并/登记缓存整体失效。
 
         merge=True（默认）时与文件里**已有条目合并**：同名键用新值覆盖，
@@ -435,9 +507,27 @@ class GlossaryStore:
         """
         path = os.path.join(self.work_dir, f"glossary_{number}.json")
         payload = _normalise(chapter_glos)
+        # An approved correction belongs to the first chapter that established
+        # that sense. Merely adding it later would leave the first value in force.
+        updates = {}
+        for item in conflicts:
+            origin = item["origin_chapter"]
+            if item["action"] != "overridden" or origin < 0 or origin == number:
+                continue
+            data = updates.setdefault(origin, empty_glossary())
+            category, term, ctx = item["category"], item["term"], item["context"]
+            if ctx is None:
+                data[category][term] = payload[category].pop(term)
+            else:
+                data[category].setdefault(term, {})[ctx] = payload[category][term].pop(ctx)
+                if not payload[category][term]:
+                    del payload[category][term]
+        for origin, corrections in updates.items():
+            self.save_chapter(origin, corrections)
         if merge:
             payload = _merge_into(self.chapter(number), payload)
-        nktext.write_json_atomic(path, payload)
+        payload = _merge_into(payload, self.manual_terms(number))
+        write_chapter_file(Path(path), payload, manual_keys(Path(path)))
 
         self._cache[number] = payload
         self._file_keys[number] = self._stat_key(path)
@@ -457,8 +547,8 @@ class GlossaryStore:
                 numbers.append(int(match.group(1)))
         return sorted(numbers)
 
-    def write_tracker(self, path: Optional[str] = None) -> str:
-        """重建并写入 global_glossary_tracker.json。
+    def build_tracker(self, *, include_sources: bool = False) -> Dict:
+        """计算术语总表。面板会额外请求每个语境的来源，以便准确编辑。
 
         与合并规则保持一致：先到先得。旧版对 contextual_terms 会用后续章节的
         语境覆盖前面的，导致 tracker 里 "chapter" 字段（首次出现章节）与
@@ -487,29 +577,19 @@ class GlossaryStore:
                     bucket["value"] = {}
                 for ctx_key, ctx_val in contexts.items():
                     bucket["value"].setdefault(ctx_key, ctx_val)
+                    if include_sources:
+                        bucket.setdefault("sources", {}).setdefault(ctx_key, authority)
 
         absorb(self.work_glossary, AUTHORITY_WORK)
         absorb(self.global_glossary, AUTHORITY_GLOBAL)
 
         for number in self.existing_chapters():
-            chapter_data = self.chapter(number)
+            absorb(self.chapter(number), number)
 
-            for category in ("fixed_terms", "aesthetic_sentences", "cultural_nuances"):
-                for key, value in (chapter_data.get(category) or {}).items():
-                    if key not in tracker[category]:
-                        tracker[category][key] = {"chapter": number, "value": value}
+        return tracker
 
-            for key, contexts in (chapter_data.get("contextual_terms") or {}).items():
-                if not isinstance(contexts, dict):
-                    continue
-                bucket = tracker["contextual_terms"].setdefault(
-                    key, {"chapter": number, "value": {}}
-                )
-                if not isinstance(bucket.get("value"), dict):
-                    bucket["value"] = {}
-                for ctx_key, ctx_val in contexts.items():
-                    bucket["value"].setdefault(ctx_key, ctx_val)
-
+    def write_tracker(self, path: Optional[str] = None) -> str:
+        tracker = self.build_tracker()
         target = path or os.path.join(self.work_dir, "global_glossary_tracker.json")
         nktext.write_json_atomic(target, tracker, sort_keys=True)
         return target

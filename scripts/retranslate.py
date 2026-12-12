@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
@@ -28,7 +27,7 @@ from typing import Any, Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from novelkit import align as nkalign  # noqa: E402
-from novelkit import config, llm  # noqa: E402
+from novelkit import config, llm, storage  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
 from novelkit import rag as nkrag  # noqa: E402
@@ -66,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="局部重译指定段落（上下文/术语库/RAG 与整章翻译一致）",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--expected-version", help=argparse.SUPPRESS)
     parser.add_argument("--dir", required=True, metavar="PATH",
                         help="作品目录（相对路径优先在 works/ 工作区里查找）")
     parser.add_argument("--chapter", type=int, required=True, help="章节号")
@@ -189,7 +189,7 @@ def merge_translations(
     rows: List[Dict[str, Any]],
     en_paras: List[str],
     selected: List[Any],
-    by_row: Dict[int, str],
+    by_row: Dict[int, str], *, raw: Optional[str] = None,
 ) -> Any:
     """把模型返回的段落译文按行回填，返回 (新的英文段落列表, 替换段数)。
 
@@ -202,71 +202,27 @@ def merge_translations(
     的下标会整体后移一位，于是它的区间正好盖住刚补回来的那段，把它覆盖掉——
     用户勾选两段重译、结果"系统？"消失就是这么来的。
     """
-    # 第 1 步：解析每行的落点。
-    #   span：命中现有英文 [start, end]，整段替换；
-    #   gap ：该行还没有英文，补译排在前一行译文之后。落点用"最小下标"记录
-    #        （gap_floor），实际插入位置 = max(该下标, 游标)，这样 anchor 行自己
-    #        是 gap 时也能排到它后面。
-    plan: Dict[int, Tuple[str, Optional[int], Optional[int], Optional[int]]] = {}
-    for number, row in selected:
-        indices = [i for i, part in enumerate(en_paras) if part in (row.get("en_parts") or [])]
-        if indices:
-            plan[number] = ("span", min(indices), max(indices), None)
-            continue
-        gap_floor: Optional[int] = None
-        for previous in reversed(range(number - 1)):
-            if previous + 1 in plan:               # 前一行也在本次处理里
-                gap_floor = plan[previous + 1][1]   # 它的 start；gap 行则两者都 None
-                if gap_floor is None:
-                    gap_floor = 0                  # 紧贴前一行，由游标决定
-                break
-            found = [i for i, part in enumerate(en_paras)
-                     if part in (rows[previous].get("en_parts") or [])]
-            if found:                              # 前一行是普通行：贴到它英文之后
-                gap_floor = max(found) + 1
-                break
-        plan[number] = ("gap", gap_floor, None, None)
-
-    # 第 2 步：按行号顺序单向扫描输出，游标只前进。
-    #   span 行：补上它之前的未选中段落，再写入新译文，并消费掉 [start, end]；
-    #   gap 行 ：先补上落到它之前的所有旧段落，再插入补译（不消费旧段落，
-    #            因此它后面的 span 行仍从自己原来的下标继续）。
-    new_en: List[str] = []
-    cursor = 0
-    replaced = 0
-    for number, row in selected:
-        text = by_row.get(number)
-        if not text:
-            continue
-        paragraphs = [nktext.normalize_punctuation(line).strip()
-                      for line in text.splitlines() if line.strip()]
-        if not paragraphs:
-            continue
-        kind, start, end, _ = plan[number]
-        replaced += 1
-
-        if kind == "gap":
-            position = max(cursor, start or 0)
-            new_en.extend(en_paras[cursor:position])   # 未选中段落逐字节保留
-            new_en.extend(paragraphs)                  # 补译插在前一行译文之后
-            cursor = position
-            continue
-
-        if start is None:
-            new_en.extend(paragraphs)
-            continue
-        new_en.extend(en_paras[cursor:start])          # 未选中段落逐字节保留
-        new_en.extend(paragraphs)
-        cursor = end + 1
-
-    new_en.extend(en_paras[cursor:])
-    return new_en, replaced
+    replacements = {}
+    for number, _ in selected:
+        text = by_row.get(number, "")
+        parts = [nktext.normalize_punctuation(line).strip()
+                 for line in text.splitlines() if line.strip()]
+        if parts:
+            replacements[number] = parts
+    return nkalign.merge_rows(rows, en_paras, replacements, raw=raw), len(replacements)
 
 
 # ---------------------------------------------------------------------------
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    try:
+        return _run(build_parser().parse_args(argv))
+    except (storage.Conflict, OSError, ValueError) as exc:
+        ui.error(str(exc))
+        return EXIT_PARTIAL
+
+
+def _run(args: argparse.Namespace) -> int:
     work_dir = config.resolve_work_dir(args.dir)
     if not work_dir.is_dir():
         ui.error(f"工作目录不存在: {work_dir}")
@@ -290,8 +246,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         ui.error(f"该章尚未翻译，无法局部重译: {en_path}")
         return EXIT_FATAL
 
-    zh_paras = nkalign.split_paragraphs(nktext.read_text(str(zh_path), ""))
-    en_paras = nkalign.split_paragraphs(nktext.read_text(str(en_path), ""))
+    with storage.locked():
+        revision = storage.check_version(work_dir, args.chapter, args.expected_version)
+        zh_paras = nkalign.split_paragraphs(zh_path.read_text(encoding="utf-8"))
+        raw = en_path.read_bytes().decode("utf-8")
+        en_paras = nkalign.split_paragraphs(raw)
     if not zh_paras or not en_paras:
         ui.error("原文或译文为空，无法对齐")
         return EXIT_FATAL
@@ -317,7 +276,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ui.info("待重译段落: " + "、".join(f"第 {s['row']} 行（{len(s['text'])} 字）" for s in segments[:8])
             + ("…" if len(segments) > 8 else ""))
 
-    # ---- 术语库（全局优先 + 先到先得，与 main.py 同一套） ----
+    # ---- 术语库（作品优先，其次为全局和先登记的章节） ----
     # 局部重译的是**本章已有译文**，所以要把本章 glossary_<N>.json 也算进来：
     # main.py 用 merged_up_to(N) 是因为第 N 章还没翻译（它的术语库正在生成），
     # 而重译时必须沿用本章已经定下的译法，否则会各译各的。
@@ -408,14 +367,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     def attempt() -> Dict[str, Any]:
         response = llm.call_chat(client, retries=0, **params)
-        message = response.choices[0].message
+        message = llm.checked_message(response)
         data = llm.extract_json(message.content or "")
-        payload = llm.coerce_translation_payload(data)
         translations = data.get("translations") if isinstance(data, dict) else None
         if not isinstance(translations, list) or not translations:
             raise llm.ResponseParseError("返回结果缺少 translations 数组")
-        payload["translations"] = translations
-        return payload
+        try:
+            numbers = [int(str(item["row"])) for item in translations]
+            for item in translations:
+                llm.validate_translation(item.get("text"))
+        except (TypeError, KeyError, ValueError) as exc:
+            raise llm.ResponseParseError("段落格式不正确") from exc
+        if data.get("error") or sorted(numbers) != sorted(n for n, _ in selected):
+            raise llm.ResponseParseError("重译行号缺失、重复或与选择不符")
+        return {"translations": translations, **llm.coerce_term_payload(data)}
 
     try:
         result = llm.run_with_retry(
@@ -428,54 +393,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_PARTIAL
 
     # ---- 按编号回填 ----
-    by_row: Dict[int, str] = {}
-    for item in result["translations"]:
-        if not isinstance(item, dict):
-            continue
-        try:
-            row_number = int(item.get("row"))
-        except (TypeError, ValueError):
-            continue
-        text = str(item.get("text") or "").strip()
-        if text:
-            by_row[row_number] = text
-
-    missing = [number for number, _ in selected if number not in by_row]
-    if missing:
-        ui.warn(f"模型未返回以下行的译文，这些行保持原样: {missing}")
-
-    new_en, replaced = merge_translations(rows, en_paras, selected, by_row)
+    by_row = {int(item["row"]): item["text"].strip() for item in result["translations"]}
+    new_text, replaced = merge_translations(rows, en_paras, selected, by_row, raw=raw)
     if not replaced:
         ui.error("没有任何段落被替换，未写入文件")
         return EXIT_PARTIAL
 
-    new_text = "\n\n".join(new_en) + "\n"
     # 重译第 1 行时同样要守住"首行 = Chapter NN: 标题"的统一格式
     heading_problem = nktext.check_chapter_heading(
         nktext.read_text(str(zh_path), "") or "", new_text)
     if heading_problem:
         ui.warn(f"第 {args.chapter} 章 {heading_problem}")
 
-    nktext.write_text_atomic(str(en_path), new_text)
-    ui.ok(f"已重译并写回 {replaced} 段 -> {en_path.name}")
+    with storage.translation_commit(work_dir, args.chapter, revision, new_text):
+        store.reset()
+        store.merged_up_to(args.chapter + 1)
+        ui.ok(f"已重译并写回 {replaced} 段 -> {en_path.name}")
 
-    # ---- 术语入库（与整章翻译同规则：先到先得 + 冲突拦截） ----
-    proposed = nkglossary.build_chapter_glossary(result)
-    if any(proposed.values()):
-        clean, conflicts = store.sanitize_chapter(
-            args.chapter, proposed, allow_changes=args.allow_term_changes)
-        if any(clean.values()):
-            store.save_chapter(args.chapter, clean)
-        tracker_exists = (work_dir / "global_glossary_tracker.json").exists()
-        if tracker_exists or any(clean.values()):
-            store.write_tracker()
-        store.record_conflicts(conflicts)
-        blocked = [c for c in conflicts if c["action"] == "ignored"]
-        if blocked:
-            ui.warn(f"拦截 {len(blocked)} 条重复术语: "
-                    + "、".join(f"{c['term']}→{c['old']}" for c in blocked[:4]))
-        kept = sum(len(v) for v in clean.values())
-        ui.info(f"本章术语库更新：新增 {kept} 条")
+        # ---- 术语入库（与整章翻译同规则：先到先得 + 冲突拦截） ----
+        proposed = nkglossary.build_chapter_glossary(result)
+        if any(proposed.values()):
+            clean, conflicts = store.sanitize_chapter(
+                args.chapter, proposed, allow_changes=args.allow_term_changes)
+            if any(clean.values()):
+                store.save_chapter(args.chapter, clean, conflicts=conflicts)
+            tracker_exists = (work_dir / "global_glossary_tracker.json").exists()
+            if tracker_exists or any(clean.values()):
+                store.write_tracker()
+            store.record_conflicts(conflicts)
+            blocked = [c for c in conflicts if c["action"] == "ignored"]
+            if blocked:
+                ui.warn(f"拦截 {len(blocked)} 条重复术语: "
+                        + "、".join(f"{c['term']}→{c['old']}" for c in blocked[:4]))
+            kept = sum(len(v) for v in clean.values())
+            ui.info(f"本章术语库更新：新增 {kept} 条")
 
     return EXIT_OK
 

@@ -47,7 +47,8 @@ def active_job() -> Optional[Dict[str, Any]]:
     return None
 
 
-def start(kind: str, argv: List[str], *, label: str = "") -> Dict[str, Any]:
+def start(kind: str, argv: List[str], *, label: str = "",
+          work: str = "", chapter: Optional[int] = None) -> Dict[str, Any]:
     """启动一个后台任务。若已有任务在跑则拒绝（返回 ok=False）。"""
     with _LOCK:
         running = active_job()
@@ -64,12 +65,16 @@ def start(kind: str, argv: List[str], *, label: str = "") -> Dict[str, Any]:
         log_path = _JOB_DIR / f"{job_id}.log"
 
         handle = open(log_path, "w", encoding="utf-8", buffering=1)
-        handle.write(f"[面板] 任务 {kind} 启动于 {_now()}\n")
-        handle.write(f"[面板] 命令: {' '.join(argv)}\n")
-        handle.write(f"[面板] 工作目录: {_PROJECT_ROOT}\n")
-        handle.write("-" * 60 + "\n")
-
+        instruction = ""
         try:
+            handle.write(f"[面板] 任务 {kind} 启动于 {_now()}\n")
+            instruction = snippets.materialise(work, kind) if work and kind in (
+                "translate", "retranslate", "refine") else ""
+            if instruction:
+                argv = [*argv, "--instruction-file", instruction]
+            handle.write(f"[面板] 命令: {' '.join(argv)}\n")
+            handle.write(f"[面板] 工作目录: {_PROJECT_ROOT}\n")
+            handle.write("-" * 60 + "\n")
             process = subprocess.Popen(
                 argv,
                 cwd=str(_PROJECT_ROOT),
@@ -81,11 +86,14 @@ def start(kind: str, argv: List[str], *, label: str = "") -> Dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             handle.write(f"[面板] 启动失败: {type(exc).__name__}: {exc}\n")
             handle.close()
+            _clear_instruction(instruction)
             return {"ok": False, "error": f"启动失败: {exc}"}
 
         job = {
             "id": job_id,
             "kind": kind,
+            "work": work,
+            "chapter": chapter,
             "label": label or kind,
             "state": "running",
             "pid": process.pid,
@@ -94,6 +102,7 @@ def start(kind: str, argv: List[str], *, label: str = "") -> Dict[str, Any]:
             "returncode": None,
             "log_path": str(log_path),
             "argv": argv,
+            "_instruction": instruction,
             "_process": process,
             "_handle": handle,
         }
@@ -115,17 +124,10 @@ def _wait(job_id: str) -> None:
     job = _JOBS.get(job_id)
     if job is None:
         return
-    process: subprocess.Popen = job["_process"]
-    code = process.wait()
+    code = job["_process"].wait()
     with _LOCK:
-        # 先写 ended/returncode，最后发布终态：public() 读这些字段时不加锁，
-        # 这样读侧不会看到"已结束但没有退出码"的中间态。
         job["returncode"] = code
-        if job["state"] != "cancelled":
-            # 取消路径已经写过终态；进程随后真的退出（码 -15）时**不要**把它盖成
-            # failed —— 否则面板会先显示"已取消"、过一会儿又跳成"失败"。
-            job["ended"] = _now()
-            job["state"] = "done" if code == 0 else "failed"
+        job["ended"] = _now()
         handle = job.get("_handle")
         if handle:
             try:
@@ -134,27 +136,39 @@ def _wait(job_id: str) -> None:
             except OSError:
                 pass
             job["_handle"] = None
+        _clear_instruction(job.get("_instruction"))
+        # 子进程真正退出且日志已写完，才能释放单任务限制、向 SSE 发布终态。
+        if job.get("_cancel_requested"):
+            job["state"] = "cancelled"
+        else:
+            job["state"] = "done" if code == 0 else "failed"
 
 
 def cancel(job_id: str) -> Dict[str, Any]:
-    job = _JOBS.get(job_id)
-    if job is None:
-        return {"ok": False, "error": "任务不存在"}
-    if job["state"] != "running":
-        return {"ok": False, "error": "任务已经结束"}
-
-    process: subprocess.Popen = job["_process"]
-    try:
-        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
+    with _LOCK:
+        job = _JOBS.get(job_id)
+        if job is None:
+            return {"ok": False, "error": "任务不存在"}
+        if job["state"] != "running" or job["_process"].poll() is not None:
+            return {"ok": False, "error": "任务已经结束"}
+        process = job["_process"]
         try:
-            process.terminate()
+            if os.name == "nt":
+                process.terminate()
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+        except OSError as exc:
+            return {"ok": False, "error": f"取消任务失败：{exc}"}
+        job["_cancel_requested"] = True
+        return {"ok": True, "job": public(job)}
+
+
+def _clear_instruction(path: Optional[str]) -> None:
+    if path:
+        try:
+            Path(path).unlink(missing_ok=True)
         except OSError:
             pass
-    with _LOCK:
-        job["ended"] = _now()
-        job["state"] = "cancelled"
-    return {"ok": True, "job": public(job)}
 
 
 def log_tail(job_id: str, *, max_bytes: int = _LOG_TAIL_BYTES) -> str:
@@ -208,6 +222,8 @@ def public(job: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": job["id"],
         "kind": job["kind"],
+        "work": job.get("work"),
+        "chapter": job.get("chapter"),
         "label": job["label"],
         "state": job["state"],
         "started": job["started"],
@@ -236,14 +252,9 @@ def latest() -> Optional[Dict[str, Any]]:
 # 具体任务
 # ---------------------------------------------------------------------------
 
-def _attach_instruction(argv: List[str], work: str, kind: str) -> List[str]:
-    """把该作品的补充要求落成临时文件并挂到命令上。"""
-    path = snippets.materialise(work, kind)
-    return argv + ["--instruction-file", path] if path else argv
-
-
 def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = False,
-                    force: bool = False, rebuild_glossary: bool = False) -> Dict[str, Any]:
+                    force: bool = False, rebuild_glossary: bool = False,
+                    expected_version: str = "") -> Dict[str, Any]:
     """翻译指定章节。命令与手工运行 scripts/translate.py 完全一致，便于对照排查。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "translate.py"), "--dir", work, "--chapter", chapter]
     if model:
@@ -255,14 +266,17 @@ def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = Fal
     argv.append("--zh")  # 顺手做中文残留检测，面板里能看到结果
     if rebuild_glossary:
         argv.append("--rebuild-glossary")
-    argv = _attach_instruction(argv, work, "translate")
+    if expected_version:
+        argv += ["--expected-version", expected_version]
     label = f"翻译 {work} 第 {chapter} 章" + ("（RAG）" if rag else "")
-    return start("translate", argv, label=label)
+    return start("translate", argv, work=work,
+                 chapter=int(chapter) if str(chapter).isdecimal() else None, label=label)
 
 
 def start_retranslate(work: str, chapter: int, rows: List[int], *,
                       model: str = "", rag: bool = False,
-                      allow_term_changes: bool = False) -> Dict[str, Any]:
+                      allow_term_changes: bool = False,
+                      expected_version: str = "") -> Dict[str, Any]:
     """局部重译：只重译指定段落（行号来自面板的对齐结果）。"""
     spec = ",".join(str(r) for r in rows)
     argv = [sys.executable, str(_SCRIPTS_DIR / "retranslate.py"),
@@ -273,15 +287,18 @@ def start_retranslate(work: str, chapter: int, rows: List[int], *,
         argv.append("--rag")
     if allow_term_changes:
         argv.append("--allow-term-changes")
-    argv = _attach_instruction(argv, work, "retranslate")
+    if expected_version:
+        argv += ["--expected-version", expected_version]
     label = f"局部重译 {work} 第 {chapter} 章 · {len(rows)} 段"
-    return start("retranslate", argv, label=label)
+    return start("retranslate", argv, work=work, chapter=chapter,
+                 label=label)
 
 
 def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
                  model: str = "", rag: bool = False,
                  allow_term_changes: bool = False,
-                 ignore_draft: bool = False) -> Dict[str, Any]:
+                 ignore_draft: bool = False,
+                 expected_version: str = "") -> Dict[str, Any]:
     """Refine：逐段点评并修订，附改动理由。rows 为空表示全章。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "refine.py"),
             "--dir", work, "--chapter", str(chapter)]
@@ -295,10 +312,12 @@ def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
         argv.append("--allow-term-changes")
     if ignore_draft:
         argv.append("--ignore-draft")
-    argv = _attach_instruction(argv, work, "refine")
+    if expected_version:
+        argv += ["--expected-version", expected_version]
     scope = f"{len(rows)} 段" if rows else "全章"
     mode = "重译" if ignore_draft else "Refine"
-    return start("refine", argv, label=f"{mode} {work} 第 {chapter} 章 · {scope}")
+    return start("refine", argv, work=work, chapter=chapter,
+                 label=f"{mode} {work} 第 {chapter} 章 · {scope}")
 
 
 def start_check(work: str, chapter: str = "all", *, back: bool = False,
@@ -309,4 +328,4 @@ def start_check(work: str, chapter: str = "all", *, back: bool = False,
         argv.append("--back")
     if review:
         argv.append("--review")
-    return start("check", argv, label=f"校对 {work} {chapter}")
+    return start("check", argv, work=work, label=f"校对 {work} {chapter}")

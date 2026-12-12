@@ -68,12 +68,18 @@ python scripts/translate.py --dir my-novel --chapter "1-2" --dry-run
 | `--fail-fast` | 任一章失败后立即停止 |
 | `--retries` `--retry-delay` `--timeout` | 重试次数、退避初值、单次请求超时 |
 | `--instruction` / `--instruction-file` | 本次任务的补充要求（注入 `<user_supplement>`） |
-| `--rebuild-glossary` | 忽略本章已有术语库，按本次译文整体重建 |
-| `--allow-term-changes` | 允许覆盖既定译法（全局术语库始终不可覆盖） |
+| `--rebuild-glossary` | 重建本章自动提取的术语，保留带人工标记的译法 |
+| `--allow-term-changes` | 允许更正章节级自动译法并回写来源章，保留人工指定的词条 |
 | `--show-conflicts` | 打印累计的冲突记录后退出 |
 | `--reindex` | 只重建 `global_glossary_tracker.json` 后退出 |
 | `--rag` `--rag-scope` `--rag-terms` `--rag-snippets` `--rag-window` `--rag-budget` | RAG 术语上下文检索（默认 10 词 / 3 片段 / 9000 字符预算；开启时默认额外问一次模型提名关键词，`--no-rag-ask` 关闭） |
 | `--debug [console\|log]` `--log-dir` `--note [1\|2]` `--output` | 日志与调试输出 |
+
+### 模型回复异常时
+
+模型应按 `config/prompt.txt` 返回包含 `translated_content` 的 JSON。脚本只采用最终回复，拒绝空译文、明确的拒答、错误对象和服务标记为截断的内容。自动评审重译和中文残留修正未返回有效结构时，保留前一份译文。
+
+首次翻译没有旧文件时，格式异常但像英文正文的纯文本仍可带警告保存，请复核该章。已有译文时，纯文本结果、明显过短的长章译文、与并发编辑冲突的结果会保存在作品目录同级的 `.pending/`，终端会给出路径。可对照当前正文手工合并。
 
 ## 2. 校对 — `scripts/check.py`
 
@@ -88,7 +94,7 @@ python scripts/check.py --dir my-novel --chapter "1-5" --back --review --jobs 4
 python scripts/check.py --dir my-novel --chapter "1-5" --back --review --force
 ```
 
-`--chapter` 默认 `all`；也可以在面板「中英对照」里逐章做。
+`--chapter` 默认 `all`。回译和评审与翻译共用 `API_BASE_URL` 和 `API_MODEL`，可用 `--base_url` 和 `--model` 临时指定。
 
 ## 3. 局部重译 — `scripts/retranslate.py`
 
@@ -134,8 +140,10 @@ python scripts/split_epub.py book.epub
 python scripts/split_epub.py book.epub -o works/my-novel
 ```
 
-注意它在 EPUB 内部按固定下标取正文（简介=第 2 个文档条目、正文=其后全部），
-不同 EPUB 的封面 / 版权页 / 目录页数量不一样，可能会错位——错位时请改用面板导入。
+拆分工具和面板共用书内阅读顺序。定位到编号章节时，将它之前最后一条非空、非目录的正文建议为简介，从编号章节开始导出正文。
+没有编号章节时不猜简介。默认跳过导航、空白页和阅读顺序之外的附加文件。
+有多个序言、番外或特殊目录时，请在面板中预览后再选择。
+覆盖已有原文前会在 `.backups/` 中保留副本。
 
 ## 6. 文件约定
 

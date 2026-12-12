@@ -15,8 +15,8 @@
 * **本机模式（默认）**：只监听 127.0.0.1，并拒绝非本机来源的请求。
 * **远程模式**：监听非回环地址时**必须**配置访问令牌（`--token` / `PANEL_TOKEN`），
   否则拒绝启动（fail-closed，避免把面板裸奔到公网）。
-  配置令牌后，浏览器首次用 `http://<host>:<port>/?token=<令牌>` 打开即可换到
-  HttpOnly Cookie，之后正常访问；未认证的请求一律 302 到 `/login`（接口返回 401）。
+  配置令牌后，浏览器在 /login 页面提交令牌换取 HttpOnly Cookie。
+  登录页及其静态资源可公开加载，未登录的私有接口返回 401。
 * 页面上永远不显示 API Key 或令牌值本身。
 
 生产建议：再用 Nginx/Caddy 套一层 HTTPS 反向代理，见 deploy/cloud.md。
@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import argparse
 import hmac
-import html
 import json
 import mimetypes
 import os
@@ -59,7 +58,7 @@ from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
 from services import glossary_edit as glossary_edit_service  # noqa: E402
-from novelkit import config as nkconfig  # noqa: E402
+from novelkit import config as nkconfig, storage, text as nktext  # noqa: E402
 
 STATIC_DIR = _HERE / "static"
 MAX_BODY = 96 * 1024 * 1024  # EPUB 上传走 base64，放宽上限
@@ -73,7 +72,7 @@ PUBLIC_PATHS = {"/login", "/logout"}
 
 def token_ok(candidate: str) -> bool:
     """常量时间比较，避免通过响应时间猜令牌。"""
-    return bool(AUTH_TOKEN) and hmac.compare_digest(candidate or "", AUTH_TOKEN)
+    return bool(AUTH_TOKEN) and hmac.compare_digest((candidate or "").encode(), AUTH_TOKEN.encode())
 
 
 def is_loopback_host(host: str) -> bool:
@@ -246,7 +245,9 @@ def api_chapter(handler, match, body, query) -> None:
         number = int(match.group("num"))
     except ValueError:
         return _error(handler, "章节号无效")
+    revision = storage.version(work, number)
     data = library.read_chapter(work, number)
+    data["version"] = storage.check_version(work, number, revision)
     data["ok"] = True
     data["work"] = work.name
     _json_response(handler, data)
@@ -256,10 +257,10 @@ def api_glossary(handler, match, body, query) -> None:
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
-    tracker = library.read_tracker(work)
+    tracker = library.active_tracker(work)
     global_glossary = library.read_global_glossary()
     # 把全局术语并进总表一起展示：chapter = -1 表示"全局"，跨作品共用。
-    # 作品 tracker 里同名的条目让位给全局值（全局是更高基准）。
+    # 这里和翻译使用相同的优先级：作品 > 全局 > 章节。
     per_chapter: Dict[str, Any] = {}
     for number in library.chapter_inventory(work):
         gloss = library.read_glossary(work, number["num"])
@@ -295,41 +296,74 @@ def api_search(handler, match, body, query) -> None:
                              "hits": library.search_chapters(work, text)})
 
 
+@storage.locked()
 def api_translate(handler, match, body, query) -> None:
     """从面板触发翻译（后台任务）。"""
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
-    chapter = str(body.get("chapter") or "").strip()
-    if not chapter:
-        return _error(handler, "缺少章节号")
+    chapter = str(body.get("chapter", "")).strip()
+    try:
+        numbers = nktext.parse_chapters(chapter)
+    except ValueError as exc:
+        return _error(handler, str(exc))
+    if not numbers:
+        return _error(handler, "请选择一个有效章节")
+    force = body.get("force") is True
+    if len(numbers) > 1 and body.get("version") is not None:
+        return _error(handler, "单章版本不能用于多个章节")
+    for number in numbers:
+        if not (work / f"{number}_origin.txt").is_file():
+            return _error(handler, f"请先添加第 {number} 章原文")
+        if (work / f"{number}_translated.txt").exists() and not force:
+            return _error(handler, f"第 {number} 章已有译文，请确认覆盖", 409)
+    revision = storage.check_version(work, numbers[0], body.get("version")) if len(numbers) == 1 else ""
     result = jobs_service.start_translate(
-        work.name, chapter,
+        work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
+        expected_version=revision,
         model=str(body.get("model") or ""),
         rag=bool(body.get("rag")),
-        force=bool(body.get("force")),
-        rebuild_glossary=bool(body.get("rebuild_glossary")),
+        force=force,
+        rebuild_glossary=body.get("rebuild_glossary") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
 
+def _number(value) -> int:
+    """Accept a chapter number or a string of digits, never round a float."""
+    if not str(value).isdecimal():
+        raise ValueError("无效的编号")
+    return int(value)
+
+
+def _selection(body):
+    rows = body.get("rows", [])
+    if not isinstance(rows, list):
+        raise ValueError("段落编号必须是数组")
+    selected = sorted({_number(row) for row in rows})
+    if selected and selected[0] < 1:
+        raise ValueError("段落编号从 1 开始")
+    return _number(body.get("chapter")), selected
+
+
+@storage.locked()
 def api_retranslate(handler, match, body, query) -> None:
     """局部重译指定段落。"""
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
     try:
-        chapter = int(body.get("chapter"))
-    except (TypeError, ValueError):
-        return _error(handler, "缺少或非法的章节号")
-    rows = [int(r) for r in (body.get("rows") or []) if str(r).strip().isdigit()]
+        chapter, rows = _selection(body)
+    except ValueError as exc:
+        return _error(handler, f"章节或段落编号无效：{exc}")
     if not rows:
         return _error(handler, "没有选中任何段落")
     result = jobs_service.start_retranslate(
-        work.name, chapter, sorted(set(rows)),
+        work.name, chapter, rows,
+        expected_version=storage.check_version(work, chapter, body.get("version")),
         model=str(body.get("model") or ""),
         rag=bool(body.get("rag")),
-        allow_term_changes=bool(body.get("allow_term_changes")),
+        allow_term_changes=body.get("allow_term_changes") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
@@ -341,6 +375,7 @@ def api_snippets(handler, match, body, query) -> None:
     _json_response(handler, snippets_service.get_all(work.name))
 
 
+@storage.locked()
 def api_snippets_save(handler, match, body, query) -> None:
     work = _work_dir(match.group("work"))
     if work is None:
@@ -350,20 +385,21 @@ def api_snippets_save(handler, match, body, query) -> None:
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
+@storage.locked()
 def api_refine(handler, match, body, query) -> None:
     """Refine：逐段点评并修订（rows 为空 = 全章）。"""
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
     try:
-        chapter = int(body.get("chapter"))
-    except (TypeError, ValueError):
-        return _error(handler, "缺少或非法的章节号")
-    rows = [int(r) for r in (body.get("rows") or []) if str(r).strip().isdigit()]
+        chapter, rows = _selection(body)
+    except ValueError as exc:
+        return _error(handler, f"章节或段落编号无效：{exc}")
     result = jobs_service.start_refine(
-        work.name, chapter, sorted(set(rows)) or None,
+        work.name, chapter, rows or None,
+        expected_version=storage.check_version(work, chapter, body.get("version")),
         model=str(body.get("model") or ""), rag=bool(body.get("rag")),
-        allow_term_changes=bool(body.get("allow_term_changes")),
+        allow_term_changes=body.get("allow_term_changes") is True,
         ignore_draft=bool(body.get("ignore_draft")),
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
@@ -375,11 +411,12 @@ def api_global_glossary(handler, match, body, query) -> None:
         str(nkconfig.GLOBAL_GLOSSARY_PATH)))
 
 
+@storage.locked()
 def api_global_glossary_term(handler, match, body, query) -> None:
     """往全局术语库里新增/修改一条（同样遵守先到先得，需 force 才覆盖）。"""
     try:
         chapter = body.get("chapter")
-        chapter_num = int(chapter) if chapter not in (None, "") else None
+        chapter_num = _number(chapter) if chapter not in (None, "") else None
     except (TypeError, ValueError):
         return _error(handler, "章节号无效")
     result = glossary_edit_service.add_term(
@@ -388,9 +425,9 @@ def api_global_glossary_term(handler, match, body, query) -> None:
         translation=str(body.get("translation") or ""),
         category=str(body.get("category") or "fixed_terms"),
         context=str(body.get("context") or ""),
-        chapter=chapter_num,
-        force=bool(body.get("force")),
-        scope="global",
+        chapter=chapter_num, expected_value=body.get("expected_value"),
+        force=body.get("force") is True,
+        scope="global", update_tracker=False,
     )
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
@@ -402,6 +439,7 @@ def api_global_glossary_lookup(handler, match, body, query) -> None:
         _PROJECT_ROOT, str(nkconfig.GLOBAL_GLOSSARY_PATH), term))
 
 
+@storage.locked()
 def api_glossary_term(handler, match, body, query) -> None:
     """手工新增/修正一条术语（尊重先到先得，全局 glossary.json 不可覆盖）。"""
     work = _work_dir(match.group("work"))
@@ -409,7 +447,7 @@ def api_glossary_term(handler, match, body, query) -> None:
         return _error(handler, "作品不存在", 404)
     chapter = body.get("chapter")
     try:
-        chapter_num = int(chapter) if chapter not in (None, "") else None
+        chapter_num = _number(chapter) if chapter not in (None, "") else None
     except (TypeError, ValueError):
         return _error(handler, "章节号无效")
     result = glossary_edit_service.add_term(
@@ -418,8 +456,8 @@ def api_glossary_term(handler, match, body, query) -> None:
         translation=str(body.get("translation") or ""),
         category=str(body.get("category") or "fixed_terms"),
         context=str(body.get("context") or ""),
-        chapter=chapter_num,
-        force=bool(body.get("force")),
+        chapter=chapter_num, expected_value=body.get("expected_value"),
+        force=body.get("force") is True,
         scope=str(body.get("scope") or "chapter"),
     )
     _json_response(handler, result, 200 if result.get("ok") else 400)
@@ -434,17 +472,23 @@ def api_glossary_term_lookup(handler, match, body, query) -> None:
         work, str(nkconfig.GLOBAL_GLOSSARY_PATH), term))
 
 
+@storage.locked()
 def api_glossary_term_delete(handler, match, body, query) -> None:
-    work = _work_dir(match.group("work"))
+    global_only = "work" not in match.groupdict()
+    work = library.workspace_root() if global_only else _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
     result = glossary_edit_service.delete_term(
         work, str(nkconfig.GLOBAL_GLOSSARY_PATH),
         term=str(body.get("term") or ""), context=str(body.get("context") or ""),
+        category=str(body.get("category") or ""),
+        scope="global" if global_only else str(body.get("scope") or "chapter"),
+        chapter=body.get("chapter"), expected_value=body.get("expected_value"),
     )
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
+@storage.locked()
 def api_chapter_delete(handler, match, body, query) -> None:
     """删除一章（正文各文件 + 本章术语，先备份到 .backups/）。"""
     work = _work_dir(match.group("work"))
@@ -456,17 +500,22 @@ def api_chapter_delete(handler, match, body, query) -> None:
         return _error(handler, "章节号无效")
     try:
         result = editor_service.delete_chapter(
-            work, number, include_glossary=bool(body.get("include_glossary", True)))
+            work, number, expected=body.get("version"),
+            include_glossary=bool(body.get("include_glossary", True)))
     except editor_service.EditorError as exc:
         return _error(handler, str(exc), 400)
     _json_response(handler, result)
 
 
+@storage.locked()
 def api_work_rename(handler, match, body, query) -> None:
     """给作品目录改名（作品名就是目录名）。"""
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
+    active = jobs_service.active_job()
+    if active and active.get("work") == work.name:
+        return _error(handler, "请等这部作品的任务结束后再管理作品目录", 409)
     try:
         result = works_service.rename(work, str(body.get("name") or ""),
                                       root=library.workspace_root())
@@ -475,11 +524,15 @@ def api_work_rename(handler, match, body, query) -> None:
     _json_response(handler, result)
 
 
+@storage.locked()
 def api_work_delete(handler, match, body, query) -> None:
     """把整部作品移入工作区根的 .trash/（不是真删，随时可恢复）。"""
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
+    active = jobs_service.active_job()
+    if active and active.get("work") == work.name:
+        return _error(handler, "请等这部作品的任务结束后再管理作品目录", 409)
     try:
         result = works_service.delete(work, root=library.workspace_root())
     except works_service.WorkError as exc:
@@ -491,6 +544,7 @@ def api_tools(handler, match, body, query) -> None:
     _json_response(handler, {"ok": True, "tools": tools_service.list_tools()})
 
 
+@storage.locked()
 def api_tool_update(handler, match, body, query) -> None:
     result = tools_service.set_url(str(body.get("id") or ""), str(body.get("url") or ""))
     _json_response(handler, result, 200 if result.get("ok") else 400)
@@ -596,6 +650,7 @@ def api_credentials(handler, match, body, query) -> None:
     _json_response(handler, creds_service.status())
 
 
+@storage.locked()
 def api_credentials_save(handler, match, body, query) -> None:
     result = creds_service.save(body)
     _json_response(handler, result, 200 if result.get("ok") else 400)
@@ -619,23 +674,31 @@ def api_epub_scan(handler, match, body, query) -> None:
     _json_response(handler, result)
 
 
+@storage.locked()
 def api_epub_commit(handler, match, body, query) -> None:
     try:
         result = epub_service.commit(
             str(body.get("scan_id") or ""),
             str(body.get("work") or ""),
-            include_intro=bool(body.get("include_intro", True)),
+            include_intro=bool(body.get("include_intro", body.get("intro_index") is not None)),
             intro_index=(int(body["intro_index"]) if body.get("intro_index") not in (None, "")
                          else None),
             body_indices=[int(x) for x in (body.get("body_indices") or [])],
-            start_number=int(body.get("start_number") or 1),
-            overwrite=bool(body.get("overwrite")),
+            start_number=int(body.get("start_number", 1)),
+            overwrite=body.get("overwrite") is True,
         )
     except epub_service.EpubError as exc:
         return _error(handler, str(exc))
     except (TypeError, ValueError) as exc:
         return _error(handler, f"参数错误: {exc}")
+    if result.get("ok"):
+        epub_service.discard(body["scan_id"])
     _json_response(handler, result, 200 if result.get("ok") else 400)
+
+
+def api_epub_discard(handler, match, body, query) -> None:
+    epub_service.discard(match.group("scan"))
+    _json_response(handler, {"ok": True})
 
 
 def api_chapter_inventory(handler, match, body, query) -> None:
@@ -646,6 +709,7 @@ def api_chapter_inventory(handler, match, body, query) -> None:
     _json_response(handler, editor_service.inventory(work))
 
 
+@storage.locked()
 def api_chapter_text(handler, match, body, query) -> None:
     """读取一章原文或译文的纯文本，供本地编辑器加载。"""
     work = _work_dir(match.group("work"))
@@ -663,10 +727,12 @@ def api_chapter_text(handler, match, body, query) -> None:
     except editor_service.EditorError as exc:
         return _error(handler, str(exc))
     _json_response(handler, {"ok": True, "work": work.name, "num": number,
+                             "version": storage.version(work, number),
                              "side": side, "text": text, "path":
                              f"{number}_{side}.txt"})
 
 
+@storage.locked()
 def api_chapter_save(handler, match, body, query) -> None:
     """保存一章原文或译文（写前自动备份到 .backups/）。"""
     work = _work_dir(match.group("work"))
@@ -681,7 +747,8 @@ def api_chapter_save(handler, match, body, query) -> None:
         return _error(handler, "side 只能是 origin 或 translated")
     try:
         result = editor_service.save_text(work, number, side, body.get("text"),
-                                          create=bool(body.get("create")))
+                                          create=bool(body.get("create")),
+                                          expected=body.get("version"))
     except editor_service.EditorConflict as exc:
         return _error(handler, str(exc), 409)
     except editor_service.EditorError as exc:
@@ -712,6 +779,7 @@ ROUTES: List[Route] = [
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/glossary/term$"), api_glossary_term),
     ("DELETE", re.compile(r"^/api/works/(?P<work>[^/]+)/glossary/term$"), api_glossary_term_delete),
     ("GET", re.compile(r"^/api/glossary/global$"), api_global_glossary),
+    ("DELETE", re.compile(r"^/api/glossary/global/term$"), api_glossary_term_delete),
     ("POST", re.compile(r"^/api/glossary/global/term$"), api_global_glossary_term),
     ("GET", re.compile(r"^/api/glossary/global/lookup$"), api_global_glossary_lookup),
     ("GET", re.compile(r"^/api/tools$"), api_tools),
@@ -723,6 +791,7 @@ ROUTES: List[Route] = [
     ("GET", re.compile(r"^/api/settings/credentials$"), api_credentials),
     ("POST", re.compile(r"^/api/settings/credentials$"), api_credentials_save),
     ("POST", re.compile(r"^/api/settings/credentials/verify$"), api_credentials_verify),
+    ("DELETE", re.compile(r"^/api/import/epub/(?P<scan>[a-f0-9]+)$"), api_epub_discard),
     ("POST", re.compile(r"^/api/import/epub/scan$"), api_epub_scan),
     ("POST", re.compile(r"^/api/import/epub/commit$"), api_epub_commit),
 ]
@@ -792,50 +861,6 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     # -- 登录页 -------------------------------------------------------------
 
-    def _login_page(self, *, error: str = "", next_url: str = "") -> None:
-        next_input = (f'<input type="hidden" name="next" value="{html.escape(next_url)}">'
-                      if next_url else "")
-        error_html = (f'<p class="err">{html.escape(error)}</p>' if error else "")
-        body = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>登录 · NovelKit</title>
-<style>
-  :root {{ color-scheme: dark; }}
-  * {{ box-sizing: border-box; }}
-  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
-         background: #0f1115; color: #e6e6e9;
-         font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }}
-  form {{ width: min(360px, 92vw); background: #171a21; border: 1px solid #262b36;
-          border-radius: 12px; padding: 22px; }}
-  h1 {{ font-size: 16px; margin: 0 0 4px; }}
-  p.hint {{ margin: 0 0 16px; color: #8b93a7; font-size: 12px; }}
-  p.err {{ margin: 0 0 12px; color: #f85149; font-size: 12px; }}
-  input {{ width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid #2c3340;
-           background: #0f1115; color: inherit; font: inherit; }}
-  input:focus {{ outline: none; border-color: #4c8dff; }}
-  button {{ margin-top: 12px; width: 100%; padding: 9px 11px; border: 0; border-radius: 8px;
-            background: #2f6fed; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }}
-  button:hover {{ background: #3b7cf7; }}
-</style></head>
-<body>
-  <form method="get" action="/login">
-    <h1>NovelKit · 网文翻译工作台</h1>
-    <p class="hint">这是一个受保护的实例，请输入部署时设置的访问令牌。</p>
-    {error_html}
-    {next_input}
-    <input type="password" name="token" placeholder="访问令牌" autofocus autocomplete="current-password">
-    <button type="submit">进入面板</button>
-  </form>
-</body></html>"""
-        data = body.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
-
     def _handle_auth(self, path: str, method: str, query: Dict[str, List[str]]) -> bool:
         """返回 True 表示请求已被认证流程处理（调用方应立即返回）。
 
@@ -847,17 +872,35 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return True
             return False
 
+        # The Vue login and workbench share the same public build artifacts.
+        # Only serve hashed bundles and icons here. The data APIs stay private.
+        if method == "GET" and re.fullmatch(
+                r"/static/(?:assets/index-[\w-]+\.(?:js|css)|icon\.(?:ico|png))", path):
+            return False
+
+        login_form = path == "/login" and method == "POST"
+        if login_form:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if not 0 < length <= 8192:
+                    raise ValueError
+                query = parse_qs(self.rfile.read(length).decode("utf-8"))
+            except ValueError:
+                self.close_connection = True
+                _error(self, "登录表单无效")
+                return True
         supplied = (query.get("token") or [""])[0]
         next_url = (query.get("next") or [""])[0]
-        if next_url and not next_url.startswith("/"):
-            next_url = ""      # 只接受站内相对路径，避免开放重定向
+        if not re.fullmatch(r"/(?![/\\])[^\x00-\x1f\x7f\\]*", next_url):
+            next_url = ""
+        next_url = quote(next_url, safe="/#?%&=+-._~")
 
-        # 一次性登录链接：/ 或 /login?token=xxx → 换 Cookie 后跳转
-        if supplied:
+        # Keep compatibility with existing links. The login form uses POST.
+        if supplied or login_form:
             if token_ok(supplied):
                 self._redirect(next_url or "/", token=supplied)
             elif path == "/login":
-                self._login_page(error="访问令牌不正确", next_url=next_url)
+                self._redirect("/login?failed=1" + (f"&next={quote(next_url)}" if next_url else ""))
             else:
                 self._unauthorized(path, method, next_url)
             return True
@@ -873,7 +916,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             return False
 
         if path == "/login":
-            self._login_page(next_url=next_url)
+            self._serve_file(STATIC_DIR / "index.html")
         else:
             self._unauthorized(path, method, next_url)
         return True
@@ -881,20 +924,24 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _read_body(self) -> Dict[str, Any]:
         try:
             length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            return {}
-        if length <= 0:
+        except ValueError as exc:
+            raise ValueError("无效的请求体长度") from exc
+        if length < 0:
+            raise ValueError("无效的请求体长度")
+        if length == 0:
             return {}
         if length > MAX_BODY:
             raise ValueError("请求体过大")
         raw = self.rfile.read(length)
-        if not raw:
-            return {}
+        if len(raw) != length:
+            raise ValueError("请求体不完整")
         try:
             data = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return {}
-        return data if isinstance(data, dict) else {}
+        except ValueError as exc:
+            raise ValueError("请求体必须是有效 JSON") from exc
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return data
 
     def _read_raw_body(self) -> bytes:
         try:
@@ -942,7 +989,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             try:
                 data = self._read_raw_body() or None
             except ValueError as exc:
-                return _error(self, str(exc), 413)
+                return _error(self, str(exc), 413 if "过大" in str(exc) else 400)
 
         request = urllib.request.Request(target, data=data, headers=headers, method=method)
         try:
@@ -1011,12 +1058,12 @@ class PanelHandler(BaseHTTPRequestHandler):
                 # 只接受 JSON 请求体：跨站表单是简单请求，拿不到 application/json，
                 # 于是这条检查顺手挡掉了 CSRF（Cookie 本身也设了 SameSite=Lax）。
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-                if ctype and ctype != "application/json":
+                if ctype != "application/json" and (ctype or self.headers.get("Content-Length", "0") != "0"):
                     return _error(self, "Content-Type 必须是 application/json", 415)
                 try:
                     body = self._read_body()
                 except ValueError as exc:
-                    return _error(self, str(exc), 413)
+                    return _error(self, str(exc), 413 if "过大" in str(exc) else 400)
             # 同一个路径可能同时注册了 GET 与 POST（例如 /api/settings/credentials）。
             # 因此方法不匹配时必须**继续找**，不能立刻返回 405 ——
             # 否则 POST 会先撞上先注册的 GET 路由，永远到不了 POST 处理函数。
@@ -1030,6 +1077,12 @@ class PanelHandler(BaseHTTPRequestHandler):
                     continue
                 try:
                     return view(self, match, body, query)
+                except storage.Conflict as exc:
+                    return _error(self, str(exc), 409)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                except OSError as exc:
+                    return _error(self, f"文件操作失败，请检查权限和剩余空间。{exc}", 500)
                 except Exception as exc:  # noqa: BLE001
                     traceback.print_exc()
                     return _error(self, f"{type(exc).__name__}: {exc}", 500)

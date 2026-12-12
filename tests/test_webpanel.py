@@ -44,24 +44,6 @@ from novelkit import text as nktext  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
 
-# 前端已从单个 app.js 拆成 ES Module（static/js/*.js）。
-# 源码级断言仍然需要"一份完整的源码"，所以按文件名顺序拼回来——
-# 所有断言都只跨相邻函数（同一模块内），因此拼接顺序不影响它们。
-JS_DIR = ROOT / "webpanel" / "static" / "js"
-
-
-def app_source() -> str:
-    return "\n".join(
-        (JS_DIR / name).read_text(encoding="utf-8")
-        for name in sorted(p.name for p in JS_DIR.glob("*.js"))
-    )
-
-
-def strip_js_comments(raw: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
-
-
 def check(name: str, func) -> None:
     try:
         func()
@@ -248,6 +230,9 @@ def test_credentials_verify_reports_missing_key_and_ok() -> None:
 
         class _FakeClient:
             models = _FakeModels()
+
+            def close(self):
+                pass
 
         nkllm.create_client = lambda **kwargs: _FakeClient()
         try:
@@ -1616,210 +1601,37 @@ def test_refine_prompt_declares_revisions() -> None:
 
 
 # ==========================================================================
-# 前端行为（源码级检查）
+# Vue 构建产物与 HTTP 服务。交互回归参见 browser_webpanel.py。
 # ==========================================================================
 
-def test_frontend_modules_are_self_consistent() -> None:
-    """拆分后的 ES Module 必须自洽：import 的名字都得有人 export。
-
-    这条不依赖浏览器，却能挡住"改了模块忘了同步 export"这类会让整页白屏的低级错误
-    （浏览器遇到缺失的导出会直接拒绝加载整个模块图）。
-    """
-    modules = {p.name: p.read_text(encoding="utf-8") for p in JS_DIR.glob("*.js")}
-    expect(modules, "static/js 下应有前端模块")
-
-    exported: dict = {}
-    for name, text in modules.items():
-        block = re.search(r"export\s*\{([^}]*)\}", text)
-        exported[name] = {item.strip() for item in (block.group(1).split(",") if block else [])
-                          if item.strip()}
-
-    for name, text in modules.items():
-        for names, target in re.findall(
-                r"import\s*\{([^}]*)\}\s*from\s*'\./([\w.-]+\.js)'", text):
-            expect(target in modules, f"{name} 导入了不存在的模块 {target}")
-            missing = sorted({item.strip() for item in names.split(",") if item.strip()}
-                             - exported[target])
-            expect(not missing, f"{name} 从 {target} 导入了未导出的名字: {missing}")
-
-    html = (ROOT / "webpanel" / "static" / "index.html").read_text(encoding="utf-8")
-    expect('type="module"' in html and "/static/js/main.js" in html,
-           "index.html 应以 ES Module 方式加载 /static/js/main.js")
-    expect(not (ROOT / "webpanel" / "static" / "app.js").exists(),
-           "拆分后不应再保留单文件 app.js")
+def panel_assets() -> list[str]:
+    html = (ROOT / "webpanel/static/index.html").read_text(encoding="utf-8")
+    return re.findall(r'(?:href|src)="(/static/[^"]+)"', html)
 
 
-def test_static_js_served_with_javascript_mime() -> None:
-    """ES Module 有严格 MIME 检查：.js 必须以 JS MIME 返回，否则整页加载失败。"""
+def test_frontend_bundle() -> None:
+    assets = panel_assets()
+    for suffix in (".js", ".css", ".ico", ".png"):
+        expect(any(url.endswith(suffix) for url in assets), f"入口缺少 {suffix}")
+    for url in assets:
+        expect((ROOT / "webpanel" / url[1:]).is_file(), f"缺少生产资源 {url}")
+
+
+def test_static_mime() -> None:
+    """浏览器会拒绝 MIME 不正确的 ES 模块。"""
     httpd, base = _start_panel()
     try:
-        status, headers, body = _request_raw(f"{base}/static/js/main.js")
-        ctype = headers.get("Content-Type", "").split(";")[0].strip()
-        expect(status == 200, f"main.js 应可访问，实际 {status}")
-        expect(ctype in ("text/javascript", "application/javascript"),
-               f"模块脚本的 MIME 必须是 JS，实际 {ctype!r}")
-        expect(b"import" in body, "返回的应是 main.js 源码")
+        for url in panel_assets():
+            status, headers, body = _request_raw(base + url)
+            ctype = headers.get("Content-Type", "").split(";")[0].strip()
+            expect(status == 200 and body, f"{url} 不可用，实际 {status}")
+            if url.endswith(".js"):
+                expect(ctype in ("text/javascript", "application/javascript"), ctype)
+            if url.endswith(".css"):
+                expect(ctype == "text/css", ctype)
     finally:
         httpd.shutdown()
         httpd.server_close()
-
-
-def test_reading_position_memory_and_intro_default() -> None:
-    """阅读位置要按作品记住，且首次进入优先落在简介。
-
-    同样用源码级检查：这套逻辑散在三处（路由决定落点、pick 记录、renderReader 回退），
-    少接一处就会退化成"每次进来都从第 1 章开始"或"沿用上一部作品的章号"。
-    """
-    raw = app_source()
-    app = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    app = re.sub(r"//[^\n]*", "", app)
-
-    expect("function rememberChapter(" in app, "应当有写入阅读位置的函数")
-    expect("function lastChapterOf(" in app, "应当有读取阅读位置的函数")
-    expect("function defaultChapterNum(" in app, "应当有落点决策函数")
-    expect("localStorage.setItem(lastChapterKey(" in app, "阅读位置应存进浏览器存储")
-
-    # 落点优先级：记得的章号（且仍存在）> 简介 > 第一章
-    decide = app[app.index("function defaultChapterNum("):]
-    decide = decide[:decide.index("\n}\n") + 3]
-    expect("lastChapterOf(" in decide and "some(" in decide, "要先尝试记住的章号")
-    expect("is_intro" in decide, "没有记忆时要优先简介")
-    expect(decide.index("lastChapterOf(") < decide.index("is_intro"),
-           "记忆应优先于简介")
-
-    # 切章要记录
-    pick = app[app.index("const pick = (num) => {"):]
-    pick = pick[:pick.index("};") + 2]
-    expect("rememberChapter(" in pick, "切换章节时要记录阅读位置")
-
-    # 路由不带章号时必须清空沿用值，否则会拿上一部作品的章号去渲染
-    route = app[app.index("if (view === 'reader') {"):]
-    route = route[:route.index("await renderReader(summary);")]
-    expect("state.reader.num = null" in route,
-           "不带章号时要清掉上一部作品的章号，交给记忆/简介决定")
-
-
-def test_no_literal_null_rendered() -> None:
-    """回归：replaceChildren 收到 null 会把它渲染成文本 "null"。
-
-    术语库为空时页面上出现过一个光秃秃的 null —— 原因是分支变量
-    （globalNote / glossaryCard）可能是 null，直接传给了 replaceChildren。
-    这类问题不值得靠人眼看，钉住"传进去的参数必须过滤或兜底"。
-    """
-    raw = app_source()
-    app = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    app = re.sub(r"//[^\n]*", "", app)
-
-    # 术语库视图：globalNote 为 null 时必须先过滤
-    for match in re.finditer(r"replaceChildren\(([^;]*?)\);", app, re.S):
-        args = match.group(1)
-        line = app[:match.start()].count("\n") + 1
-        if ".filter(Boolean)" in args:
-            continue
-        if re.fullmatch(r"[\s\w,\.\(\)\[\]'\"]+", args):
-            # 纯变量参数：不允许出现可能为 null 的裸变量
-            for risky in ("globalNote", "glossaryCard", "resultBox"):
-                expect(risky not in args,
-                       f"第 {line} 行把 {risky} 直接传给了 replaceChildren（可能渲染出 null）")
-
-    # 术语库分支必须有过滤，正文的术语槽必须有兜底
-    expect("...[controls, tabs, body, globalNote].filter(Boolean)" in app,
-           "术语库视图应在 replaceChildren 前过滤掉 null")
-    expect("glossaryCard || el('span')" in app,
-           "正文术语槽应对空卡片兜底")
-    expect("buildGlossaryCard(data) || el('span')" in app,
-           "原地刷新路径同样要兜底")
-
-
-def test_work_name_decoded_from_hash() -> None:
-    """中文作品名必须能从 hash 里还原。
-
-    location.hash 对非 ASCII 是已编码的（#/work/%E8%B5%9B…），
-    不解码就匹配不到 state.works —— 中文名的作品会出现"作品不存在"或打不开。
-    """
-    raw = app_source()
-    app = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    app = re.sub(r"//[^\n]*", "", app)
-
-    body = app[app.index("function parseHash("):]
-    body = body[:body.index("async function route(")]
-    expect("decodeURIComponent" in body,
-           "parseHash 必须解码 hash 里的作品名（中文名否则打不开）")
-    expect("let work = parts[1]" in body or "work = decodeURIComponent" in body,
-           "作品名应取自 hash 解码后的值")
-
-
-def test_reader_search_and_delete_wiring() -> None:
-    """阅读页的搜索跳转与「删除本章」都要真的接线（源码级）。"""
-    raw = app_source()
-    app = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    app = re.sub(r"//[^\n]*", "", app)
-
-    expect("function gotoMatch(" in app, "应有搜索跳转函数")
-    expect("mark-current" in app, "当前命中要有独立样式，便于定位")
-    expect("state.reader.matchIndex" in app, "要记住当前定位到第几个命中")
-
-    toolbar = app[app.index("const toolbar = el('div', { class: 'reader-toolbar' }"):]
-    toolbar = toolbar[:toolbar.index("if (!state.snippetsLoadedFor")]
-    expect("gotoMatch(1)" in toolbar and "gotoMatch(-1)" in toolbar,
-           "工具栏要有上一个/下一个命中")
-    expect("key === 'Enter'" in toolbar, "输入框里回车要跳到下一个")
-    expect("e.shiftKey ? -1 : 1" in toolbar, "Shift+回车应回上一个")
-    expect("删除本章" in toolbar, "阅读页要提供删除本章按钮")
-    expect("function renameWork(" in app and "function deleteWork(" in app,
-           "编辑页要提供改名与删除整本书")
-    expect("lastChapterKey(oldName)" in app, "改名后阅读位置记忆要一起搬过去")
-
-    # 提示卡是 fixed 定位，锚点一滚就错位，所以任何滚动都要收起（含固定住的）
-    expect("addEventListener('scroll', hideTip" in app,
-           "滚动时必须收起悬浮提示卡（否则它会停在原处盖住正文）")
-    expect("scroll', () => { if (!tipPinned) hideTip(); }" not in app,
-           "滚动收起不应再区分是否固定住")
-    expect("function deleteCurrentChapter(" in app, "删除按钮要有对应实现")
-    expect("method: 'DELETE'" in app, "删除要走 DELETE 接口")
-    # 任务日志不能出现两份：卡片里那份已去掉，只留独立槽位
-    actions = app[app.index("function buildChapterActions("):]
-    actions = actions[:actions.index("async function ")]
-    expect("makeJobLog" not in actions,
-           "本章操作卡片里不应再放一份任务日志（会和 #job-slot 重复）")
-    expect("id: 'job-slot'" in app, "任务日志要有唯一槽位")
-
-
-def test_job_completion_does_not_rebuild_page() -> None:
-    """任务结束时必须只更新本章内容，不能整页重绘。
-
-    这条是回归防线：曾经因为改了一处**已经被重构过**的代码形状，
-    补丁静默失效，任务完成仍然走 loadBootstrap()+route()，
-    结果阅读区闪烁、滚动位置被清零。函数本身测过是好的，
-    但"接线"没测到——所以这里直接检查源码。
-    """
-    raw = app_source()
-    # 先去掉注释：注释里提到某个 API 不代表真的调用了它
-    app = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    app = re.sub(r"//[^\n]*", "", app)
-
-    handler = app[app.index("function makeJobLog("):app.index("function mountJob(")]
-    expect("refreshChapterInPlace" in handler, "任务结束应当原地刷新内容")
-    expect("loadBootstrap(); route()" not in handler,
-           "任务结束不应整页重绘（会导致闪烁与滚动归零）")
-
-    mount = app[app.index("function mountJob("):app.index("function mountJob(") + 600]
-    expect("scrollIntoView" not in mount, "启动任务不应把用户的阅读位置拽走")
-
-    # 原地刷新必须是"按行最小化"，不能整块 replaceChildren 正文
-    refresh = app[app.index("async function refreshChapterInPlace"):
-                  app.index("async function refreshChapterInPlace") + 4000]
-    expect("patchReaderBody" in refresh, "原地刷新应走按行比对")
-    expect("rowFingerprint" in app, "应当有行内容指纹")
-
-    # 首次翻译完成后，这些"看起来还停在翻译前"的地方必须一起更新：
-    # 下拉仍显示"未译"、按钮仍是"翻译本章"，都是用户实际报过的问题。
-    expect("refreshChapterList" in refresh, "刷新时应重建章节下拉（否则一直显示未译）")
-    expect("buildReaderHeader" in refresh, "刷新时应重建阅读区表头（段数/词数会变）")
-    expect("actions-slot" in refresh, "刷新时应重建本章操作（翻译本章→重新翻译本章）")
-    expect("loadBootstrap" in handler, "任务结束应刷新侧栏计数")
-    # 任务日志在被重建的卡片之外，不能被顺手清掉
-    expect("job-slot" in app, "任务日志应有独立槽位，避免被重建清掉")
 
 
 # ==========================================================================
@@ -2196,13 +2008,8 @@ def main() -> int:
         ("Refine: 跨段批注仍能匹配", test_note_matches_across_reparagraphing),
         ("Refine: 批注按行合并", test_refine_merge_notes_replaces_same_row),
         ("Refine: 提示词声明 revisions", test_refine_prompt_declares_revisions),
-        ("前端: 模块自洽（import/export + 入口）", test_frontend_modules_are_self_consistent),
-        ("前端: .js 以 JS MIME 返回", test_static_js_served_with_javascript_mime),
-        ("前端: 阅读位置记忆 + 默认进简介", test_reading_position_memory_and_intro_default),
-        ("前端: 不渲染字面量 null", test_no_literal_null_rendered),
-        ("前端: hash 里的中文作品名要解码", test_work_name_decoded_from_hash),
-        ("前端: 搜索跳转 + 删除本章接线", test_reader_search_and_delete_wiring),
-        ("前端: 任务结束不整页重绘", test_job_completion_does_not_rebuild_page),
+        ("前端: Vue 生产入口完整", test_frontend_bundle),
+        ("前端: 构建资源 HTTP MIME", test_static_mime),
         ("工具: 地址校验", test_tool_url_validation),
         ("工具: 可达性探测确定性", test_tool_probe_is_deterministic),
         ("工具: 注册表与覆盖", test_tool_registry_default_and_override),

@@ -252,7 +252,7 @@ def read_text(path: str, default: Optional[str] = None) -> Optional[str]:
         return fh.read()
 
 
-def write_text_atomic(path: str, content: str) -> None:
+def write_text_atomic(path: str, content: str, *, mode: Optional[int] = None) -> None:
     """原子写入：先写临时文件再 os.replace，避免中途崩溃留下半截文件。
 
     这一点很重要——旧版直接 'w' 覆盖，一旦翻译过程中断，
@@ -265,14 +265,15 @@ def write_text_atomic(path: str, content: str) -> None:
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
 
-    try:
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-    except OSError:
-        mode = _DEFAULT_FILE_MODE
+    if mode is None:
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            mode = _DEFAULT_FILE_MODE
 
     fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", dir=directory, text=True)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())

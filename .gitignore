@@ -14,6 +14,7 @@ log/
 *.log
 nohup.out
 .backups/
+.pending/
 # 「删除整本书」把整部作品移到这里（不是真删，可恢复），不入库
 .trash/
 __pycache__/
@@ -59,3 +60,4 @@ webpanel/prompt_snippets.json
 # 第三方工具：本项目不附带、不内嵌（安装方式见 deploy/cloud.md）
 # ---------------------------------------------------------------------------
 tools/tomato/
+node_modules/

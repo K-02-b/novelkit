@@ -8,19 +8,20 @@
 安全约定
 --------
 * 删除不是真删：整个目录**移动**到工作区根的 `.trash/`（带时间戳），随时能捞回来；
-* 重命名先复制到临时目录、成功后再删除原目录，避免"复制到一半失败"；
+* 重命名在同一父目录内原子完成；
 * 目标名已存在时直接拒绝，不做任何写入。
 """
 
 from __future__ import annotations
 
 import datetime
-import os
 import re
-import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
+
+from .library import _NON_WORK_DIRS
+from . import snippets
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -38,32 +39,27 @@ class WorkError(Exception):
 def valid_work_name(name: str) -> bool:
     """作品名就是目录名：允许中文等任何语言的字符，只挡路径分隔符与控制字符。"""
     name = (name or "").strip()
-    if not name or name.startswith("."):
+    if not name or name.startswith(".") or name in _NON_WORK_DIRS:
         return False
     if len(name) > 64:
         return False
     return not _BAD_NAME.search(name)
 
 
-def _existing_work_dirs(root: Path) -> set:
-    """工作区里现有的作品目录名（用于拒绝重名）。"""
-    names = set()
-    for entry in root.iterdir():
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        try:
-            if any(re.match(r"^\d+_origin\.txt$", n) for n in os.listdir(entry)):
-                names.add(entry.name)
-        except OSError:
-            continue
-    return names
+def _move(work_dir: Path, target: Path, root: Path) -> None:
+    work_dir.rename(target)
+    try:
+        snippets.move_work(work_dir.name, str(target.relative_to(root.resolve())))
+    except OSError:
+        target.rename(work_dir)
+        raise
 
 
 def rename(work_dir: Path, new_name: str, *, root: Path) -> Dict[str, Any]:
     """把作品目录改名为 new_name（同目录下）。"""
     new_name = (new_name or "").strip()
     if not valid_work_name(new_name):
-        raise WorkError("作品名不能为空，也不能包含 / \\ : * ? \" < > | 等字符")
+        raise WorkError("请避开空名称、保留目录名及 / \\ : * ? \" < > | 等字符")
     if new_name == work_dir.name:
         return {"ok": True, "unchanged": True, "work": work_dir.name, "old": work_dir.name}
 
@@ -75,23 +71,10 @@ def rename(work_dir: Path, new_name: str, *, root: Path) -> Dict[str, Any]:
     if target.exists():
         raise WorkError(f"「{new_name}」已经存在，换一个名字")
 
-    # 先整树复制到临时目录，成功后再删原目录：任何一步失败都不会丢数据
-    temp = root / f".rename-{os.getpid()}-{datetime.datetime.now().strftime('%H%M%S%f')}"
     try:
-        shutil.copytree(work_dir, temp)
+        _move(work_dir, target, root)
     except OSError as exc:
-        shutil.rmtree(temp, ignore_errors=True)
-        raise WorkError(f"复制失败：{exc}") from exc
-    try:
-        os.replace(temp, target)
-    except OSError as exc:
-        shutil.rmtree(temp, ignore_errors=True)
         raise WorkError(f"改名失败：{exc}") from exc
-    try:
-        shutil.rmtree(work_dir)
-    except OSError as exc:
-        raise WorkError(f"新目录已就绪，但删除旧目录失败：{exc}") from exc
-
     return {"ok": True, "work": new_name, "old": work_dir.name, "unchanged": False}
 
 
@@ -106,7 +89,7 @@ def delete(work_dir: Path, *, root: Path) -> Dict[str, Any]:
         counter += 1
         target = trash / f"{work_dir.name}-{stamp}-{counter}"
     try:
-        shutil.move(str(work_dir), str(target))
+        _move(work_dir, target.resolve(), root)
     except OSError as exc:
         raise WorkError(f"移入回收站失败：{exc}") from exc
     try:

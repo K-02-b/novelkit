@@ -17,13 +17,14 @@
 本模块按这个规则处理：
 
   * 术语尚未确立 → 写进指定章（默认取已有 glossary 的最大章号）
-  * 已确立且值相同 → 什么都不做，报告"已存在"
+  * 已确立且值相同 → 保留原译法，标记人工确认
+  * 编辑选中的历史记录 → 校验弹窗原值，只修改选定的来源和语境
   * 已确立但值不同 → 默认**拒绝**并回显旧值，需显式 force 才回写来源章
-  * 来源于全局 glossary.json → 章节层不能改它（人工基准最高）：把作用范围选成
+  * 来源于全局 glossary.json → 章节层不能改它：把作用范围选成
     「全局术语库」即可改（勾选强制覆盖），或直接编辑 config/glossary.json
   * 作用范围 = "global" → 写 config/glossary.json（所有作品共用）
 
-一切写入后都会重建 global_glossary_tracker.json，保持派生数据自洽。
+修改作品时同步重建 global_glossary_tracker.json。面板读取时按各层源文件计算生效译法。
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from novelkit import glossary as nkglossary  # noqa: E402
-from novelkit import text as nktext  # noqa: E402
+from novelkit import text as nktext, storage  # noqa: E402
 
 # 与 novelkit.glossary.CATEGORIES 一致
 CATEGORIES = ("fixed_terms", "contextual_terms", "aesthetic_sentences", "cultural_nuances")
@@ -63,6 +64,8 @@ def _lookup_established(store: nkglossary.GlossaryStore, term: str,
     for category in CATEGORIES:
         found = store.established(category, term, context)
         if found is None and category in NESTED_CATEGORIES:
+            if context is not None:
+                continue
             # 语境键未知时，看看该词条有没有任何语境记录
             for key, value in store._estab.items():  # noqa: SLF001 - 需要遍历私有登记表
                 if key[0] == "contextual_terms" and key[1] == term:
@@ -113,7 +116,8 @@ def read_global(global_glossary_path: Optional[str], label: str = "") -> Dict[st
 def add_term(work_dir: Path, global_glossary_path: Optional[str], *,
              term: str, translation: str, category: str = "fixed_terms",
              context: str = "", chapter: Optional[int] = None,
-             force: bool = False, scope: str = "chapter") -> Dict[str, Any]:
+             force: bool = False, scope: str = "chapter",
+             update_tracker: bool = True, expected_value: Optional[str] = None) -> Dict[str, Any]:
     """新增/修正一条术语。
 
     scope:
@@ -125,11 +129,14 @@ def add_term(work_dir: Path, global_glossary_path: Optional[str], *,
     """
     term = (term or "").strip()
     translation = (translation or "").strip()
-    category = category if category in CATEGORIES else "fixed_terms"
+    if category not in CATEGORIES:
+        return {"ok": False, "error": "无效术语类别"}
     context = (context or "").strip()
 
     label = CATEGORY_LABELS.get(category, category)
 
+    if chapter is not None and chapter < 0:
+        return {"ok": False, "error": "章节号不可为负数"}
     if not term:
         return {"ok": False, "error": "请填写词条"}
     if not translation:
@@ -142,7 +149,7 @@ def add_term(work_dir: Path, global_glossary_path: Optional[str], *,
         return {"ok": False, "error": "语境术语必须填写语境说明"}
     # 固定术语的键就是译名，没有"语境"这回事：填了就明确拒绝，
     # 而不是悄悄丢掉（这是以前的 bug）。
-    if category in ("fixed_terms",) and context:
+    if category == "fixed_terms" and context:
         return {"ok": False,
                 "error": "「固定术语」不接受语境说明：它是全篇统一的译名。"
                          "要按语境区分译法，请把类别改成「语境术语」。"}
@@ -152,203 +159,146 @@ def add_term(work_dir: Path, global_glossary_path: Optional[str], *,
 
     store = nkglossary.GlossaryStore(str(work_dir), global_glossary_path)
 
-    # ---- 全局级：写 config/glossary.json（所有作品共用）----
-    # 与其它层不同，这里**允许**人工写：自动流程不许覆盖它，
-    # 但"用户自己在面板里编辑"正是它被维护的方式。
+    if category != "contextual_terms":
+        context = ""
     if scope == "global":
         if not global_glossary_path:
             return {"ok": False, "error": "面板没有配置全局术语库路径"}
-        current = None
-        for cat in CATEGORIES:
-            value = (store.global_glossary.get(cat) or {}).get(term)
-            if value is not None:
-                current = (cat, value)
-                break
-        if current is not None:
-            cat, value = current
-            shown = value if isinstance(value, str) else " / ".join(str(v) for v in value.values())
-            if str(shown).strip() == translation and cat == category:
-                return {"ok": True, "action": "unchanged",
-                        "message": f"全局术语库已有该词条且一致：{term} → {shown}"}
-            if not force:
-                return {"ok": False, "conflict": True,
-                        "error": f"全局术语库已有 '{term}' = “{shown}”；"
-                                 f"确要改成 “{translation}” 请勾选「强制覆盖」",
-                        "old_value": shown, "source": "global"}
-
-        data = nkglossary.load_glossary_file(str(global_glossary_path)) or nkglossary.empty_glossary()
-        _write_entry(data, term, category, context, translation)
-        # 同一个词条只留在选定的那一类里，避免四类里各有一份、互相矛盾
-        for other in CATEGORIES:
-            if other != category:
-                data[other].pop(term, None)
-
         path = Path(global_glossary_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        nktext.write_json_atomic(str(path), data)
-
-        # 全局层进了 tracker 的 chapter = -1（表示"不属于任何章"）
-        store.reset()
-        store.write_tracker()
-        return {"ok": True, "action": "added" if current is None else "overridden",
-                "message": f"已写入全局术语库（所有作品共用）：{term} → {translation}",
-                "scope": "global", "file": path.name, "global_path": str(path)}
-
-    # ---- 作品级：直接写 <作品>/glossary.json ----
-    if scope == "work":
-        value = (store.work_glossary.get(category) or {}).get(term)
-        if category in NESTED_CATEGORIES:
-            value = (value or {}).get(context) if isinstance(value, dict) else None
-        if value is not None and str(value).strip() == translation:
-            return {"ok": True, "action": "unchanged",
-                    "message": f"作品术语库已有该词条且一致：{term} → {translation}"}
-        if value is not None and not force:
-            return {"ok": False, "conflict": True,
-                    "error": f"作品术语库已有 '{term}' = “{value}”；"
-                             f"确要改成 “{translation}” 请勾选「强制覆盖」",
-                    "old_value": value}
-        data = nkglossary.load_glossary_file(str(store.work_glossary_path)) or nkglossary.empty_glossary()
-        _write_entry(data, term, category, context, translation)
-        work_dir.mkdir(parents=True, exist_ok=True)
-        nktext.write_json_atomic(str(store.work_glossary_path), data)
-        store.reset()
-        store.write_tracker()
-        return {"ok": True, "action": "added" if value is None else "overridden",
-                "message": f"已写入作品术语库（整本书最高优先级）：{term} → {translation}",
-                "scope": "work", "file": nkglossary.WORK_GLOSSARY_FILENAME}
-
-    # 先把所有章节读进来，才能知道这条术语最早出现在哪一章
-    existing = store.existing_chapters()
-    target_num = chapter if chapter is not None else (max(existing) if existing else 1)
-    store.merged_up_to(max(target_num, (max(existing) + 1) if existing else 1))
-
-    # 作品级 / 全局 glossary.json 都是人工基准，章节不能覆盖它们；
-    # 要改请把作用范围选成「整本书」。
-    work_hit = None
-    for cat in CATEGORIES:
-        value = (store.work_glossary.get(cat) or {}).get(term)
-        if value is not None:
-            work_hit = {"category": cat, "value": value}
-            break
-    if work_hit is not None:
-        shown = work_hit["value"]
-        if isinstance(shown, dict):
-            shown = " / ".join(str(v) for v in shown.values())
-        if str(shown).strip() == translation and work_hit["category"] == category:
-            return {"ok": True, "action": "unchanged",
-                    "message": f"作品术语库已有该词条且一致：{term} → {shown}"}
-        return {"ok": False,
-                "error": f"'{term}' 已在作品术语库中定为 {shown}（整本书最高优先级）。"
-                         "要改它，请把「作用范围」选成「整本书」。",
-                "source": "work"}
-
-    # 全局 glossary.json 是人工基准，面板不越权修改
-    global_hit = None
-    for cat in CATEGORIES:
-        value = (store.global_glossary.get(cat) or {}).get(term)
-        if value is not None:
-            global_hit = {"category": cat, "value": value}
-            break
-    if global_hit is not None:
-        shown = global_hit["value"]
-        if isinstance(shown, dict):
-            shown = " / ".join(str(v) for v in shown.values())
-        if str(shown).strip() == translation and global_hit["category"] == category:
-            return {"ok": True, "action": "unchanged",
-                    "message": f"全局术语库已有该词条且一致：{term} → {shown}"}
-        return {"ok": False,
-                "error": f"'{term}' 来自全局术语库（当前为 {shown}），"
-                         "全局术语库是最高基准，请在 config/glossary.json 里修改",
-                "source": "global"}
-
-    established = _lookup_established(store, term, context or None)
-
-    # ---- 已存在的情况 ----
-    if established is not None:
-        origin_chapter = established["chapter"]
-        old_value = established["value"]
-        same = (str(old_value).strip() == translation)
-        same_category = established["category"] == category
-        if same and same_category and (not context or established.get("context") == context):
-            return {"ok": True, "action": "unchanged",
-                    "message": f"术语 '{term}' 已存在且一致（第 {origin_chapter} 章）"}
-        if not force:
-            return {
-                "ok": False,
-                "conflict": True,
-                "error": f"'{term}' 已在第 {origin_chapter} 章确立为 “{old_value}”；"
-                         f"确要改成 “{translation}” 请勾选「强制覆盖」",
-                "origin_chapter": origin_chapter,
-                "old_value": old_value,
-            }
-        if origin_chapter < 0:
-            return {"ok": False, "error": "该词条来自全局术语库，面板不覆盖"}
-        write_chapter = origin_chapter
-        action = "overridden"
-        note = f"已覆盖第 {origin_chapter} 章的既定译法"
+        label = "全局术语库"
+    elif scope == "work":
+        path = Path(store.work_glossary_path)
+        label = "作品术语库"
     else:
-        write_chapter = target_num
-        action = "added"
-        note = f"已写入第 {write_chapter} 章术语库"
+        if expected_value is not None:
+            # 「按章」可能列出旧的重复记录。必须编辑点开的那一条。
+            if chapter is None:
+                return {"ok": False, "error": "请选择词条所在的章节"}
+        else:
+            # 新增或确认译法时，回写该类别、原词和语境最早生效的位置。
+            existing = store.existing_chapters()
+            store.merged_up_to(max(existing, default=0) + 1)
+            found = store.established(category, term, context or None)
+            if found:
+                chapter, value = found
+                if chapter < 0:
+                    source = "work" if chapter == nkglossary.AUTHORITY_WORK else "global"
+                    label = "作品术语库" if source == "work" else "全局术语库"
+                    if value == translation:
+                        return {"ok": True, "action": "unchanged",
+                                "message": f"{label}已有该词条且一致：{term} → {value}"}
+                    return {"ok": False, "source": source,
+                            "error": f"'{term}' 已在{label}中定为 {value}，请到对应范围修改"}
+            if chapter is None:
+                chapter = max(existing, default=1)
+        path = work_dir / f"glossary_{chapter}.json"
+        label = f"第 {chapter} 章"
 
-    # ---- 落盘 ----
-    path = work_dir / f"glossary_{write_chapter}.json"
-    data = nkglossary.load_glossary_file(str(path)) or nkglossary.empty_glossary()
-    _write_entry(data, term, category, context, translation)
-    work_dir.mkdir(parents=True, exist_ok=True)
-    nktext.write_json_atomic(str(path), data)
+    data = nkglossary.read_for_update(path)
+    previous = _entry_value(data, category, term, context, expected_value)
+    same = previous == translation
+    if previous is not None and not same and not force:
+        return {"ok": False, "conflict": True, "old_value": previous,
+                "origin_chapter": chapter, "source": scope,
+                "error": f"{label}已有 '{term}' = “{previous}”，请核对后勾选「允许覆盖已有译法」"}
 
-    store.reset()
-    tracker = store.write_tracker()
+    keys = nkglossary.manual_keys(path) if scope == "chapter" else set()
+    key = (category, term, context or None)
+    if not same or (scope == "chapter" and key not in keys):
+        _write_entry(data, term, category, context, translation)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if scope == "chapter":
+            nkglossary.write_chapter_file(path, data, keys | {key})
+        else:
+            storage.backup(path)
+            nktext.write_json_atomic(str(path), data)
+        if update_tracker:
+            store.reset()
+            store.write_tracker()
 
-    return {
+    result = {
         "ok": True,
-        "action": action,
-        "message": f"{note}：{term} → {translation}",
-        "chapter": write_chapter,
-        "category": category,
-        "context": context or None,
-        "file": path.name,
-        "tracker": Path(tracker).name,
+        "action": "unchanged" if same else "added" if previous is None else "overridden",
+        "message": f"{label}已确认：{term} → {translation}",
+        "scope": scope, "file": path.name, "category": category, "context": context or None,
     }
+    if scope == "chapter":
+        result.update(chapter=chapter, tracker="global_glossary_tracker.json")
+    elif scope == "global":
+        result["global_path"] = str(path)
+    return result
+
+
+def _entry_value(data: Dict, category: str, term: str, context: str, expected: Optional[str]):
+    value = data.get(category, {}).get(term)
+    if category == "contextual_terms" and value is not None:
+        if not isinstance(value, dict):
+            raise storage.Conflict("语境术语格式有误，请先检查来源文件")
+        value = value.get(context)
+    if expected is not None and value != expected:
+        raise storage.Conflict("该词条已被修改或删除，请刷新术语库后重试")
+    return value
 
 
 def delete_term(work_dir: Path, global_glossary_path: Optional[str], *,
-                term: str, context: str = "") -> Dict[str, Any]:
-    """删除一条术语（从它来源章的 glossary 文件里移除）。"""
+                term: str, context: str = "", scope: str = "chapter",
+                category: str = "", chapter: Optional[int] = None,
+                expected_value: Optional[str] = None) -> Dict[str, Any]:
+    """Only remove the explicitly requested scope and sense."""
     term = (term or "").strip()
-    if not term:
-        return {"ok": False, "error": "请指定词条"}
     store = nkglossary.GlossaryStore(str(work_dir), global_glossary_path)
-    for cat in CATEGORIES:
-        if (store.work_glossary.get(cat) or {}).get(term) is not None:
-            return {"ok": False,
-                    "error": f"'{term}' 来自作品术语库（{nkglossary.WORK_GLOSSARY_FILENAME}），"
-                             "请在那里删除，或改作用范围为「整本书」"}
-        if (store.global_glossary.get(cat) or {}).get(term) is not None:
-            return {"ok": False, "error": f"'{term}' 来自全局 glossary.json，请在那里删除"}
-    existing = store.existing_chapters()
-    if existing:
-        store.merged_up_to(max(existing) + 1)
-    found = _lookup_established(store, term, context or None)
-    if found is None:
-        return {"ok": False, "error": f"术语库里没有 '{term}'"}
-    chapter = found["chapter"]
-    path = work_dir / f"glossary_{chapter}.json"
-    data = nkglossary.load_glossary_file(str(path)) or nkglossary.empty_glossary()
-    if found["category"] == "contextual_terms":
-        bucket = data["contextual_terms"].get(term)
-        if isinstance(bucket, dict):
-            bucket.pop(found.get("context"), None)
-            if not bucket:
-                data["contextual_terms"].pop(term, None)
+    if scope == "work":
+        path = Path(store.work_glossary_path)
+        chapter = nkglossary.AUTHORITY_WORK
+    elif scope == "global" and global_glossary_path:
+        path = Path(global_glossary_path)
+        chapter = nkglossary.AUTHORITY_GLOBAL
+    elif scope == "chapter" and chapter is not None:
+        if type(chapter) is not int or chapter < 0:
+            return {"ok": False, "error": "章节号无效"}
+        path = work_dir / f"glossary_{chapter}.json"
+    elif scope == "chapter":
+        existing = store.existing_chapters()
+        store.merged_up_to(max(existing, default=0) + 1)
+        if category:
+            hit = store.established(category, term, context or None)
+            chapter = hit[0] if hit else None
+        else:
+            found = _lookup_established(store, term, context or None)
+            chapter = found["chapter"] if found else None
+        if chapter is None or chapter < 0:
+            return {"ok": False, "error": "章节层没有这条记录，请核对作用范围和语境"}
+        path = work_dir / f"glossary_{chapter}.json"
     else:
-        data[found["category"]].pop(term, None)
-    nktext.write_json_atomic(str(path), data)
+        return {"ok": False, "error": "无效作用范围"}
+    data = nkglossary.read_for_update(path)
+    if not category:
+        category = next((cat for cat in CATEGORIES if term in data.get(cat, {})), "")
+    if category not in CATEGORIES:
+        return {"ok": False, "error": "找不到指定类别的词条"}
+    _entry_value(data, category, term, context, expected_value)
+    bucket = data.get(category, {})
+    if term not in bucket or (context and category != "contextual_terms"):
+        return {"ok": False, "error": "找不到指定词条"}
+    if category == "contextual_terms":
+        if not context or context not in bucket[term]:
+            return {"ok": False, "error": "请选择确切的语境"}
+        del bucket[term][context]
+        if not bucket[term]:
+            del bucket[term]
+    else:
+        del bucket[term]
+    if chapter >= 0:
+        keys = nkglossary.manual_keys(path)
+        keys.discard((category, term, context or None))
+        nkglossary.write_chapter_file(path, data, keys)
+    else:
+        storage.backup(path)
+        nktext.write_json_atomic(str(path), data)
     store.reset()
-    store.write_tracker()
-    return {"ok": True, "action": "deleted",
-            "message": f"已从第 {chapter} 章术语库删除 '{term}'", "chapter": chapter}
+    if scope != "global":
+        store.write_tracker()
+    return {"ok": True, "action": "deleted", "message": f"已删除 {term}", "chapter": chapter}
 
 
 def search(work_dir: Path, global_glossary_path: Optional[str], term: str) -> Dict[str, Any]:

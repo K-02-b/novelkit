@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -79,9 +79,11 @@ def _word_count(text: str) -> int:
 def is_work_dir(path: Path) -> bool:
     if not path.is_dir() or path.name in _NON_WORK_DIRS or path.name.startswith("."):
         return False
+    if (path / ".novelkit").is_file():
+        return True
     try:
         for name in path.iterdir():
-            if _ORIGIN_RE.match(name.name):
+            if _ORIGIN_RE.match(name.name) or _TRANSLATED_RE.match(name.name):
                 return True
     except OSError:
         return False
@@ -181,7 +183,7 @@ def chapter_inventory(work_dir: Path) -> List[Dict[str, Any]]:
         en = _read_text(en_path) if en_path else ""
 
         glossary = _read_json(glossary_map[number], {}) if number in glossary_map else {}
-        terms = sum(len(v) for v in glossary.values()) if isinstance(glossary, dict) else 0
+        terms = sum(len(v) for v in glossary.values() if isinstance(v, dict)) if isinstance(glossary, dict) else 0
 
         rows.append({
             "num": number,
@@ -198,11 +200,6 @@ def chapter_inventory(work_dir: Path) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # 中英对照
 # ---------------------------------------------------------------------------
-
-def split_paragraphs(text: str) -> List[str]:
-    """按行切段并去掉空行（原文与译文都是"一行一段"的格式）。"""
-    return [line.strip() for line in text.splitlines() if line.strip()]
-
 
 from novelkit import align as _align  # noqa: E402  (项目根目录已在 sys.path 上)
 
@@ -222,7 +219,7 @@ def read_chapter(work_dir: Path, number: int) -> Dict[str, Any]:
     en_paras = split_paragraphs(en_text)
     rows = _align.align_cached(zh_path, en_path, zh_paras, en_paras)
 
-    glossary = _read_json(work_dir / f"glossary_{number}.json", {}) or {}
+    glossary = read_glossary(work_dir, number)
     refine = _read_json(work_dir / f"{number}_refine.json", {}) or {}
     conflicts = [
         c for c in read_conflicts(work_dir)
@@ -285,7 +282,14 @@ def read_chapter(work_dir: Path, number: int) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def read_glossary(work_dir: Path, number: int) -> Dict[str, Any]:
-    return _read_json(work_dir / f"glossary_{number}.json", {}) or {}
+    data = _read_json(work_dir / f"glossary_{number}.json", {}) or {}
+    return {k: v for k, v in data.items() if k in glossary_categories()}
+
+
+def active_tracker(work_dir: Path) -> Dict:
+    """Resolve actual sources, including global edits made since the last CLI run."""
+    from novelkit.glossary import GlossaryStore
+    return GlossaryStore(str(work_dir), str(global_glossary_path())).build_tracker(include_sources=True)
 
 
 _TRACKER_CACHE: Dict[str, Any] = {}
@@ -338,7 +342,7 @@ def chapter_terms(work_dir: Path, chapter_text: str, chapter_glossary: Dict[str,
     来源有两处，本章新术语优先，其次是全书总表。只返回真的出现在正文里的词。
     每条同时给出 translations（拆好的英文译法列表），前端据此把英文一侧也标出来。
     """
-    tracker = read_tracker(work_dir)
+    tracker = active_tracker(work_dir)
     ordered: List[tuple] = []
     seen = set()
 
@@ -354,7 +358,8 @@ def chapter_terms(work_dir: Path, chapter_text: str, chapter_glossary: Dict[str,
 
     for category in ("fixed_terms", "contextual_terms"):
         for term, value in (chapter_glossary.get(category) or {}).items():
-            add(term, value, category, 0)
+            effective = tracker.get(category, {}).get(term, {}).get("value", value)
+            add(term, effective, category, 0)
     for category in ("fixed_terms", "contextual_terms"):
         for term, info in (tracker.get(category) or {}).items():
             add(term, info.get("value") if isinstance(info, dict) else info, category, 1)

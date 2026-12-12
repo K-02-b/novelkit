@@ -346,12 +346,13 @@ def extract_candidates(
     glossary: Dict[str, Dict],
     index: "CorpusIndex",
     *,
-    max_terms: int = 10,
+    max_terms: Optional[int] = 10,
     current_chapter: int = -1,
     extra_terms: Sequence[str] = (),
 ) -> List[Candidate]:
     """从当前章节挑出值得检索上下文的候选词。
 
+    max_terms 为 None 时返回排序后的所有候选，由检索方按有效结果计数。
     current_chapter 用于识别"首次出现在本章"的新概念；不传则跳过该加分项。
     extra_terms 是外部（通常是模型自己）提名的词，会作为 proposed 高优先级候选并入。
     """
@@ -847,11 +848,13 @@ class TermResearcher:
         current_chapter: int,
         extra_terms: Sequence[str] = (),
     ) -> List[TermResearch]:
+        if self.max_terms <= 0:
+            return []
         candidates = extract_candidates(
             chapter_text,
             glossary,
             self.index,
-            max_terms=self.max_terms,
+            max_terms=None,
             current_chapter=current_chapter,
             extra_terms=extra_terms,
         )
@@ -861,6 +864,8 @@ class TermResearcher:
 
         results: List[TermResearch] = []
         for candidate in candidates:
+            if len(results) >= self.max_terms:
+                break
             # 只带说明的词不检索：它的片段必然是同字不同义的噪声
             snippets = [] if candidate.note_only else self.index.search(
                 candidate.term,
@@ -888,7 +893,7 @@ class TermResearcher:
                     snippets=snippets,
                 )
             )
-        return results[: self.max_terms]
+        return results
 
     # ------------------------------------------------------------- 渲染
 

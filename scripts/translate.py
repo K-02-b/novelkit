@@ -48,6 +48,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from novelkit import config, llm  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
+from novelkit import storage  # noqa: E402
 from novelkit import rag as nkrag  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 from novelkit import ui  # noqa: E402
@@ -122,7 +123,7 @@ class Translator:
         # 使用者临时补充要求（<user_supplement>），来自 --instruction / --instruction-file
         self.instruction_text = _load_instruction(args)
 
-        # 术语库：全局 config/glossary.json 作为最高权威一并交给 store 管理
+        # 作品级优先，其次是全局和此前章节。
         self.store = nkglossary.GlossaryStore(
             str(self.work_dir), str(GLOBAL_GLOSSARY)
         )
@@ -135,9 +136,6 @@ class Translator:
         self._variant_index: Optional[int] = None
         self._variant_labels: List[str] = []
         self.stats = RunStats()
-        # 只有真正写入过章节术语库时才需要重写 tracker；
-        # 否则一次"全部失败/空跑"也会凭空造出一个空的 tracker 文件。
-        self._glossary_written = False
 
     def researcher(self) -> nkrag.TermResearcher:
         if self._researcher is None:
@@ -374,7 +372,7 @@ class Translator:
                     {"role": "user", "content": user},
                 ],
             )
-            message = response.choices[0].message
+            message = llm.checked_message(response)
             return getattr(message, "content", "") or ""
 
         return self.researcher().propose_terms(content, relevant, complete=complete)
@@ -382,37 +380,17 @@ class Translator:
     # ------------------------------------------------------------------ 解析
 
     @staticmethod
-    def _parse_payload(text: str, reasoning: str) -> Tuple[Dict[str, Any], bool]:
+    def _parse_payload(text: str, *, allow_plain: bool = True) -> Tuple[Dict[str, Any], bool]:
         """把模型输出解析为规范 payload。返回 (payload, 是否走了纯文本兜底)。"""
-        data = None
-        if text and text.strip():
-            try:
-                data = llm.extract_json(text)
-            except llm.ResponseParseError:
-                data = None
-
-        if data is None:
-            salvaged = llm.salvage_plain_translation(text) if text else None
-            if salvaged is not None:
-                return salvaged, True
-            if reasoning and reasoning.strip():
-                try:
-                    data = llm.extract_json(reasoning)
-                except llm.ResponseParseError:
-                    data = None
-
-        if data is None:
-            raise llm.ResponseParseError(
-                "模型返回内容无法解析为 JSON（已尝试围栏剥离/平衡括号扫描/思考内容兜底）",
-                raw=text or "",
-                reasoning=reasoning or "",
-            )
-
-        payload = llm.coerce_translation_payload(data)
-        if not payload.get("translated_content", "").strip():
-            # 关键保护：旧版会把空字符串当成译文写出一个空章节文件
-            raise llm.ResponseParseError("模型返回的 translated_content 为空", raw=text or "")
-        return payload, False
+        # 只解析最终回复。推理过程中的示例 JSON 不能充当正式译文。
+        try:
+            data = llm.extract_json(text)
+        except llm.ResponseParseError:
+            salvaged = llm.salvage_plain_translation(text) if allow_plain else None
+            if salvaged is None:
+                raise
+            return salvaged, True
+        return llm.coerce_translation_payload(data), False
 
     def _invoke(
         self,
@@ -421,6 +399,7 @@ class Translator:
         user: str,
         *,
         want_json: bool,
+        allow_plain: bool = False,
     ) -> Tuple[Any, str, str, Dict[str, int], bool]:
         """带重试的一次 LLM 调用，返回 (结果, 原文, 思考, usage, 是否兜底)。"""
         messages = [
@@ -430,13 +409,13 @@ class Translator:
 
         def attempt():
             response = self._create(model, messages)
-            message = response.choices[0].message
+            message = llm.checked_message(response)
             text = message.content or ""
             reasoning = getattr(message, "reasoning_content", None) or ""
             usage = llm.extract_usage(response)
 
             if want_json:
-                payload, salvaged = self._parse_payload(text, reasoning)
+                payload, salvaged = self._parse_payload(text, allow_plain=allow_plain)
                 return payload, text, reasoning, usage, salvaged
 
             if not text.strip():
@@ -456,7 +435,7 @@ class Translator:
             on_retry=on_retry,
         )
         if salvaged:
-            ui.warn("模型未返回 JSON，已将正文按纯文本兜底采纳（建议检查该章）")
+            ui.warn("模型未返回 JSON，已提取纯文本供检查，不会覆盖已有译文")
         return payload, text, reasoning, usage, salvaged
 
     # ------------------------------------------------------------------ 单章
@@ -469,12 +448,13 @@ class Translator:
         if not target_path.exists():
             return ChapterOutcome(target_num, "failed", message=f"找不到源文件 {target_path}")
 
-        original_content = target_path.read_text(encoding="utf-8")
+        with storage.locked():
+            revision = storage.check_version(self.work_dir, target_num, args.expected_version)
+            original_content = target_path.read_text(encoding="utf-8")
         if not original_content.strip():
             return ChapterOutcome(target_num, "failed", message="源文件为空")
 
-        # merged_up_to 已经内含全局 glossary.json（全局优先）
-        combined_glossary = self.store.merged_up_to(target_num)
+        combined_glossary = self.store.merged_for_translation(target_num)
 
         anchor = self.anchor_text(target_num)
         prev_context = self.previous_context(target_num)
@@ -532,7 +512,7 @@ class Translator:
 
         usage_total: Dict[str, int] = {}
         payload, text, reasoning, usage, salvaged = self._invoke(
-            args.model, system, user, want_json=True
+            args.model, system, user, want_json=True, allow_plain=True
         )
         _accumulate(usage_total, usage)
         translated = payload.get("translated_content", "")
@@ -569,30 +549,37 @@ class Translator:
         if heading_problem:
             ui.warn(f"第 {target_num} 章 {heading_problem}")
         output_path = self.work_dir / f"{target_num}_translated.txt"
-        nktext.write_text_atomic(str(output_path), final_text)
+        llm.validate_translation(final_text)
+        if salvaged and output_path.exists():
+            storage.keep_pending(self.work_dir, target_num, final_text, "模型仅返回未验证的纯文本")
+        if len(original_content.strip()) >= 200 and len(final_text.strip()) < len(original_content.strip()) / 4:
+            storage.keep_pending(self.work_dir, target_num, final_text, "译文明显过短")
+        with storage.translation_commit(self.work_dir, target_num, revision, final_text):
+            published = storage.version(self.work_dir, target_num)
+            self.store.reset()
+            self.store.merged_for_translation(target_num)
 
-        # ---- 术语入库（落盘前拦截"重复输出已有术语"造成的冲突）
-        proposed_glos = nkglossary.build_chapter_glossary(payload)
-        chapter_glos, conflicts = self.store.sanitize_chapter(
-            target_num, proposed_glos, allow_changes=args.allow_term_changes
-        )
+            # ---- 术语入库（落盘前拦截"重复输出已有术语"造成的冲突）
+            proposed_glos = nkglossary.build_chapter_glossary(payload)
+            chapter_glos, conflicts = self.store.sanitize_chapter(
+                target_num, proposed_glos, allow_changes=args.allow_term_changes
+            )
 
-        if args.note and args.note >= 1:
-            self._print_extracted(payload, combined_glossary, target_num, conflicts)
+            if args.note and args.note >= 1:
+                self._print_extracted(payload, combined_glossary, target_num, conflicts)
 
-        # 术语库属于派生数据：写失败要吵闹地告警，但不能因此否定已完成的译文
-        glossary_warning = ""
-        try:
-            self.store.save_chapter(target_num, chapter_glos,
-                                    merge=not args.rebuild_glossary)
-            tracker_path = str(self.work_dir / "global_glossary_tracker.json")
-            self.store.write_tracker()
-            self.store.record_conflicts(conflicts)
-            self._glossary_written = True
-        except Exception as exc:  # noqa: BLE001
-            glossary_warning = _short_error(exc)
-            tracker_path = "未写入"
-            ui.error(f"第 {target_num} 章术语库写入失败（译文已保存）: {glossary_warning}")
+            # 术语库属于派生数据：写失败要吵闹地告警，但不能因此否定已完成的译文
+            glossary_warning = ""
+            try:
+                self.store.save_chapter(target_num, chapter_glos,
+                                        merge=not args.rebuild_glossary, conflicts=conflicts)
+                tracker_path = str(self.work_dir / "global_glossary_tracker.json")
+                self.store.write_tracker()
+                self.store.record_conflicts(conflicts)
+            except Exception as exc:  # noqa: BLE001
+                glossary_warning = _short_error(exc)
+                tracker_path = "未写入"
+                ui.error(f"第 {target_num} 章术语库写入失败（译文已保存）: {glossary_warning}")
 
         blocked = [x for x in conflicts if x["action"] == "ignored"]
         if blocked:
@@ -627,7 +614,8 @@ class Translator:
 
         # ---- 回译 / 评审
         if args.back or args.review:
-            self._run_checks(target_num, original_content, final_text, chapter_glos)
+            if not self._run_checks(target_num, original_content, final_text, chapter_glos, published):
+                return ChapterOutcome(target_num, "failed", message="译文已保存，回译或评审失败")
 
         return ChapterOutcome(
             target_num,
@@ -738,7 +726,6 @@ class Translator:
                 f"（行号 {_preview_lines(issues['cjk_lines'])}）。"
                 f"请重新翻译，确保输出为纯英文，不得出现任何中文字符。\n</review_feedback>\n"
             )
-            new_payload, text2, reasoning2, usage2, _ = None, "", "", {}, False
             try:
                 new_payload, text2, reasoning2, usage2, _ = self._invoke(
                     self.args.model, system2, user2, want_json=True
@@ -762,13 +749,14 @@ class Translator:
         text, _raw, _reasoning, _usage, _salvaged = self._invoke(model, system, user, want_json=False)
         return text
 
-    def _run_checks(self, target_num: int, origin: str, translated: str, chapter_glos: Dict) -> None:
+    def _run_checks(self, target_num: int, origin: str, translated: str, chapter_glos: Dict,
+                    version: str) -> bool:
         try:
-            from checker import get_client as get_async_client
-            from checker import run_back, run_review
+            from scripts.check import get_client as get_async_client
+            from scripts.check import run_back, run_review
         except Exception as exc:  # noqa: BLE001
-            ui.warn(f"无法加载 checker 模块，跳过回译/评审: {exc}")
-            return
+            ui.warn(f"无法加载校对模块，跳过回译/评审: {exc}")
+            return False
 
         args = self.args
         back_path = str(self.work_dir / f"{target_num}_back.txt")
@@ -783,20 +771,23 @@ class Translator:
             if args.back:
                 tasks.append(
                     run_back(client, translated, args.model_back or args.model, back_path,
-                             retries=args.retries)
+                             retries=args.retries, force=True, revision=(target_num, version))
                 )
             if args.review:
                 tasks.append(
                     run_review(client, origin, translated, glossary_content,
-                               args.model_review or args.model, review_path, retries=args.retries)
+                               args.model_review or args.model, review_path, retries=args.retries, force=True, revision=(target_num, version))
                 )
-            if tasks:
-                await asyncio.gather(*tasks)
+            try:
+                return all(await asyncio.gather(*tasks))
+            finally:
+                await client.close()
 
         try:
-            asyncio.run(runner())
+            return asyncio.run(runner())
         except Exception as exc:  # noqa: BLE001 - 回译/评审失败不影响正文
             ui.warn(f"回译/评审失败（正文已保存）: {exc}")
+            return False
 
     # ------------------------------------------------------------ 输出辅助
 
@@ -919,7 +910,7 @@ class Translator:
         if self.debug.enabled:
             self.debug.banner("[DEBUG] 参数信息")
             for key, value in sorted(vars(args).items()):
-                self.debug.write(f"{key}: {value}")
+                self.debug.write(f"{key}: {value if key != 'api_key' else '***'}")
             self.debug.write(f"log_file: {self.log_file}")
             self.debug.write("=" * 40)
 
@@ -946,16 +937,9 @@ class Translator:
                     break
         except KeyboardInterrupt:
             interrupted = True
-            ui.warn("收到中断信号，正在保存术语 tracker 后退出...")
+            ui.warn("收到中断信号，已完成的章节和术语已保存。")
         finally:
-            # dry-run 的约定是"不写任何文件"，tracker 也不能例外；
-            # 另外只有本轮真的写过术语库时才重写，避免空跑造出空 tracker。
-            tracker_exists = (self.work_dir / "global_glossary_tracker.json").exists()
-            if not args.dry_run and (self._glossary_written or tracker_exists):
-                try:
-                    self.store.write_tracker()
-                except Exception as exc:  # noqa: BLE001
-                    ui.warn(f"tracker 写入失败: {exc}")
+            # Each successful write publishes its own tracker under the write lock.
             self.debug.close()
 
         self._print_summary()
@@ -1036,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     base_group = parser.add_argument_group("核心配置 (Core)")
+    base_group.add_argument("--expected-version", help=argparse.SUPPRESS)
     base_group.add_argument("--dir", required=True, metavar="PATH",
                             help="作品目录（相对路径优先在 works/ 工作区里查找）")
     base_group.add_argument("--model", default=config.get_model(),

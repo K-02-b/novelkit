@@ -218,9 +218,13 @@ def test_coerce_payload() -> None:
     expect(payload2["translated_content"] == "Text.")
     expect(payload2["new_contextual_terms"]["a"] == {"default": "b"})
 
-    # 缺少 translated_content 时取最长字符串
-    payload3 = llm.coerce_translation_payload({"foo": "short", "bar": "a much longer string"})
-    expect(payload3["translated_content"] == "a much longer string")
+    # 未知字段可能是拒绝理由或诊断，不能拿来覆盖译文
+    try:
+        llm.coerce_translation_payload({"foo": "short", "bar": "a much longer string"})
+    except llm.ResponseParseError:
+        pass
+    else:
+        raise AssertionError("缺少译文时应拒绝响应")
 
     # 列表包裹
     payload4 = llm.coerce_translation_payload([{"translated_content": "X"}])
@@ -577,8 +581,10 @@ def test_atomic_write_preserves_permissions() -> None:
         fresh = os.path.join(tmp, "fresh.txt")
         nktext.write_text_atomic(fresh, "data")
         fresh_mode = stat_mod.S_IMODE(os.stat(fresh).st_mode)
-        expect(fresh_mode & 0o044 == 0o044, f"新建文件应可被组/其他读取，实际 {oct(fresh_mode)}")
-        expect(fresh_mode == 0o644, f"新建文件权限应为 0644，实际 {oct(fresh_mode)}")
+        control = Path(tmp, "control.txt")
+        control.write_text("data", encoding="utf-8")
+        expect(fresh_mode == stat_mod.S_IMODE(control.stat().st_mode),
+               f"新建文件应遵循当前 umask，实际 {oct(fresh_mode)}")
     finally:
         shutil.rmtree(tmp)
 
