@@ -1,0 +1,127 @@
+# NovelKit HTTP 接口
+
+[面板指南](../webpanel/README.md) · [服务端路由](../webpanel/server.py) · [Vue 请求封装](../webpanel/frontend/src/api.js)
+
+以下接口由运行中的面板提供。本机默认地址为 `http://127.0.0.1:8897`。示例采用[《云海来信》](../README.md#试读示例)。使用自定义地址或开启登录时，请调整请求地址并携带已登录会话的 Cookie。
+
+## 读取一章
+
+在示例书已复制到工作区的情况下，从仓库根目录执行以下命令。它只读取第 1 章。
+
+```python
+import json
+from urllib.parse import quote
+from urllib.request import urlopen
+
+base = "http://127.0.0.1:8897"
+work = quote("云海来信", safe="")
+with urlopen(f"{base}/api/works/{work}/chapter/1", timeout=10) as response:
+    chapter = json.load(response)
+
+print(chapter["num"], chapter["version"])
+for number, row in enumerate(chapter["rows"], 1):
+    print(number, " ".join(row["zh_parts"]), " ".join(row["en_parts"]))
+```
+
+- `<work>` 为 URL 编码后的书名，`<n>` 是非负章号。简介通常为第 0 章。
+- `POST` 和 `DELETE` 的 JSON 请求体使用 `Content-Type: application/json`。空操作参数可传 `{}`。登录使用表单，任务流使用 SSE。
+- 常规响应包含 `ok`。失败时先读 HTTP 状态码和 `error`，不要只检查响应正文是否为空。
+- 典型错误包括参数无效 `400`、未登录 `401`、作品不存在 `404`、版本冲突或已有任务 `409`、请求体过大 `413` 和内容类型错误 `415`。
+
+## 作品与正文
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/health` | 服务、工作区、登录要求和最近任务 |
+| GET | `/api/works` | 作品清单、进度和下一待译章 |
+| GET | `/api/works/<work>/chapters` | 各章文件状态、字数与词数 |
+| GET | `/api/works/<work>/inventory` | 章号、缺少原文或译文的章号、下一可用章号 |
+| GET | `/api/works/<work>/chapter/<n>` | 对齐行、术语、批注与版本 |
+| GET | `/api/works/<work>/text/<n>` | 用 `?side=origin` 读原文，`?side=translated` 读译文 |
+| POST | `/api/works/<work>/text/<n>` | 保存 `side`、`text` 和读取时的 `version`。新建时加 `create: true` |
+| GET | `/api/works/<work>/search` | 查询参数 `q`，返回正文命中结果 |
+| DELETE | `/api/works/<work>/chapter/<n>` | 传入 `version`。默认同时删除本章术语，可用 `include_glossary: false` 保留 |
+| POST | `/api/works/<work>/rename` | `name` 指定新书名 |
+| DELETE | `/api/works/<work>` | 将整部作品移入工作区的 `.trash/` |
+
+### 如何避免覆盖他人的修改
+
+读取正文和对照行时，`version` 同时代表该章原文与译文的状态。保存、删章、单章翻译、精修和局部重译时，请带回读取时的版本。收到 `409` 后先保留本地修改，再重新获取正文、比较并合并。写入成功后使用响应里的新版本。
+
+例如，修改章节译文时，把编辑后的**完整正文**与先前读取的版本一并提交到 `/api/works/<work>/text/<n>`。空字符串表示清空该侧文件。新建时使用 `create: true` 可以避免覆盖已存在的目标文件。
+
+## 模型任务和提示词
+
+| 方法 | 路径 | 请求或返回值 |
+| --- | --- | --- |
+| POST | `/api/works/<work>/translate` | `chapter` 为章号或章节表达式。可选 `model`、`rag`、`rebuild_glossary`、`force` 和单章 `version` |
+| POST | `/api/works/<work>/retranslate` | `chapter`、`version` 和非空 `rows`。可选 `model`、`rag`、`allow_term_changes` |
+| POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft`。省略 `rows` 或传空数组会精修整章 |
+| GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
+| POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
+| GET | `/api/jobs` | `latest` 是最近的任务或 `null` |
+| GET | `/api/jobs/<id>` | `job` 包含状态、返回码、日志路径和日志尾部 |
+| GET | `/api/jobs/<id>/stream` | 订阅实时日志 |
+| POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |
+
+`rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`。
+
+启动成功返回 `job.id`。同一服务一次执行一个任务，状态依次从 `running` 进入 `done`、`failed` 或 `cancelled`。服务重启后原任务的实时状态不再保留。
+
+### SSE 日志事件
+
+| 事件 | 数据 | 客户端操作 |
+| --- | --- | --- |
+| `init` | `log` 和 `job` | 用服务端的日志尾部初始化显示，重连时也会收到 |
+| `append` | `chunk` | 追加文本 |
+| `end` | `job` | 关闭连接，按最终状态更新页面。任务记录已不可用时可能为 `null` |
+
+服务可能发送 `: ping` 注释作为心跳。不要把它作为日志内容。代理需要允许流式响应。
+
+## 术语库
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/works/<work>/glossary` | 生效记录 `tracker`、按章记录 `chapters` 和 `conflicts` |
+| GET | `/api/works/<work>/conflicts` | 冲突详情、拦截数和允许变更数 |
+| GET | `/api/works/<work>/glossary/lookup` | 查询参数 `term`，提示已有译法和来源 |
+| POST / DELETE | `/api/works/<work>/glossary/term` | 在指定范围保存或删除词条 |
+| GET | `/api/glossary/global` | 全局词条和类别计数 |
+| GET | `/api/glossary/global/lookup` | 按 `term` 查询全局记录 |
+| POST / DELETE | `/api/glossary/global/term` | 保存或删除全局记录 |
+
+下面的请求体在作品范围登记「小舟」作为人名时的译法。
+
+```json
+{
+  "term": "小舟",
+  "category": "contextual_terms",
+  "context": "人名",
+  "translation": "Xiaozhou",
+  "scope": "work"
+}
+```
+
+`scope` 可选 `work`、`global` 或 `chapter`。章节记录请传 `chapter`。编辑或删除时带上原值 `expected_value` 和确切的来源、类别、原词、语境。覆盖不同译法需另传 `force: true`，原值已变化时仍会返回 `409`。类别和优先级见[术语库说明](glossary.md)。
+
+## EPUB 导入
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| POST | `/api/import/epub/scan` | `filename` 为文件名，`data` 为文件内容的 Base64 字符串，返回 `scan_id`、`items` 和建议选择 |
+| POST | `/api/import/epub/commit` | 提交 `scan_id`、`work`、`body_indices`、`start_number`，可选 `include_intro`、`intro_index` 和 `overwrite` |
+| DELETE | `/api/import/epub/<scan>` | 放弃扫描并释放缓存，`<scan>` 是扫描返回的 `scan_id` |
+
+选择条目使用扫描结果中每项的 `index`，与导入后的章号分开。导入成功后检查 `written` 和 `missing_chapters`。扫描已过期或服务已重启时，需要先重新上传。
+
+## 登录与设置
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET / POST | `/login` | 登录页与表单提交。表单字段为 `token` 和可选的 `next` |
+| GET | `/logout` | 清除登录 Cookie |
+| GET / POST | `/api/settings/credentials` | 读取配置状态，或更新 `API_KEY`、`API_BASE_URL`、`API_MODEL`。接口不返回密钥原值 |
+| POST | `/api/settings/credentials/verify` | 用已保存的配置请求模型列表 |
+| GET / POST | `/api/tools` | 列出外部工具，或用 `id` 和 `url` 更新目标地址 |
+
+登录凭证属于面板。模型凭证保存在运行面板的机器上。不要在请求示例、工单或日志中公开它们。

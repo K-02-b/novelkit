@@ -1,6 +1,7 @@
 {
   "name": "novelkit-workbench",
   "version": "1.0.0",
+  "description": "NovelKit 的 Vue 3 界面，用于中文小说的分章英译、术语管理和中英对照校稿。",
   "private": true,
   "type": "module",
   "scripts": {

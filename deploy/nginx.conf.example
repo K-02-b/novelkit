@@ -23,7 +23,7 @@ server {
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # 翻译任务靠轮询日志，别让代理过早断开
+        # 面板通过 SSE 推送任务日志。服务会为流式响应发送 X-Accel-Buffering: no。
         proxy_read_timeout 300s;
 
         # 导入 EPUB 走 base64 上传，放宽请求体上限

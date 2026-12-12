@@ -49,6 +49,11 @@ glossary_*.json
 glossary_conflicts.jsonl
 global_glossary_tracker.json
 
+# README 附带的原创示例。只跟踪这三份演示文本。
+!docs/examples/云海来信/1_origin.txt
+!docs/examples/云海来信/1_translated.txt
+!docs/examples/云海来信/2_origin.txt
+
 # ---------------------------------------------------------------------------
 # 本机用户配置（每位使用者各有一套，不入库）
 # ---------------------------------------------------------------------------

@@ -1,0 +1,14 @@
+{
+  "fixed_terms": {
+    "灯塔": "lighthouse",
+    "晨雾": "morning fog",
+    "潮水": "tide",
+    "礁石": "rocks"
+  },
+  "contextual_terms": {
+    "小舟": {
+      "人名": "Xiaozhou",
+      "船只": "boat"
+    }
+  }
+}

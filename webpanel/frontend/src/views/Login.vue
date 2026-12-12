@@ -11,8 +11,8 @@ document.title = '登录 · NovelKit'
         <span class="logo"><BookOpen :size="22" /></span>NovelKit
       </div>
       <div>
-        <h1>登录翻译工作台</h1>
-        <p class="muted">请输入部署面板时设置的访问令牌。</p>
+        <h1>登录小说英译工作台</h1>
+        <p class="muted">请输入面板访问令牌。模型 API Key 请在登录后的「设置」页填写。</p>
       </div>
       <input type="hidden" name="next" :value="next" />
       <label

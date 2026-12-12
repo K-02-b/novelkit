@@ -107,8 +107,8 @@ const stats = computed(() => [
   <section v-else-if="!workspace.error" class="card welcome">
     <div>
       <span class="eyebrow">NOVELKIT</span>
-      <h2>从第一本书开始</h2>
-      <p>选择 EPUB 文件，预览并挑选章节。之后可以在同一个工作台里对照原文、翻译和修订。</p>
+      <h2>导入第一部中文小说</h2>
+      <p>先预览 EPUB，选好要导入的章节。阅读和手工校稿无需密钥，准备让 AI 翻译时再配置模型。</p>
       <div class="row wrap">
         <RouterLink class="button primary" to="/import">选择 EPUB <ArrowRight /></RouterLink>
         <RouterLink class="button" to="/settings">配置模型</RouterLink>
@@ -117,7 +117,8 @@ const stats = computed(() => [
     <div class="books-art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
   </section>
   <p v-if="!workspace.loading && !workspace.works.length" class="quiet">
-    已有文本？可将作品文件夹放入 <code>{{ workspace.health.workspace_root || 'works/' }}</code>，然后
+    已有分章文本？在 <code>{{ workspace.health.workspace_root || 'works/' }}</code> 下新建书名目录，按
+    <code>1_origin.txt</code>、<code>1_translated.txt</code> 存放原文和译文，然后
     <button class="inline" @click="refreshWorks">刷新作品列表</button>。
   </p>
 </template>
