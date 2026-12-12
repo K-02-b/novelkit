@@ -35,9 +35,15 @@ const search = ref('')
 const selected = ref(new Set())
 const open = ref(null)
 const preview = ref(null)
+const missingTones = computed(
+  () => book.value?.chapters.filter((c) => !Array.isArray(c.tones)).length || 0,
+)
 const matches = computed(() =>
   book.value.chapters.filter((c) =>
-    (c.title + ' ' + c.scene + ' ' + c.num).toLowerCase().includes(search.value.toLowerCase().trim()),
+    [c.title, c.scene, c.num, ...(c.tones || [])]
+      .join(' ')
+      .toLowerCase()
+      .includes(search.value.toLowerCase().trim()),
   ),
 )
 const dirty = computed(
@@ -66,9 +72,9 @@ function refresh() {
   )
 }
 refresh()
-async function save() {
+async function save(refreshTones = false) {
   if (status.value) return
-  status.value = 'save'
+  status.value = refreshTones ? 'tones' : 'save'
   trouble.value = ''
   try {
     const res = await post(path, {
@@ -76,10 +82,11 @@ async function save() {
       guide: guide.value,
       title: title.value,
       tags: splitTags(category.value),
+      refresh_tones: refreshTones,
     })
     setBook(res.book)
     emit('update', res.book)
-    notify('已保存文风说明与分类')
+    notify(refreshTones ? '已补充语气线索，可展开章节查看' : '已保存文风说明与分类')
   } catch (e) {
     trouble.value = e.message
   } finally {
@@ -182,11 +189,22 @@ function use(byCategory) {
             </button></small
           >
         </div>
+        <div class="row wrap tight" v-if="missingTones">
+          <button @click="save(true)" :disabled="dirty || !!draft">
+            <LoaderCircle v-if="status === 'tones'" class="spin" /><RefreshCw v-else />
+            {{ status === 'tones' ? '正在本地分析…' : '补充语气线索' }}
+          </button>
+          <small
+            >{{ missingTones }} 章来自旧版参考库。{{
+              dirty || draft ? '请先处理草稿并保存修改。' : '在本地分析，无需重新导入。'
+            }}</small
+          >
+        </div>
         <label v-if="book.chapters.length > 6" class="search"
           ><Search /><input
             type="search"
             v-model="search"
-            placeholder="按标题、章号或场景筛选"
+            placeholder="按标题、章号、场景或语气筛选"
             aria-label="筛选参考章节"
         /></label>
         <div class="style-list">
@@ -206,6 +224,7 @@ function use(byCategory) {
               <p class="quiet">
                 {{ c.words.toLocaleString() }} 词 · 段落中位数 {{ c.median }} 词 · 引号开头段落
                 {{ c.dialogue }}%
+                <span v-if="c.tones?.length"> · 语气线索 {{ c.tones.join('、') }}</span>
               </p>
               <p class="alert" v-if="reader.error.value">{{ reader.error.value }}</p>
               <p class="style-quote" lang="en" v-else-if="preview">
@@ -298,7 +317,7 @@ function use(byCategory) {
       <button
         :class="dirty ? 'primary' : 'ghost sync-button'"
         :disabled="!dirty || !title.trim() || !!status || !!draft"
-        @click="save"
+        @click="save()"
       >
         <Save />保存参考书
       </button>

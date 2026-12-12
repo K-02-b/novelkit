@@ -6,7 +6,7 @@ import html
 import json
 from pathlib import Path
 
-from . import rag, styles, text, ui
+from . import memory, rag, styles, text, ui
 
 
 def anchor(work: Path, target: int, strength: int, previous: str = "") -> str:
@@ -88,6 +88,17 @@ def neighbors(rows, selected, *, distance=2, omit_english=False, limit=2400) -> 
     return "\n".join(examples)
 
 
+def continuity(work, number, source, args, nearby=""):
+    if getattr(args, "no_memory", False):
+        return memory.Selection()
+    chosen = memory.select(work, number, source, nearby)
+    if chosen.tone_conflict:
+        ui.info("相同台词的语气线索有差异，本次跳过冲突译例")
+    if chosen.block:
+        ui.info(f"本书记忆 · {len(chosen.cards)} 条人物与设定 · {len(chosen.examples)} 条已校译例")
+    return chosen
+
+
 def style(work, number, source, args):
     if args.no_style:
         return ""
@@ -105,6 +116,7 @@ def style(work, number, source, args):
 
 
 def options(parser, *, partial=False):
+    parser.add_argument("--no-memory", action="store_true", help="本次不使用已确认的作品记忆和译例")
     parser.add_argument("--no-style", action="store_true", help="本次禁用作品的文风参考库")
     if partial:
         parser.add_argument(
@@ -121,6 +133,7 @@ def options(parser, *, partial=False):
         default="all",
         help="past 只查前文，future 只查后文，all 从前后文择优（默认）",
     )
+    parser.add_argument("--semantic", action="store_true", help="与 --rag 一起使用，补充本地向量索引中的相近段落")
     parser.add_argument("--rag-terms", type=int, default=10, help="最多检索的术语数")
     parser.add_argument("--rag-snippets", type=int, default=3, help="每个术语最多取几条片段")
     parser.add_argument("--rag-window", type=int, default=100, help="匹配处两侧的字符数")
@@ -141,10 +154,11 @@ def researcher(work, args):
         snippets_per_term=max(0, args.rag_snippets),
         max_terms=args.rag_terms,
         budget=args.rag_budget,
+        semantic=getattr(args, "semantic", False),
     )
 
 
-def research(engine, args, chapter, source, relevant, complete=None):
+def research(engine, args, chapter, source, relevant, complete=None, *, cards=()):
     if args.rag_budget <= 0 or args.rag_terms <= 0:
         return ""
     proposals = []
@@ -156,8 +170,10 @@ def research(engine, args, chapter, source, relevant, complete=None):
         except Exception as exc:  # noqa: BLE001 - the optional provider can fail independently
             ui.warn(f"RAG 模型提名失败，改用本地候选（{type(exc).__name__}）")
     try:
-        found = engine.research(source, relevant, current_chapter=chapter, extra_terms=proposals)
+        found = engine.research(source, relevant, current_chapter=chapter, extra_terms=proposals, cards=cards)
         block = engine.render(found)
+        for message in getattr(engine, "warnings", ()):
+            ui.warn(message)
         if block:
             ui.info(
                 f"RAG 检索 · {block.count('<term ')} 词 · "

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import signal
 import subprocess
@@ -48,7 +49,8 @@ def active_job() -> Optional[Dict[str, Any]]:
 
 
 def start(kind: str, argv: List[str], *, label: str = "",
-          work: str = "", chapter: Optional[int] = None) -> Dict[str, Any]:
+          work: str = "", chapter: Optional[int] = None,
+          expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """启动一个后台任务。若已有任务在跑则拒绝（返回 ok=False）。"""
     with _LOCK:
         running = active_job()
@@ -66,7 +68,15 @@ def start(kind: str, argv: List[str], *, label: str = "",
 
         handle = open(log_path, "w", encoding="utf-8", buffering=1)
         instruction = ""
+        manifest = ""
         try:
+            if expected_versions:
+                # Do not put hundreds of hashes on the command line (or in the job log).
+                path = _JOB_DIR / f"{job_id}.versions.json"
+                with path.open("x", encoding="utf-8") as output:
+                    manifest = str(path)
+                    json.dump(expected_versions, output)
+                argv = [*argv, "--expected-versions", manifest]
             handle.write(f"[面板] 任务 {kind} 启动于 {_now()}\n")
             instruction = snippets.materialise(work, kind) if work and kind in (
                 "translate", "retranslate", "refine") else ""
@@ -87,6 +97,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             handle.write(f"[面板] 启动失败: {type(exc).__name__}: {exc}\n")
             handle.close()
             _clear_instruction(instruction)
+            _clear_instruction(manifest)
             return {"ok": False, "error": f"启动失败: {exc}"}
 
         job = {
@@ -103,6 +114,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             "log_path": str(log_path),
             "argv": argv,
             "_instruction": instruction,
+            "_manifest": manifest,
             "_process": process,
             "_handle": handle,
         }
@@ -137,6 +149,7 @@ def _wait(job_id: str) -> None:
                 pass
             job["_handle"] = None
         _clear_instruction(job.get("_instruction"))
+        _clear_instruction(job.get("_manifest"))
         # 子进程真正退出且日志已写完，才能释放单任务限制、向 SSE 发布终态。
         if job.get("_cancel_requested"):
             job["state"] = "cancelled"
@@ -252,38 +265,50 @@ def latest() -> Optional[Dict[str, Any]]:
 # 具体任务
 # ---------------------------------------------------------------------------
 
-def _retrieval_args(rag, scope, ask):
+def start_index(work: str):
+    argv = [sys.executable, str(_SCRIPTS_DIR / "index_book.py"), "--dir", work]
+    return start("index-book", argv, work=work, label=f"本地向量索引 · {work}")
+
+
+def _retrieval_args(rag, scope, ask, semantic=False):
     if not rag:
         return []
     if scope not in ("all", "past", "future"):
         raise ValueError("检索范围无效")
-    return ["--rag", "--rag-scope", scope] + ([] if ask else ["--no-rag-ask"])
+    result = ["--rag", "--rag-scope", scope] + ([] if ask else ["--no-rag-ask"])
+    return result + (["--semantic"] if semantic else [])
 
 
 def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = False,
-                    rag_scope: str = "all", rag_ask: bool = True,
-                    force: bool = False, rebuild_glossary: bool = False,
-                    expected_version: str = "") -> Dict[str, Any]:
+                    rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
+                    force: bool = False, rebuild_glossary: bool = False, refine: bool = False,
+                    expected_version: str = "",
+                    expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """翻译指定章节。命令与手工运行 scripts/translate.py 完全一致，便于对照排查。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "translate.py"), "--dir", work, "--chapter", chapter]
     if model:
         argv += ["--model", model]
-    argv += _retrieval_args(rag, rag_scope, rag_ask)
+    argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
+    if no_memory:
+        argv.append("--no-memory")
     if force:
         argv.append("--force")
     argv.append("--zh")  # 顺手做中文残留检测，面板里能看到结果
+    if refine:
+        argv.append("--refine")
     if rebuild_glossary:
         argv.append("--rebuild-glossary")
     if expected_version:
         argv += ["--expected-version", expected_version]
     label = f"翻译 {work} 第 {chapter} 章" + ("（RAG）" if rag else "")
     return start("translate", argv, work=work,
+                 expected_versions=expected_versions,
                  chapter=int(chapter) if str(chapter).isdecimal() else None, label=label)
 
 
 def start_retranslate(work: str, chapter: int, rows: List[int], *,
                       model: str = "", rag: bool = False,
-                      rag_scope: str = "all", rag_ask: bool = True,
+                      rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
                       allow_term_changes: bool = False,
                       expected_version: str = "") -> Dict[str, Any]:
     """局部重译：只重译指定段落（行号来自面板的对齐结果）。"""
@@ -292,7 +317,9 @@ def start_retranslate(work: str, chapter: int, rows: List[int], *,
             "--dir", work, "--chapter", str(chapter), "--rows", spec]
     if model:
         argv += ["--model", model]
-    argv += _retrieval_args(rag, rag_scope, rag_ask)
+    argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
+    if no_memory:
+        argv.append("--no-memory")
     if allow_term_changes:
         argv.append("--allow-term-changes")
     if expected_version:
@@ -304,7 +331,7 @@ def start_retranslate(work: str, chapter: int, rows: List[int], *,
 
 def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
                  model: str = "", rag: bool = False,
-                 rag_scope: str = "all", rag_ask: bool = True,
+                 rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
                  allow_term_changes: bool = False,
                  ignore_draft: bool = False,
                  expected_version: str = "") -> Dict[str, Any]:
@@ -315,7 +342,9 @@ def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
         argv += ["--rows", ",".join(str(r) for r in rows)]
     if model:
         argv += ["--model", model]
-    argv += _retrieval_args(rag, rag_scope, rag_ask)
+    argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
+    if no_memory:
+        argv.append("--no-memory")
     if allow_term_changes:
         argv.append("--allow-term-changes")
     if ignore_draft:

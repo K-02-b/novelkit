@@ -2,6 +2,7 @@
 import { ref, reactive, computed, watch, onScopeDispose, onMounted } from 'vue'
 import {
   NotebookPen,
+  BookOpenCheck,
   RefreshCw,
   Sparkles,
   Languages,
@@ -27,9 +28,10 @@ import StyleLink from './StyleLink.vue'
 import ModelDialog from './ModelDialog.vue'
 const router = useRouter()
 const props = defineProps({ work: String, chapter: Object, disabled: Boolean })
-const emit = defineEmits(['add', 'delete', 'edit', 'locate', 'refresh'])
+const emit = defineEmits(['add', 'delete', 'edit', 'locate', 'refresh', 'tools', 'remember'])
 const selected = defineModel('selected', { type: Set, required: true })
 const picking = defineModel('picking', { type: Boolean, required: true })
+const memoryEnabled = defineModel('memoryEnabled', { type: Boolean, required: true })
 const options = ref(null)
 const more = ref(null)
 const model = ref(null)
@@ -39,6 +41,22 @@ const scopeNames = { all: '前后文择优', past: '只查前文', future: '只�
 const rag = usePreference('rag', true)
 const ragScope = usePreference('ragScope', 'all')
 const ragAsk = usePreference('ragAsk', true)
+const semantic = usePreference('semantic.' + props.work, false)
+const vectors = computed(() => props.chapter.insights?.semantic)
+let activateIndex = ''
+async function buildIndex() {
+  if (disabled.value || !(await closeOptions())) return
+  try {
+    if (await startJob(props.work, 'index-book', {})) {
+      if (!vectors.value?.indexed) activateIndex = job.current?.id
+      job.expanded = true
+    }
+  } catch (e) {
+    report(e)
+  }
+}
+const autoRefine = ref(false)
+const hints = computed(() => props.chapter.insights?.issues.length || 0)
 const ignoreDraft = ref(false)
 const rebuild = ref(false)
 const pending = ref(false)
@@ -165,9 +183,14 @@ function reset() {
   picking.value = false
   ignoreDraft.value = false
   rebuild.value = false
+  autoRefine.value = false
 }
 watch(() => props.chapter.version, reset)
 watch(finished, (meta) => {
+  if (meta.kind === 'index-book' && meta.id === activateIndex && meta.work === props.work) {
+    if (meta.state === 'done') semantic.value = true
+    activateIndex = ''
+  }
   if (meta.work === props.work && meta.chapter === props.chapter.num && meta.state === 'done') reset()
 })
 watch(picking, (enabled) => {
@@ -213,8 +236,15 @@ async function run(kind) {
       rag: rag.value,
       rag_scope: ragScope.value,
       rag_ask: ragAsk.value,
+      no_memory: !memoryEnabled.value,
+      semantic: !!(rag.value && semantic.value && vectors.value?.ready && vectors.value?.indexed),
     }
-    if (translating) Object.assign(body, { force: has_translated, rebuild_glossary: rebuild.value })
+    if (translating)
+      Object.assign(body, {
+        force: has_translated,
+        rebuild_glossary: rebuild.value,
+        auto_refine: autoRefine.value,
+      })
     else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
     await savePrompt(kind)
     if (!isCurrent()) return
@@ -261,6 +291,21 @@ async function run(kind) {
         </RouterLink>
       </div>
       <div class="row tight action-options">
+        <button
+          class="small ghost continuity-link"
+          aria-label="记忆与校对"
+          aria-haspopup="dialog"
+          :title="
+            '本章命中 ' +
+            (chapter.insights?.cards || 0) +
+            ' 张卡片和 ' +
+            (chapter.insights?.examples || 0) +
+            ' 条已校译例'
+          "
+          @click="$emit('tools', hints || chapter.insights?.pending.length ? 'review' : 'memory')"
+        >
+          <BookOpenCheck />记忆与校对<span v-if="hints" class="warn">{{ hints }}</span>
+        </button>
         <StyleLink :work="work" :chapter="chapter" />
         <button class="small ghost" aria-label="翻译选项" aria-haspopup="dialog" @click="showOptions">
           <SlidersHorizontal />翻译选项<span class="option-hint">{{
@@ -278,9 +323,15 @@ async function run(kind) {
         </button>
       </div>
     </div>
-    <p class="quiet action-hint" v-if="ignoreDraft || rebuild">
+    <p class="quiet action-hint" v-if="ignoreDraft || rebuild || autoRefine">
       {{
-        [ignoreDraft && '精修时忽略初稿', rebuild && '整章翻译时重建术语'].filter(Boolean).join(' · ')
+        [
+          ignoreDraft && '精修时忽略初稿',
+          rebuild && '整章翻译时重建术语',
+          autoRefine && '整章翻译后自动审校',
+        ]
+          .filter(Boolean)
+          .join(' · ')
       }}
     </p>
     <dialog ref="more" aria-labelledby="more-title">
@@ -323,19 +374,52 @@ async function run(kind) {
           <button class="ghost icon" aria-label="关闭翻译选项" @click="closeOptions"><X /></button>
         </div>
         <div class="stack tight">
+          <div v-if="chapter.insights?.memory_version !== 'empty' || !memoryEnabled">
+            <label class="check"
+              ><input type="checkbox" v-model="memoryEnabled" />使用本书记忆卡与已校译例</label
+            >
+            <p class="quiet">这项设置按作品保存在当前浏览器。关闭后仍能在本地校对。</p>
+          </div>
           <label class="check"><input type="checkbox" v-model="rag" />跨章检索 RAG</label>
           <template v-if="rag">
             <select aria-label="检索范围" v-model="ragScope">
               <option v-for="(label, id) of scopeNames" :key="id" :value="id">{{ label }}</option>
             </select>
             <label class="check"><input type="checkbox" v-model="ragAsk" />模型提名关键词</label>
-            <p class="quiet">
-              检索其他章节中的相关段落。提名关键词会额外调用模型。检索偏好在此浏览器中保留。
-            </p>
+            <p class="quiet">提名关键词会额外调用模型。检索偏好在此浏览器中保留。</p>
+            <div v-if="vectors?.ready" class="stack tight">
+              <label class="check" v-if="vectors.indexed"
+                ><input type="checkbox" v-model="semantic" />用本地向量补查近义段落</label
+              >
+              <div>
+                <button class="small" :disabled="disabled" @click="buildIndex">
+                  {{ vectors.indexed ? '更新本地向量索引' : '建立并启用本地向量索引' }}
+                </button>
+              </div>
+              <p class="quiet">
+                仅在本机处理中文原文。新增或改过的章节需更新索引。检索到的原文会随翻译请求发送。
+              </p>
+            </div>
+            <details v-else class="embedding-guide">
+              <summary>可选的本地语义检索</summary>
+              <p class="quiet">
+                需要补查近义表达时，在面板所在电脑进入项目目录，激活面板的 Python
+                环境，依次执行以下命令。常规检索无需安装。
+              </p>
+              <pre>
+python -m pip install -r requirements-semantic.txt
+python scripts/index_book.py --fetch-model</pre>
+              <p class="quiet">
+                第二条命令会从 Hugging Face 下载约 24 MB
+                的模型并校验，不发送书稿。重启面板并刷新后可建立索引。
+              </p>
+            </details>
           </template>
         </div>
         <div class="stack tight">
           <strong>仅本章</strong>
+          <label class="check"><input type="checkbox" v-model="autoRefine" />整章翻译后自动审校</label>
+          <p class="quiet">请模型核对原文、人物口吻与初稿，按需重译。额外调用模型 1 至 2 次。</p>
           <label v-if="canRefine" class="check"
             ><input type="checkbox" v-model="ignoreDraft" />精修时忽略初稿</label
           >
@@ -417,6 +501,9 @@ async function run(kind) {
           @click="$emit('locate')"
         >
           <LocateFixed />定位
+        </button>
+        <button v-if="count" class="small ghost" :disabled="disabled" @click="$emit('remember')">
+          存为译例
         </button>
         <button v-if="count" class="small ghost" aria-label="清空选择" @click="selected = new Set()">
           清空

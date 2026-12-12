@@ -53,6 +53,10 @@
 | --- | --- |
 | 找章节 | 点击章号打开目录，按章号搜索，用方向键和 `Enter` 跳转。「待译」先找后续缺译文的章节，读到书尾后回到前面跳过的章节 |
 | 登记译法 | 选中同一中文段落内的词句，点「指定术语」。自动填入原词和当前章号，确认保存后刷新高亮 |
+| 管理人物与设定 | 选中中文名称 →「建记忆卡」。在「记忆与校对」按版本维护，后文的变化用「从本章另存」 |
+| 留下已校对白 | 点行号 →「存为译例」，确认后可在本书后续章节按需参考 |
+| 核对翻译依据 | 「记忆与校对 → 检索预览」查看命中的卡片、译例和本书原文。可仅预览勾选行。也可选中中文原词点「查上下文」，先查前文 |
+| 全书找疑点 | 「记忆与校对 → 校对 → 扫描全书」按提示或章号筛选，点结果定位。查看[检索、校对及候选稿操作](../docs/continuity.md) |
 | 手改一段 | 点行号 →「手改译文」，对着原文修改后点「保存本段」。版本冲突时先用「复制草稿」保留你的输入 |
 | 对比原译 | 手改或 AI 修订完成后，用上下箭头逐处核对本次有变化的对照行。重新分组时会提示核对上下段。离开页面或关闭对比后，仍可从文件备份查阅旧稿 |
 | 切换视图 | 点「对照」「原文」或「译文」。字号、显示模式和术语开关会在当前浏览器中保留 |
@@ -146,6 +150,7 @@ npm run build
 .venv/bin/python tests/test_novelkit.py
 .venv/bin/python tests/test_glossary_rag.py
 .venv/bin/python tests/test_agent_context.py
+.venv/bin/python tests/test_continuity.py
 .venv/bin/python tests/test_styles.py
 .venv/bin/python tests/test_local_api.py
 .venv/bin/python tests/test_webpanel.py
@@ -160,6 +165,7 @@ npm run build
 .venv/bin/python tests/browser_webpanel.py
 .venv/bin/python tests/browser_styles.py
 .venv/bin/python tests/browser_workflows.py
+.venv/bin/python tests/browser_continuity.py
 ```
 
 已有 Chromium 时可跳过浏览器下载。测试优先使用 `CHROMIUM` 指定的路径，其次是系统 `chromium`，最后使用 Playwright 安装的版本。

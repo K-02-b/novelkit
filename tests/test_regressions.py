@@ -353,6 +353,8 @@ class ModelIntegration(Workspace):
 
     def test_unstructured_retries_preserve_valid_first_pass(self):
         first = "The old door opened in 雾港."
+        self.origin.write_text("雾港的旧门开了。", encoding="utf-8")
+        self.english.write_text("The door opened in 雾港.", encoding="utf-8")
         engine = self.translator([
             FakeResponse(json.dumps({"translated_content": first})),
             FakeResponse(json.dumps({"decision": "revise", "feedback": "Polish the last sentence."})),
@@ -389,7 +391,9 @@ class ModelIntegration(Workspace):
         return state
 
     def test_cli_post_translation_back_review_and_standalone_config(self):
-        state = self.model(json.dumps({"translated_content": "New translation."}))
+        state = self.model(json.dumps({"translated_content": [
+            "The door opened.", "The wind blew away the leaves.", "The door opened again."
+        ]}))
         status, log = self.command("translate", "--force", "--back", "--review")
         self.assertEqual(status, 0, log)
         self.assertEqual(len(state.bodies), 3, log)

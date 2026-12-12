@@ -54,8 +54,8 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
-from services import style_library  # noqa: E402
-from novelkit import styles  # noqa: E402
+from services import continuity, style_library  # noqa: E402
+from novelkit import memory, semantic, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -250,10 +250,33 @@ def api_chapter(handler, match, body, query) -> None:
         return _error(handler, "章节号无效")
     revision = storage.version(work, number)
     data = library.read_chapter(work, number)
+    data["insights"] = continuity.insights(work, number, data, revision)
     data["version"] = storage.check_version(work, number, revision)
     data["ok"] = True
     data["work"] = work.name
     _json_response(handler, data)
+
+
+def api_continuity(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    groups = match.groupdict()
+    number = int(groups.get("num") or 0)
+    if groups.get("token"):
+        change = body if handler.command == "POST" else None
+        result = continuity.candidate(work, number, groups["token"], change)
+    elif groups.get("action") == "preview":
+        result = continuity.preview(work, number, body)
+    elif groups.get("action") == "suggest":
+        result = continuity.suggest(work, number, body)
+    elif groups.get("scan"):
+        result = continuity.scan(work, query.get("after", ["-1"])[0])
+    elif handler.command == "POST":
+        result = {"version": memory.update(work, body)["version"]}
+    else:
+        result = continuity.book(work, number)
+    _json_response(handler, {"ok": True, **result})
 
 
 def api_glossary(handler, match, body, query) -> None:
@@ -303,11 +326,23 @@ class RequestError(ValueError):
     """A validation error safe to show directly to the panel user."""
 
 
+@storage.locked()
+def api_index_book(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    if not semantic.status(work)["ready"]:
+        return _error(handler, "请先配置本地向量模型和依赖")
+    result = jobs_service.start_index(work.name)
+    _json_response(handler, result, 200 if result.get("ok") else 409)
+
+
 def _retrieval(body):
     scope = body.get("rag_scope", "all")
     if scope not in ("past", "future", "all"):
         raise RequestError("检索范围应为 past、future 或 all")
-    return {"rag": body.get("rag") is True, "rag_scope": scope, "rag_ask": body.get("rag_ask", True) is True}
+    return {"rag": body.get("rag") is True, "rag_scope": scope, "rag_ask": body.get("rag_ask", True) is True,
+            "semantic": body.get("semantic") is True, "no_memory": body.get("no_memory") is True}
 
 
 @storage.locked()
@@ -335,10 +370,12 @@ def api_translate(handler, match, body, query) -> None:
     result = jobs_service.start_translate(
         work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
         expected_version=revision,
+        expected_versions={n: storage.version(work, n) for n in numbers} if len(numbers) > 1 else None,
         model=str(body.get("model") or ""),
         **_retrieval(body),
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
+        refine=body.get("auto_refine") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
@@ -735,7 +772,7 @@ def api_style_preview(handler, match, body, query) -> None:
         return _error(handler, "章节原文不存在", 404)
     content = origin.read_text(encoding="utf-8")
     chosen = styles.select(work, number, content, body.get("settings"))
-    _json_response(handler, {"ok": True, "matches": chosen.matches, "scene": chosen.scene,
+    _json_response(handler, {"ok": True, "matches": chosen.matches, "scene": chosen.scene, "tones": chosen.tones,
                              "warnings": chosen.warnings, "block": chosen.block})
 
 
@@ -857,7 +894,15 @@ def api_chapter_save(handler, match, body, query) -> None:
     _json_response(handler, result)
 
 
+_REVIEW = re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<num>\d{1,9})/(?P<token>[a-f0-9]{12})$")
 ROUTES: List[Route] = [
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<scan>scan)$"), api_continuity),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/index-book$"), api_index_book),
+    ("GET", _REVIEW, api_continuity),
+    ("POST", _REVIEW, api_continuity),
     ("GET", re.compile(r"^/api/health$"), api_health),
     ("GET", re.compile(r"^/api/works$"), api_works),
     ("GET", re.compile(r"^/api/styles$"), api_styles),
@@ -1205,7 +1250,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return view(self, match, body, query)
                 except storage.Conflict as exc:
                     return _error(self, str(exc), 409)
-                except (RequestError, styles.StyleError, epub_service.EpubError) as exc:
+                except (RequestError, styles.StyleError, memory.MemoryInputError,
+                        editor_service.EditorError, epub_service.EpubError) as exc:
                     return _error(self, str(exc), 400)
                 except (BrokenPipeError, ConnectionResetError):
                     return

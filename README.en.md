@@ -79,6 +79,14 @@ Glossary updates guide future requests. They leave existing prose untouched. **�
 
 **Privacy and usage costs.** Model operations send selected text, context, terminology, and instructions to the configured provider. Its pricing and data policies apply. For remote access, use HTTPS with a panel access token or an SSH tunnel. The panel token and model API key serve different purposes.
 
+## Long-form continuity
+
+In the reader, select a name and choose **建记忆卡**. Record aliases, pronouns, relationships and how that person speaks to different people. When a role changes, use **从本章另存** to start a new version at the reveal. Earlier chapters keep the earlier description.
+
+Select bilingual rows and click **存为译例** to approve examples for later chapters. An edit to either side invalidates the affected example. Select a Chinese name and click **查上下文** to look it up directly in earlier chapters, including confirmed aliases. Under **记忆与校对**, preview retrieved evidence or scan translated chapters for possible changes in numbers, pronouns, negation and uncertainty. Click a result to revisit that passage.
+
+Preview and rule-based checks run on the panel server. Extracting draft cards sends up to 6,000 Chinese source characters to the configured model after confirmation. Translation can include matching cards and approved pairs. Disable this per book under **翻译选项**. Optional automatic review adds one or two calls per chapter. See the [continuity guide](docs/continuity.md) for local vector retrieval, examples and evaluation limits.
+
 ## Style references
 
 1. Click **文风参考** in the reader. Import an English EPUB or UTF-8 TXT file, or choose **已有译文** to save snapshots of edited translations. To start with the chapter you just finished, open **更多操作 → 将本章译文加入参考库**. Add genre tags.
@@ -94,6 +102,7 @@ References are off by default for each book. Import and matching run on the pane
 Each book is a folder under `works/`. Source chapters are UTF-8 text files such as `1_origin.txt`, with one paragraph per line. English drafts use `1_translated.txt`. Chapter 0 is an optional introduction. Set `NOVELKIT_WORKSPACE` to change the workspace.
 
 - **Previous files** are kept under the book’s `.backups/`. Entire books moved to the trash go to `works/.trash/` by default.
+- **Flagged translations** can be compared and edited under **核对候选稿** while the chapter is unchanged. Accepting a draft saves the text without importing the model’s terminology proposals.
 - **Concurrent edits** keep the current manuscript intact. Look in the workspace’s `.pending/` for the model result and merge it manually.
 - **Unsaved drafts in the chapter editor** can be recovered in the same browser tab when session storage is available. Save before closing the tab.
 - **Older chapter glossaries** may lack manual-entry markers. Before rebuilding one, open and save important terms or promote them to book scope.

@@ -157,7 +157,7 @@ class Agent(AgentCase):
     def test_keep_verdict_does_not_retranslate_and_counts_calls(self):
         self.enable()
         (self.work / "3_origin.txt").write_text("所谓天桥，是月港里的长廊。", encoding="utf-8")
-        first = "Starboat was carrying 42 letters."
+        first = "Starboat stopped beneath Skybridge.\nIt was carrying 42 letters."
         client = self.translator(
             [
                 reply(terms=["天桥"]),
@@ -191,14 +191,15 @@ class Agent(AgentCase):
         self.assertEqual(self.translated.read_text(), first)
 
     def test_ambiguous_review_cannot_trigger_an_automatic_rewrite(self):
+        first = "Starboat stopped beneath Skybridge.\nIt carried 42 letters."
         for verdict in (
             FakeResponse("The translation is fine. I would leave it alone."),
             reply(feedback="No comments."),
-            reply(decision="revise", feedback="   "),
+            reply(decision="revise", rows=[2], feedback="   "),
         ):
             engine = self.translator(
                 [
-                    reply(translated_content="Starboat carried 42 letters."),
+                    reply(translated_content=first),
                     verdict,
                     reply(translated_content="Should never be used."),
                 ],
@@ -206,7 +207,7 @@ class Agent(AgentCase):
             )
             self.assertEqual(engine.translate_chapter(2).status, "ok")
             self.assertEqual(len(engine.client.chat.completions.calls), 2)
-            self.assertEqual(self.translated.read_text(), "Starboat carried 42 letters.")
+            self.assertEqual(self.translated.read_text(), first)
 
     def test_failed_chapter_usage_survives_in_batch_summary(self):
         (self.work / "3_origin.txt").write_text("星舟停了。", encoding="utf-8")
@@ -266,7 +267,7 @@ class Agent(AgentCase):
         engine = self.translator(
             [
                 reply(translated_content=draft),
-                reply(decision="revise", feedback="Polish."),
+                reply(decision="revise", rows=[2], feedback="Polish."),
                 collapsed,
             ],
             "--refine",
@@ -306,22 +307,23 @@ class Agent(AgentCase):
 
     def test_auto_rewrite_cannot_regress_numbers_or_terminology(self):
         self.enable()
-        first = "Starboat was carrying 42 letters."
+        first = "Starboat stopped beneath Skybridge.\nIt was carrying 42 letters."
         for bad in (
-            "Starboat was carrying 24 letters.",
-            "Starship was carrying 42 letters.",
+            first.replace("42", "24"),
+            first.replace("Starboat", "Starship"),
         ):
             with self.subTest(bad=bad):
                 engine = self.translator(
                     [
                         reply(translated_content=first),
-                        reply(decision="revise", feedback="Polish."),
+                        reply(decision="revise", rows=[1, 2], feedback="Polish."),
                         reply(translated_content=bad),
                     ],
                     "--refine",
                 )
                 result = engine.translate_chapter(2)
                 self.assertEqual(result.status, "ok")
+                self.assertEqual(len(engine.client.chat.completions.calls), 3)
                 self.assertIn(
                     "STYLEMARK",
                     engine.client.chat.completions.calls[-1]["messages"][1]["content"],
@@ -644,7 +646,7 @@ class Retrieval(AgentCase):
                 and expected in rendered
             ):
                 hits.add(term)
-        self.assertTrue({"归潮", "灯塔令", "雀鸣", "止步", "雪盏", "归巢", "鱼书"} <= hits)
+        self.assertEqual(hits, {term for term, *_ in CASES})
         print(f"Single-mention queries, no model or glossary: {len(hits)}/{len(CASES)}")
 
     def test_scoped_definitions_refresh_and_do_not_override_fixed_names(self):

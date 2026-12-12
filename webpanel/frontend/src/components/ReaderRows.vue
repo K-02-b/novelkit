@@ -14,6 +14,7 @@ const props = defineProps({
   comparing: Boolean,
   selectable: Boolean,
   size: Number,
+  focusRow: Number,
 })
 const emit = defineEmits(['toggle', 'matches', 'selection'])
 const body = ref(null)
@@ -147,7 +148,7 @@ onBeforeUnmount(() => {
       v-for="(row, i) in rows"
       :key="i"
       class="parallel"
-      :class="{ picked: chosen.has(i + 1), fresh: changes.has(i + 1) }"
+      :class="{ picked: chosen.has(i + 1), fresh: changes.has(i + 1), reviewing: focusRow === i + 1 }"
       :data-row="i + 1"
     >
       <div class="gutter">

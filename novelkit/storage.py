@@ -6,6 +6,7 @@ must revalidate the chapter before committing a result.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import uuid
@@ -110,11 +111,22 @@ def check_version(work: Path, number: int, expected: str | None = None) -> str:
     return actual
 
 
-def keep_pending(work: Path, number: int, content: str, reason: str) -> None:
+def keep_pending(work: Path, number: int, content: str, reason: str, *, expected=None) -> None:
     # Never recreate a deleted/renamed work or put a conflict into another book.
-    path = work.parent / ".pending" / f"{work.name}-{number}-{uuid.uuid4().hex[:12]}.txt"
+    token = uuid.uuid4().hex[:12]
+    path = work.parent / ".pending" / f"{work.name}-{number}-{token}.txt"
+    if path.parent.is_symlink():
+        raise Conflict(f"{reason}，待合并目录不能是符号链接，未写入文件")
     path.parent.mkdir(mode=0o700, exist_ok=True)
     text.write_text_atomic(str(path), content, mode=0o600)
+    # Only results made against the current chapter can be offered for acceptance.
+    # Never attach a stale draft to another work that reused this directory name.
+    if expected and work.is_dir() and not (work / '.review').is_symlink() and version(work, number) == expected:
+        meta = work / ".review" / f"{number}-{token}.json"
+        meta.parent.mkdir(mode=0o700, exist_ok=True)
+        data = {"reason": reason, "version": expected, "file": path.name,
+                "hash": hashlib.sha256(path.read_bytes()).hexdigest()}
+        text.write_text_atomic(str(meta), json.dumps(data, ensure_ascii=False), mode=0o600)
     raise Conflict(f"{reason}，未覆盖原文件。待合并结果已保存到 {path}")
 
 

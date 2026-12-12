@@ -50,10 +50,11 @@ import math
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import text as nktext
+from . import evidence, memory, semantic as vectors, text as nktext
 
 # ---------------------------------------------------------------------------
 # 候选词抽取
@@ -75,6 +76,10 @@ _STOP_CHARS = set(
 _BOUNDARY_STOP = set("的了着过地得吗呢吧啊哦嗯呀噢嘛啦之其而与及或")
 
 _SENTENCE_END = "。！？!?；;…\n"
+_SPEECH_TAG = re.compile(
+    r"(?:低声|大声|悄声|笑着|冷笑|忙|又|便|笑|哭|怒|喝|骂|叹|答|回|问|喊|叫)?"
+    r"(?:道|说|问|回答|答|喊|叫|嚷|喝|劝)[：:,， \t]*[“\x22「『]"
+)
 
 # 新词发现参数
 MAX_TERM_LEN = 6              # 候选词最大长度（字）
@@ -226,6 +231,25 @@ def _looks_fixed_context(profile: "TermProfile") -> bool:
     return max(_entropy(profile.left), _entropy(profile.right)) < MIN_FREEDOM
 
 
+def _short_subject_or_object(word, source):
+    """A two-character name may occur only once in a single selected line."""
+    if word[1] in _STOP_CHARS or (word[0] in _STOP_CHARS and word[0] != "小"):
+        return False
+    return bool(re.search(
+        r"(?:^|[^\u4e00-\u9fff])" + word + r"(?=[向正把将是说没从还在与对走叫看等想问听拿去来])"
+        r"|(?:提起|问起|说起|记起|想起|谈到|见到)" + word + r"(?=的)"
+        r"|(?:[到叫取了给去把将称为向]|[拿取抽掏扔放带交翻收唤拔捡递][出起开回走来去到上下进给])"
+        + word + r"(?=$|[^\u4e00-\u9fff])", source
+    ))
+
+
+def _possible_speaker(word, source):
+    """Prefer a name in a subject position, not the last two characters of a longer name."""
+    if word in {"众人", "大家", "他们", "有人", "旁人", "听说", "只听", "听见", "只见"}:
+        return False
+    return bool(re.search(r"(?:^|[^\u4e00-\u9fff])" + word, source))
+
+
 def _definition_bonus(text: str, term: str, *, window: int = 12, max_hits: int = 12) -> float:
     """命中"叫做 X / X 指的是 / X 是……"这类定义句式时给一点加分。"""
     bonus = 0.0
@@ -251,7 +275,8 @@ def _definition_bonus(text: str, term: str, *, window: int = 12, max_hits: int =
 # Narrow patterns for explicit names. A single mention in the target can suffice
 # when another chapter actually defines it. Avoid open-ended forms such as X 是 Y.
 _NAMED = re.compile(
-    r"(?:名为|又称|称为|称作|叫做|叫作|又叫|俗称|简称|所谓|代号(?:是|为)?)"
+    r"(?:名为|名叫|又称|称为|称作|叫做|叫作|又叫|俗称|简称|所谓|代号(?:是|为)?|"
+    r"别称|原名|本名|曾用名|别名|外号|绰号|号称|又名[做为]?|人称|唤[作做]|(?:这里|此地|人们都|大家都)叫)"
     r"[ \t]*[“‘「『《【\x22]?([\u4e00-\u9fff]{2,8}?)(?=的|[^\u4e00-\u9fff]|$)"
 )
 _DEFINED = re.compile(
@@ -266,6 +291,7 @@ def _definitions(raw: str) -> set[str]:
         for pattern in (_NAMED, _DEFINED)
         for match in pattern.finditer(raw)
         if _is_meaningful(match[1])
+        and match[1] not in {"什么", "甚么", "怎么", "哪里", "谁家", "哪位", "哪个", "何人"}
         and match[1][0] not in _BOUNDARY_STOP and match[1][-1] not in _BOUNDARY_STOP
     }
 
@@ -471,6 +497,7 @@ class TermProfile:
     last: int = -1
     left: Counter = field(default_factory=Counter)    # 左邻字分布
     right: Counter = field(default_factory=Counter)   # 右邻字分布
+    speech_chapters: int = 0
 
 
 def _snippet_around(text: str, position: int, length: int, window: int) -> str:
@@ -521,6 +548,7 @@ class CorpusIndex:
         self.work_dir = work_dir
         self._items: Optional[List[Tuple[int, str]]] = None
         self._profile_cache: Dict[str, TermProfile] = {}
+        self._frequencies: Dict[str, int] = {}
         self._definitions: Dict[int, set[str]] = {}
         self._signature = None
 
@@ -549,6 +577,7 @@ class CorpusIndex:
                              if key in unchanged and key[0] in self._definitions}
         self._items = items
         self._profile_cache.clear()
+        self._frequencies.clear()
         self._signature = snapshot
 
     # ------------------------------------------------------------- 加载
@@ -573,6 +602,7 @@ class CorpusIndex:
         self._definitions.clear()
         self._signature = None
         self._profile_cache.clear()
+        self._frequencies.clear()
 
     def chapter_count(self) -> int:
         return len(self.ensure())
@@ -583,6 +613,27 @@ class CorpusIndex:
 
     def total_chars(self) -> int:
         return sum(len(text) for _, text in self.ensure())
+
+    def cohesive_phrase(self, word, occurrences):
+        """A phrase must beat chance co-occurrence at every possible cut.
+
+        Only applied to single-line guesses in sizeable books, never curated terms.
+        Use cached counts, without retaining every n-gram of a whole novel.
+        """
+        size = self.total_chars()
+        if size < 20000:
+            return True
+
+        def count(part):
+            if part not in self._frequencies:
+                self._frequencies[part] = sum(s.count(part) for _, s in self.ensure())
+            return self._frequencies[part]
+
+        # Frequent names have more support. Very short matches from just a
+        # couple of chapters need a stronger association at the weakest cut.
+        minimum = 32 if occurrences < 8 else 8
+        return all(occurrences * size >= minimum * count(word[:k]) * count(word[k:])
+                   for k in range(1, len(word)))
 
     # ------------------------------------------------------------- 统计
 
@@ -612,6 +663,7 @@ class CorpusIndex:
             if boundary_samples >= MAX_BOUNDARY_SAMPLES:
                 continue
             start = 0
+            spoken = False
             while boundary_samples < MAX_BOUNDARY_SAMPLES:
                 position = content.find(term, start)
                 if position < 0:
@@ -621,6 +673,9 @@ class CorpusIndex:
                 right = content[end] if end < len(content) else "\x00"
                 profile.left[left] += 1
                 profile.right[right] += 1
+                if len(term) == 2 and not spoken and _SPEECH_TAG.match(content, end):
+                    profile.speech_chapters += 1
+                    spoken = True
                 boundary_samples += 1
                 start = end
 
@@ -651,37 +706,43 @@ class CorpusIndex:
 
     def search(
         self, term: str, *, current: int, limit: int = 3, window: int = 100,
-        scope: str = "future", query: str = "",
+        scope: str = "future", query: str = "", aliases=(), person=False,
     ) -> List[Snippet]:
         """Rank across chapters before applying top K. Retain distinct chapter evidence."""
         if not term or limit <= 0:
             return []
-        clues = set()
-        for m in re.finditer(re.escape(term), query):
-            phrase = _snippet_around(query, m.start(), len(term), 60)
-            clues.update(_clues(phrase, term))
-            if len(clues) >= 96:
+        names = tuple(dict.fromkeys([term, *aliases]))
+        pattern = re.compile("|".join(re.escape(n) for n in sorted(names, key=len, reverse=True) if n))
+        clues, focus = set(), []
+        for m in pattern.finditer(query):
+            phrase = _snippet_around(query, m.start(), len(m[0]), 60)
+            clues.update(_clues(phrase, m[0]))
+            focus.append(phrase.replace(m[0], ""))
+            if len(clues) >= 96 or len(focus) >= 10:
                 break
-
+        queries = evidence.intentions(" ".join(focus))
+        width = max(0, min(window, 500))
         candidates = []
+        first = True
         for number, raw in self.ensure():
-            if number == current or term not in raw:
-                continue
             side = "future" if number > current else "past"
-            if scope not in (side, "all"):
+            if number == current or scope not in (side, "all") or not any(n in raw for n in names):
                 continue
             chapter = {}
-            for match in re.finditer(re.escape(term), raw):
-                excerpt = _snippet_around(raw, match.start(), len(term), max(0, min(window, 500)))
-                if excerpt in chapter:
+            for match in pattern.finditer(raw):
+                word = match[0]
+                center = _snippet_around(raw, match.start(), len(word), width)
+                if person and not evidence.PERSON.search(center):
                     continue
-                overlap = len(clues & _clues(excerpt, term)) if clues else 0
-                definition = _snippet_priority(excerpt)
-                if excerpt.find(term + "是") >= 0 or excerpt.find(term + "即") >= 0:
-                    definition += 1
-                score = 3 * definition + 2 * min(4, overlap)
+                score, excerpt = evidence.candidate(
+                    raw, match.start(), word, center, queries, _clues, clues, width,
+                    first=first and bool(query), person=person,
+                )
+                first = False
+                score += _snippet_priority(center)
                 key = (-score, abs(number - current), side == "past", match.start())
-                chapter[excerpt] = (key, Snippet(number, side, excerpt))
+                if excerpt not in chapter or chapter[excerpt][0] > key:
+                    chapter[excerpt] = (key, Snippet(number, side, excerpt))
             candidates.extend(sorted(chapter.values(), key=lambda pair: pair[0])[:limit])
 
         ranked = []
@@ -707,7 +768,13 @@ class CorpusIndex:
                 if other is not None:
                     selected[-1] = other
         if len(selected) < limit:
-            selected += [item for item in ranked if item not in selected][:limit-len(selected)]
+            for item in ranked:
+                if len(selected) >= limit:
+                    break
+                if not any(prev.chapter == item.chapter and
+                           (item.text.strip("… ") in prev.text or prev.text.strip("… ") in item.text)
+                           for prev in selected):
+                    selected.append(item)
         return selected
 
 
@@ -725,6 +792,7 @@ class TermResearch:
     chapters: List[int] = field(default_factory=list)
     total: int = 0
     snippets: List[Snippet] = field(default_factory=list)
+    aliases: tuple = ()
 
 
 # 渲染时每个词条至少保留的字符数，避免预算被前几个词吃光
@@ -865,8 +933,11 @@ class TermResearcher:
     """把"候选词 → 检索片段"串起来的门面。"""
 
     def __init__(self, work_dir: str, *, scope: str = "future", window: int = 100,
-                 snippets_per_term: int = 3, max_terms: int = 10, budget: int = 9000):
+                 snippets_per_term: int = 3, max_terms: int = 10, budget: int = 9000,
+                 semantic: bool = False):
         self.index = CorpusIndex(work_dir)
+        self.semantic = semantic
+        self.warnings = []
         self.scope = scope
         self.window = window
         self.snippets_per_term = snippets_per_term
@@ -896,7 +967,9 @@ class TermResearcher:
         *,
         current_chapter: int,
         extra_terms: Sequence[str] = (),
+        cards=(),
     ) -> List[TermResearch]:
+        self.warnings = []
         if self.max_terms <= 0 or self.budget <= 0:
             return []
         self.index.refresh(through=current_chapter if self.scope == "past" else None)
@@ -907,27 +980,95 @@ class TermResearcher:
             max_terms=None,
             current_chapter=current_chapter,
             extra_terms=extra_terms,
-            definitions=self.index.defined_terms(chapter_text, current_chapter, self.scope),
+            definitions=self.index.defined_terms(chapter_text, current_chapter, self.scope)
+                        + sorted(_definitions(chapter_text)),
         )
 
         cultural = glossary.get("cultural_nuances") or {}
         contextual = glossary.get("contextual_terms") or {}
 
+        # A selected paragraph often has no repeated words. Look for cohesive
+        # phrases attested elsewhere, without scanning a whole book per n-gram
+        # of a long chapter or adding fragments of already established names.
+        if len(chapter_text) <= 84 and self.index.chapter_count() >= 4:
+            known = set(glossary.get("fixed_terms", {})) | {c.term for c in candidates}
+            pool, short, speakers = [], [], []
+            for word in _ngram_counts(chapter_text):
+                subject = len(word) == 2 and _short_subject_or_object(word, chapter_text)
+                speaker = len(word) == 2 and not known and _possible_speaker(word, chapter_text)
+                if ((len(word) == 2 and not (subject or speaker))
+                        or word[0] in "他她它我你那这此有在到向把将从个是又见给" or
+                        word[-1] in "有在就又是会他她你我往从把将" or
+                        re.search(r"什么|甚么|怎么|哪[位个里]", word) or
+                        any(word in k or k in word for k in known if len(k) > 1)):
+                    continue
+                profile = self.index.term_profile(word)
+                if profile.total < 2 or _looks_fixed_context(profile):
+                    continue
+                score = len(word) + _entropy(profile.left) + _entropy(profile.right)
+                if speaker and profile.speech_chapters >= 2:
+                    speakers.append(Candidate(word, "speaker", 1, 100 + score))
+                elif len(word) == 2:
+                    if subject and 3 <= profile.chapters < max(7, 0.25 * self.index.chapter_count()):
+                        short.append(Candidate(word, "phrase", 1, score))
+                elif self.index.cohesive_phrase(word, profile.total):
+                    pool.append(Candidate(word, "phrase", 1, score))
+            pool.extend(speakers)
+            # Short names are a fallback. A common title next to an identified
+            # name can refer to dozens of unrelated characters.
+            if not pool and not known:
+                pool = short
+            candidates.extend(_suppress_overlaps(sorted(pool, key=lambda c: -c.score))[:2])
+
+        # Join only confirmed, unambiguous aliases. Common nicknames shared by
+        # two people have to be resolved by context, never by an arbitrary join.
+        groups = {}
+        counts = Counter(name for card in cards for name in memory.names(card))
+        for card in cards:
+            group = tuple(a for a in memory.names(card) if counts[a] == 1)
+            used = next((a for a in group if a in chapter_text), None)
+            if used:
+                for name in group:
+                    groups[name] = group
+                if not any(c.term in group for c in candidates):
+                    candidates.append(Candidate(used, "memory", chapter_text.count(used), 2e5))
+
+        # A spelling decision settles the spelling, not identity or relationships.
+        # An independent past-only path keeps the original fixed-name filter intact.
+        if self.scope in ("past", "all"):
+            fixed = [k for k in glossary.get("fixed_terms", {}) if 2 <= len(k) <= 16
+                     and k in chapter_text and k not in groups]
+            for name in sorted(fixed, key=chapter_text.count, reverse=True)[:4]:
+                candidates.append(Candidate(name, "history", chapter_text.count(name), 9e4))
+        # Cultural notes already occur in the glossary. Use spare slots for them last.
+        candidates.sort(key=lambda c: (c.note_only, -c.score))
         results: List[TermResearch] = []
+        included, excerpts = set(), set()
         for candidate in candidates:
+            if candidate.term in included:
+                continue
+            aliases = tuple(n for n in groups.get(candidate.term, ()) if n != candidate.term)
+            historical = candidate.source == "history"
             if len(results) >= self.max_terms:
                 break
             # 只带说明的词不检索：它的片段必然是同字不同义的噪声
             snippets = [] if candidate.note_only else self.index.search(
                 candidate.term,
                 current=current_chapter,
-                limit=self.snippets_per_term,
-                window=self.window,
-                scope=self.scope, query=chapter_text,
+                limit=min(2, self.snippets_per_term) if historical else self.snippets_per_term,
+                window=self.window, aliases=aliases, person=historical,
+                scope="past" if historical else self.scope, query=chapter_text,
             )
+            if candidate.source not in ("cultural", "contextual"):
+                snippets = [s for s in snippets if s.text.strip("… ") not in excerpts]
+            if not snippets and candidate.source in ("history", "memory"):
+                continue
+            if candidate.source not in ("cultural", "contextual"):
+                included.update((candidate.term, *aliases))
+            excerpts.update(s.text.strip("… ") for s in snippets)
             # 自动发现、明确定义或模型提名的词若检索不到任何别处上下文，就没有检索价值；
             # 人工词条（cultural/contextual）即使没片段也要保留它的说明与既定译法。
-            if not snippets and candidate.source in ("discovered", "proposed", "definition"):
+            if not snippets and candidate.source in ("discovered", "proposed", "definition", "phrase", "speaker"):
                 continue
 
             _, total, sample = self.index.occurrence_stats(candidate.term)
@@ -940,11 +1081,36 @@ class TermResearcher:
                     note=note if isinstance(note, str) else None,
                     existing=dict(contexts) if isinstance(contexts, dict) else {},
                     chapters=[n for n in sample if n != current_chapter
+                              and (not historical or n < current_chapter)
                               and (self.scope == "all" or (n > current_chapter) == (self.scope == "future"))][:12],
-                    total=total,
-                    snippets=snippets,
+                    total=0 if historical else total,
+                    snippets=snippets, aliases=aliases,
                 )
             )
+        # A full chapter can fill all slots. Only a low-priority automatic guess
+        # may make way for semantic evidence, never a user's memory or chosen term.
+        can_yield = len(results) < self.max_terms or (results and results[-1].source in ("discovered", "phrase", "definition"))
+        if self.semantic and self.snippets_per_term > 0 and can_yield:
+            try:
+                passages, stale = vectors.rank(
+                    Path(self.index.work_dir), self.index.ensure(), chapter_text, current_chapter, self.scope
+                )
+                if stale:
+                    self.warnings.append(f"已跳过 {stale} 章缺失或过期的向量索引，可更新索引后再试")
+                known = [s.text for item in results for s in item.snippets]
+                matches = [
+                    Snippet(n, "past" if n < current_chapter else "future", snippet)
+                    for n, snippet in vectors.choose(passages, chapter_text, known)
+                    if n != current_chapter and self.scope in ("all", "past" if n < current_chapter else "future")
+                ]
+                if matches:
+                    if len(results) == self.max_terms:
+                        results.pop()
+                    results.append(TermResearch("相似语境", "semantic", snippets=matches[:self.snippets_per_term]))
+            except vectors.SemanticError as exc:
+                self.warnings.append(str(exc))
+            except Exception as exc:
+                self.warnings.append(f"本地向量检索失败（{type(exc).__name__}），已使用常规检索")
         return results
 
     # ------------------------------------------------------------- 渲染
@@ -956,6 +1122,8 @@ class TermResearcher:
         因为它们是"人工确认过"的信息，比模型自己读片段更可靠。
         """
         attrs = [f'word="{_xml_escape(item.term)}"', f'source="{item.source}"']
+        if item.aliases:
+            attrs.append(f'aliases="{_xml_escape("、".join(item.aliases))}"')
         if not item.snippets and item.note:
             # 说明这类词为什么没有片段，免得模型以为检索失败
             attrs.append('note_only="true"')
@@ -966,6 +1134,9 @@ class TermResearcher:
 
         opening = f"  <term {' '.join(attrs)}>"
         closing = "  </term>"
+        if item.source == "semantic":
+            opening = '  <related_context source="semantic">'
+            closing = "  </related_context>"
         dropped = False
         budget_left = limit - len(opening) - len(closing) - 2
 
@@ -995,7 +1166,8 @@ class TermResearcher:
             if width < len(item.term):
                 dropped = True
                 break
-            pos = max(0, snippet.text.find(item.term))
+            pos = min((snippet.text.index(n) for n in (item.term, *item.aliases)
+                       if n in snippet.text), default=0)
             offset = min(max(0, pos - (width-len(item.term)) // 2), max(0, len(snippet.text)-width))
             body_text = snippet.text[offset:offset+width]
             line = (
@@ -1022,12 +1194,15 @@ class TermResearcher:
 
         used = 0
         truncated = False
+        shown = set()
         for position, item in enumerate(results):
             remaining = len(results) - position
             # 均摊：前面词条省下的预算会留给后面的词条，而不是让后几个直接消失
             share = (available - used) // remaining if remaining else available
             share = max(MIN_TERM_BLOCK, min(MAX_TERM_BLOCK, share))
-            block, dropped = self._render_term(item, share)
+            unique = [s for s in item.snippets if s.text.strip("… ") not in shown]
+            block, dropped = self._render_term(replace(item, snippets=unique), share)
+            shown.update(s.text.strip("… ") for s in unique if any(_xml_escape(s.text) in line for line in block))
             block_chars = sum(len(line) + 1 for line in block)
             if used + block_chars > available:
                 truncated = True

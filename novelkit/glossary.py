@@ -322,6 +322,10 @@ class GlossaryStore:
         for key, contexts in (chapter_data.get("contextual_terms") or {}).items():
             if not isinstance(contexts, dict):
                 continue
+            old = estab.get(("fixed_terms", key, None))
+            if old and self._superseded(key, old[0], number, contexts):
+                target["fixed_terms"].pop(key, None)
+                del estab[("fixed_terms", key, None)]
             bucket = target["contextual_terms"].setdefault(key, {})
             if not isinstance(bucket, dict):
                 continue
@@ -332,6 +336,17 @@ class GlossaryStore:
                     continue  # 同一语境已由更早的章节确立
                 bucket[ctx_key] = ctx_val
                 estab[("contextual_terms", key, ctx_key)] = (number, ctx_val)
+
+    def _superseded(self, key, old, number, contexts):
+        """A later human sense can disambiguate an automatic name, never a manual one."""
+        if old < 0 or number < 0:
+            return False
+        current = manual_keys(Path(self.work_dir) / f"glossary_{number}.json")
+        if not any(("contextual_terms", key, ctx) in current for ctx in contexts):
+            return False
+        return ("fixed_terms", key, None) not in manual_keys(
+            Path(self.work_dir) / f"glossary_{old}.json"
+        )
 
     def merged_before_chapter(self, number: int) -> Dict[str, Dict[str, Any]]:
         """返回"人工基准 + 第 0..number-1 章"的合并结果：**不含第 number 章自己**。
@@ -613,6 +628,9 @@ class GlossaryStore:
             for key, contexts in ((source or {}).get("contextual_terms") or {}).items():
                 if not isinstance(contexts, dict):
                     continue
+                old = tracker["fixed_terms"].get(key)
+                if old and self._superseded(key, old["chapter"], authority, contexts):
+                    del tracker["fixed_terms"][key]
                 bucket = tracker["contextual_terms"].setdefault(
                     key, {"chapter": authority, "value": {}})
                 if not isinstance(bucket.get("value"), dict):

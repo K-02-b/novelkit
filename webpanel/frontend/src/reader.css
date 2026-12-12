@@ -82,6 +82,19 @@ button.next-pending {
 .prompts small {
   margin-left: 7px;
 }
+.embedding-guide {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.embedding-guide pre {
+  white-space: pre-wrap;
+  margin: 8px 0;
+  padding: 10px;
+  line-height: 1.6;
+  border-radius: 8px;
+  background: var(--bg);
+  user-select: all;
+}
 .reader-tools .search-toggle {
   display: none;
 }
@@ -411,6 +424,20 @@ mark.current {
 .term-tools button {
   flex-shrink: 0;
 }
+@media (max-width: 500px) {
+  .term-tools {
+    flex-wrap: wrap;
+  }
+  .term-tools span {
+    flex-basis: 100%;
+    max-width: 100%;
+    text-align: center;
+    font-size: 14px;
+  }
+  .term-tools button.small svg {
+    display: none;
+  }
+}
 @media (max-width: 1120px) {
   .manuscript {
     --gutter: 36px;
@@ -652,5 +679,68 @@ mark.current {
   }
   .chapter-info .next-pending {
     padding-inline: 5px;
+  }
+}
+
+/* Reader continuity tools stay reachable without covering the text. */
+.review-banner {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--strong);
+  border-radius: var(--radius);
+}
+.review-banner span {
+  font-size: 14px;
+  min-width: 145px;
+}
+.parallel.reviewing {
+  background: var(--lift);
+  box-shadow: inset 3px 0 var(--warn);
+}
+.review-tools span {
+  font-size: 13px;
+  max-width: min(36vw, 470px);
+  max-height: 5em;
+  overflow: auto;
+}
+@media (max-width: 700px) {
+  .action-options .small svg {
+    display: none;
+  }
+  .action-options .small {
+    gap: 3px;
+  }
+  .pick-meta {
+    gap: 0;
+  }
+  .pick-meta .ghost {
+    padding-inline: 4px;
+  }
+  .pick-meta strong {
+    min-width: 0;
+  }
+  .review-tools span {
+    max-width: 100%;
+    width: 100%;
+    text-align: center;
+  }
+}
+@media (max-width: 424px) {
+  .action-options .style-link span {
+    display: none;
+  }
+  .term-tools {
+    padding-inline: 6px;
+    gap: 5px;
+  }
+  .term-tools .small {
+    padding-inline: 7px;
+  }
+  .pick-meta .ghost {
+    padding-inline: 3px;
+    font-size: 12px;
+  }
+  .pick-meta button.small svg {
+    display: none;
   }
 }

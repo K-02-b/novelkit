@@ -1,0 +1,4 @@
+# Optional CPU-only Chinese semantic retrieval. See docs/continuity.md.
+numpy>=1.26,<2.4
+onnxruntime>=1.18,<1.25
+tokenizers>=0.20,<0.23

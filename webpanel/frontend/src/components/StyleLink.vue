@@ -32,7 +32,14 @@ const detail = computed(() => {
   if (busy.value) return '…'
   if (error.value) return '读取失败'
   if (!preview.value) return '未启用'
-  return preview.value.matches.length ? preview.value.matches.length + ' 章' : '无匹配'
+  const matches = preview.value.matches
+  if (!matches.length) return '无匹配'
+  const content = matches.some((m) => m.excerpt)
+    ? '含片段'
+    : matches.some((m) => m.guide)
+      ? '含说明'
+      : '仅统计'
+  return matches.length + ' 章 · ' + content
 })
 const title = computed(() => {
   if (!preview.value) return error.value || '为这部作品选择文风参考'

@@ -4,7 +4,7 @@ let place = null
 </script>
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import {
   ChevronLeft,
   ChevronRight,
@@ -24,6 +24,7 @@ import {
 import {
   useLoader,
   request,
+  post,
   remove,
   workPath,
   notify,
@@ -47,17 +48,20 @@ import ReaderRows from '../components/ReaderRows.vue'
 import ChapterPicker from '../components/ChapterPicker.vue'
 import RowEditor from '../components/RowEditor.vue'
 import ChapterActions from '../components/ChapterActions.vue'
+import ContinuityPanel from '../components/ContinuityPanel.vue'
 import TermDialog from '../components/TermDialog.vue'
 import LoadingState from '../components/LoadingState.vue'
 
 const props = defineProps({ work: { type: String, required: true }, num: String })
 const router = useRouter()
+const route = useRoute()
 const base = workPath(props.work)
 const { busy, error, load } = useLoader()
 const chapters = shallowRef([])
 const chapter = shallowRef(null)
 const selected = ref(new Set())
 const picking = ref(false)
+const memoryEnabled = usePreference('memory.' + props.work, true)
 const reading = ref(null)
 const showingTerm = ref(null)
 const selectedText = ref('')
@@ -68,6 +72,69 @@ function clearText() {
 function specify(term = '') {
   showingTerm.value = { chapter: chapter.value.num, term }
   clearText()
+}
+const continuity = ref(null)
+const focus = ref(null)
+const savingExamples = ref(false)
+function showTools(tab = 'memory', name = '') {
+  continuity.value?.open(tab, name)
+  clearText()
+}
+async function rememberRows() {
+  if (savingExamples.value) return
+  const rows = [...selected.value]
+  const page = chapter.value
+  if (rows.length > 40) return notify('每次最多保存 40 条译例', 'error')
+  if (
+    !rows.length ||
+    !confirm(
+      '确认这 ' +
+        rows.length +
+        ' 行已校对？后续章节会按需向翻译模型提供中英对照，原句或译文变动后自动停用。',
+    )
+  )
+    return
+  savingExamples.value = true
+  try {
+    await post(base + '/memory', {
+      action: 'remember',
+      version: page.insights.memory_version,
+      chapter: page.num,
+      chapter_version: page.version,
+      rows,
+    })
+    picking.value = false
+    notify('已保存 ' + rows.length + ' 条译例，可在「记忆与校对」中管理')
+    await refresh()
+  } catch (e) {
+    report(e)
+  } finally {
+    savingExamples.value = false
+  }
+}
+function inspectAt({ number, row, version, tab = 'review' }) {
+  const page = chapter.value
+  if (number !== page.num) {
+    router.push({
+      ...bookRoute(props.work, 'reader', number),
+      query: { inspect: tab, row, revision: version },
+    })
+    return
+  }
+  if (version && version !== page.version) {
+    notify('章节已改动，已重新校对，请在当前结果中选择', 'error')
+    return showTools('review')
+  }
+  if (!row || !page.rows[row - 1]) return showTools(tab)
+  picking.value = false
+  if (page.en_paragraphs && page.zh_paragraphs) mode.value = 'both'
+  const note = tab === 'review' && page.insights?.issues.find((item) => item.row === row)
+  focus.value = { row, tab, message: note ? note.reasons.join(' · ') : '' }
+  nextTick(() => reading.value?.locate(row))
+}
+async function toolSaved(changed) {
+  await refresh(!!changed)
+  if (changed) refreshWorks()
 }
 const deleting = ref(false)
 const editing = ref(null)
@@ -204,8 +271,23 @@ function refresh(animate = false) {
       }
       chapters.value = list
       chapter.value = page
+      if (previous?.version !== page?.version) focus.value = null
       if (page) {
-        if (!previous) restore(page)
+        if (
+          !previous &&
+          ['review', 'memory', 'recall'].includes(route.query.inspect) &&
+          Number(props.num) === page.num
+        ) {
+          place = null
+          nextTick(() =>
+            inspectAt({
+              number: page.num,
+              row: Number(route.query.row),
+              version: route.query.revision,
+              tab: route.query.inspect,
+            }),
+          )
+        } else if (!previous) restore(page)
         else if (previous.num === page.num) nextTick(() => reading.value?.restore(point))
         remember(props.work, page.num)
         if (props.num && Number(props.num) !== page.num)
@@ -215,13 +297,18 @@ function refresh(animate = false) {
   )
 }
 refresh()
-watch(finished, (meta) => {
+watch(finished, async (meta) => {
   if (
     meta.work === props.work &&
     (meta.chapter == null || !chapter.value || meta.chapter === chapter.value.num)
   ) {
-    refresh(meta.state === 'done')
-    if (meta.state === 'failed') notify('任务失败，详情见页首任务日志。', 'error')
+    const earlier = chapter.value?.insights?.pending?.length || 0
+    await refresh(meta.state === 'done' && meta.kind !== 'index-book')
+    if (meta.state === 'failed') {
+      if (chapter.value?.insights?.pending?.length > earlier) {
+        notify('已保留原稿。打开「核对候选稿」查看原因并比较译文。', 'error')
+      } else notify('任务失败，详情见页首任务日志。', 'error')
+    }
     if (meta.state === 'cancelled') notify('已取消任务')
   } else if (meta.work === props.work) refresh()
 })
@@ -361,12 +448,31 @@ function termSaved() {
       :chapter="chapter"
       v-model:selected="selected"
       v-model:picking="picking"
-      :disabled="busy || deleting || !!error"
+      v-model:memory-enabled="memoryEnabled"
+      :disabled="busy || deleting || savingExamples || !!error"
       @add="specify()"
       @delete="deleteChapter"
       @refresh="refresh()"
       @edit="editing = $event"
       @locate="locateSelection"
+      @tools="showTools"
+      @remember="rememberRows"
+    />
+    <div class="review-banner row wrap between" v-if="chapter.insights?.pending.length">
+      <span class="flex warn">已保留原稿 · {{ chapter.insights.pending[0].reason }}</span>
+      <button class="small" @click="showTools('review')">
+        核对候选稿 · {{ chapter.insights.pending.length }}
+      </button>
+    </div>
+    <p v-if="chapter.insights?.warning" class="alert">{{ chapter.insights.warning }}</p>
+    <ContinuityPanel
+      ref="continuity"
+      :work="work"
+      :chapter="chapter"
+      :selected="[...selected]"
+      :memory-enabled="memoryEnabled"
+      @jump="inspectAt"
+      @saved="toolSaved"
     />
     <div class="reader-tools row between wrap">
       <div class="row tight wrap">
@@ -453,6 +559,7 @@ function termSaved() {
       <ReaderRows
         ref="reading"
         :rows="chapter.rows"
+        :focus-row="focus?.row"
         :mode="view"
         :query="query.trim()"
         :matcher="highlight ? matcher : null"
@@ -486,9 +593,44 @@ function termSaved() {
       <button class="small primary" @mousedown.prevent @click="specify(selectedText)">
         <Plus />指定术语
       </button>
+      <button
+        v-if="selectedText.length <= 32"
+        class="small"
+        @mousedown.prevent
+        @click="showTools('recall', selectedText)"
+      >
+        查上下文
+      </button>
+      <button
+        v-if="selectedText.length <= 32 && /[\u3400-\u9fff]/.test(selectedText)"
+        class="small"
+        @mousedown.prevent
+        @click="showTools('memory', selectedText)"
+      >
+        建记忆卡
+      </button>
       <button class="icon ghost" aria-label="取消选词" @mousedown.prevent @click="clearText">
         <X />
       </button>
+    </div>
+    <div
+      role="group"
+      v-else-if="focus && !picking && !running"
+      class="reader-dock review-tools row tight wrap"
+      aria-label="定位校对行"
+    >
+      <span class="warn">第 {{ focus.row }} 行 {{ focus.message }}</span>
+      <button
+        class="small"
+        v-if="selectable && chapter.rows[focus.row - 1]?.zh"
+        @click="editing = focus.row"
+      >
+        手改译文
+      </button>
+      <button class="small" @click="showTools(focus.tab)">
+        返回{{ focus.tab === 'review' ? '校对' : '记忆与校对' }}
+      </button>
+      <button class="icon ghost" aria-label="结束定位" @click="focus = null"><X /></button>
     </div>
     <div
       role="group"

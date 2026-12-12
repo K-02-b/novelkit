@@ -721,6 +721,14 @@ def build_workspace() -> str:
     return tmp
 
 
+SAMPLE_TRANSLATION = (
+    "Lin Yue entered the forest and saw a towering tree shining faintly. "
+    "Memory Retainer stood silently beneath it and looked up. "
+    "The lights of the Major Hub still blazed. The map marked a new place, "
+    "and rumor had it a guard had died suddenly."
+)
+
+
 def build_translator(work_dir: str, extra: list[str]):
     import translate as main_module
 
@@ -734,7 +742,7 @@ def test_e2e_conflicting_term_is_blocked() -> None:
     try:
         payload = json.dumps(
             {
-                "translated_content": "Chapter 1: Lin Yue arrived at the forest.",
+                "translated_content": SAMPLE_TRANSLATION,
                 "new_fixed_terms": {"主城": "Main City", "新地名": "New Place"},
                 "new_contextual_terms": {"暴毙": {"英文": "die suddenly"}},
             },
@@ -769,7 +777,7 @@ def test_e2e_rag_block_reaches_the_model() -> None:
     tmp = build_workspace()
     try:
         proposal = json.dumps({"terms": ["苍穹神木", "云舟"]}, ensure_ascii=False)
-        payload = json.dumps({"translated_content": "Chapter 1 translated."})
+        payload = json.dumps({"translated_content": SAMPLE_TRANSLATION})
         translator, main_module = build_translator(
             tmp, ["--chapter", "1", "--rag", "--rag-terms", "3", "--rag-snippets", "2"]
         )
@@ -798,7 +806,7 @@ def test_e2e_rag_ask_can_be_disabled() -> None:
     """--no-rag-ask 时只跑启发式候选，不再额外调用模型。"""
     tmp = build_workspace()
     try:
-        payload = json.dumps({"translated_content": "Chapter 1 translated."})
+        payload = json.dumps({"translated_content": SAMPLE_TRANSLATION})
         translator, main_module = build_translator(
             tmp, ["--chapter", "1", "--rag", "--no-rag-ask"]
         )
@@ -814,7 +822,7 @@ def test_e2e_rag_survives_bad_proposal_reply() -> None:
     """模型提名回复不是 JSON 时，不影响翻译，也仍会走启发式检索。"""
     tmp = build_workspace()
     try:
-        payload = json.dumps({"translated_content": "Chapter 1 translated."})
+        payload = json.dumps({"translated_content": SAMPLE_TRANSLATION})
         translator, main_module = build_translator(tmp, ["--chapter", "1", "--rag"])
         translator.client = FakeClient(["嗯，我觉得没有特别需要查的词。", payload])
 
@@ -831,7 +839,7 @@ def test_e2e_rag_survives_bad_proposal_reply() -> None:
 def test_e2e_rag_off_by_default() -> None:
     tmp = build_workspace()
     try:
-        payload = json.dumps({"translated_content": "Chapter 1 translated."})
+        payload = json.dumps({"translated_content": SAMPLE_TRANSLATION})
         translator, main_module = build_translator(tmp, ["--chapter", "1"])
         translator.client = FakeClient([payload])
         translator.translate_chapter(1)
@@ -858,11 +866,12 @@ def test_e2e_second_chapter_cannot_override_first() -> None:
     tmp = build_workspace()
     try:
         first = json.dumps(
-            {"translated_content": "Chapter one.", "new_fixed_terms": {"云舟": "Memory Retainer"}},
+            {"translated_content": SAMPLE_TRANSLATION, "new_fixed_terms": {"云舟": "Memory Retainer"}},
             ensure_ascii=False,
         )
         second = json.dumps(
-            {"translated_content": "Chapter two.", "new_fixed_terms": {"云舟": "Memory Servant"}},
+            {"translated_content": "Memory Retainer spoke of the tree's power. Lin Yue nodded.",
+             "new_fixed_terms": {"云舟": "Memory Servant"}},
             ensure_ascii=False,
         )
         translator, main_module = build_translator(tmp, ["--chapter", "1-2"])

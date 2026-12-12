@@ -214,11 +214,12 @@ def _run(args: argparse.Namespace) -> int:
 
     neighbors = nkcontext.neighbors(rows, (s["row"] for s in segments), distance=args.neighbors)
     style = nkcontext.style(work_dir, args.chapter, chapter_text, args)
+    chosen = nkcontext.continuity(work_dir, args.chapter, chapter_text, args, neighbors)
     research = ""
     if args.rag:
         research = nkcontext.research(
             nkcontext.researcher(work_dir, args), args, args.chapter, chapter_text, relevant,
-            lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u),
+            lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u), cards=chosen.cards,
         )
 
     instruction = ""
@@ -234,7 +235,7 @@ def _run(args: argparse.Namespace) -> int:
     system, user = nkprompt.build_partial_messages(
         system_prompt, segments, relevant,
         anchor=anchor, prev_context=prev_ctx, future_context=future_ctx,
-        research=research, style=style, neighbors=neighbors, extra_instruction=instruction,
+        research=research, style=style, book=chosen.block, neighbors=neighbors, extra_instruction=instruction,
     )
 
     if args.dry_run:
@@ -261,18 +262,7 @@ def _run(args: argparse.Namespace) -> int:
         response = llm.call_chat(client, retries=0, **params)
         message = llm.checked_message(response)
         data = llm.extract_json(message.content or "")
-        translations = data.get("translations") if isinstance(data, dict) else None
-        if not isinstance(translations, list) or not translations:
-            raise llm.ResponseParseError("返回结果缺少 translations 数组")
-        try:
-            numbers = [int(str(item["row"])) for item in translations]
-            for item in translations:
-                llm.validate_translation(item.get("text"))
-        except (TypeError, KeyError, ValueError) as exc:
-            raise llm.ResponseParseError("段落格式不正确") from exc
-        if data.get("error") or sorted(numbers) != sorted(n for n, _ in selected):
-            raise llm.ResponseParseError("重译行号缺失、重复或与选择不符")
-        return {"translations": translations, **llm.coerce_term_payload(data)}
+        return llm.coerce_row_payload(data, [n for n, _ in selected])
 
     try:
         result = llm.run_with_retry(
@@ -303,6 +293,7 @@ def _run(args: argparse.Namespace) -> int:
         alignment=rows,
         checked_rows=((s["row"], s["text"], by_row[s["row"]]) for s in segments),
         style_inputs=[(chapter_text, style)], include_current=True,
+        memory_inputs=[(chapter_text, neighbors, chosen)],
     ):
         ui.ok(f"已重译并写回 {replaced} 段 -> {en_path.name}")
 

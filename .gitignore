@@ -15,6 +15,10 @@ log/
 nohup.out
 .backups/
 .pending/
+.review/
+memory.json
+.semantic/
+/models/
 .styles/
 .style-source-id
 style.json

@@ -539,6 +539,22 @@ def coerce_translation_payload(data: Any, *, paragraphs: Optional[int] = None) -
     return {"translated_content": validate_translation(content), **terms}
 
 
+def coerce_row_payload(data, wanted):
+    """Require one usable translation for each authorized row, in any order."""
+    rows = data.get("translations") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ResponseParseError("返回结果缺少 translations 数组")
+    try:
+        numbers = [int(str(item["row"])) for item in rows]
+        for item in rows:
+            validate_translation(item.get("text"))
+    except (TypeError, KeyError, ValueError) as exc:
+        raise ResponseParseError("段落格式不正确") from exc
+    if sorted(numbers) != sorted(wanted):
+        raise ResponseParseError("重译行号缺失、重复或与选择不符")
+    return {"translations": rows, **coerce_term_payload(data)}
+
+
 def coerce_term_payload(data: Dict[str, Any]) -> Dict[str, Any]:
     """整章、精修和局部重译共用错误检查及四类词条的规范化。"""
     if (data.get("error") or data.get("refusal") or data.get("success") is False

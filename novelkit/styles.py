@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import storage, text
+from . import signals, storage, text
 
 LIBRARY = ".styles"
 SETTINGS = "style.json"
@@ -58,7 +58,7 @@ def scene(value: str) -> str:
     counts = {
         name: sum(bool(pattern.search(line)) for line in lines) for name, pattern in _SCENES.items()
     }
-    counts["对白"] = sum(bool(_QUOTE.match(line)) for line in lines)
+    counts["对白"] = sum(signals.dialogue(line) for line in lines)
     best = max(counts, key=counts.get)
     return best if counts[best] * 3 >= len(lines) else "叙述"
 
@@ -156,6 +156,7 @@ def _profile(num: int, title: str, raw: str):
         "num": num,
         "title": title[:100],
         "scene": scene("\n".join(lines)),
+        "tones": signals.tones("\n".join(lines))[:3],
         "words": sum(sizes),
         "median": statistics.median(sizes),
         "dialogue": round(100 * sum(bool(_QUOTE.match(line)) for line in lines) / len(lines)),
@@ -223,7 +224,6 @@ def _verify(data, version):
         raise storage.Conflict("文风设置已更新，请刷新后重试")
 
 
-@storage.locked()
 def edit(root: Path, key: str, changes: dict):
     data = book(root, key)
     _verify(data, changes.get("version"))
@@ -232,7 +232,19 @@ def edit(root: Path, key: str, changes: dict):
         tags=tags(changes.get("tags")),
         guide=_short(changes.get("guide"), "文风说明", MAX_GUIDE, empty=True),
     )
-    _save(_book(root, key) / "book.json", data)
+    if _flag(changes, "refresh_tones"):
+        # Only scan snapshots on request. A large import must not block chapter edits.
+        for item in data["chapters"]:
+            if isinstance(item.get("tones"), list):
+                continue
+            raw = chapter_text(root, key, item["num"])
+            if hashlib.sha256(raw.encode()).hexdigest() != item["digest"]:
+                raise StyleError(f"第 {item['num']} 章参考正文已改变，请检查原文件后重试")
+            profile = _profile(item["num"], item["title"], raw)
+            item.update(scene=profile["scene"], tones=profile["tones"])
+    with storage.locked():
+        _verify(book(root, key), data["version"])
+        _save(_book(root, key) / "book.json", data)
     return data
 
 
@@ -303,17 +315,22 @@ def configure(work: Path, payload):
 @dataclass
 class Selection:
     scene: str = ""
+    tones: list[str] = field(default_factory=list)
     matches: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     block: str = ""
 
 
-def passage(raw: str, title: str, wanted: str, limit: int = MAX_EXCERPT) -> str:
+def passage(raw: str, title: str, wanted: str, limit: int = MAX_EXCERPT, *, tones=()) -> str:
     """Pick a coherent window near a matching paragraph, never the metadata."""
     lines = [p.strip() for p in raw.splitlines() if p.strip()]
     if len(lines) > 1 and lines[0] == title:
         lines.pop(0)
-    first = next((n for n, p in enumerate(lines) if scene(p) == wanted), 0)
+    if not lines:
+        return ""
+    first = max(range(len(lines)), key=lambda n: (
+        scene(lines[n]) == wanted, len(set(tones).intersection(signals.tones(lines[n]))) if tones else 0
+    ))
     value = lines[first]
     for line in lines[first + 1 : first + 4]:
         if len(value) + len(line) + 1 > limit:
@@ -360,7 +377,8 @@ def _rank(books, policy, source, number, focus, density, selection):
         options = (c for c in item["chapters"] if allowed(item, c) and c["digest"] not in seen)
 
         def fit(c):
-            return c["scene"] == focus, -abs(c["dialogue"] - density)
+            return (c["scene"] == focus, len(set(selection.tones).intersection(c.get("tones", []))),
+                    -abs(c["dialogue"] - density))
 
         best = max(
             options,
@@ -369,8 +387,11 @@ def _rank(books, policy, source, number, focus, density, selection):
         )
         if best is None:
             continue
-        rank = (best["scene"] == focus, len(overlap), local, fit(best)[1], bool(item["guide"]))
+        rank = (best["scene"] == focus, len(overlap), local, *fit(best)[1:], bool(item["guide"]))
         why = "、".join(overlap) + (" · 同场景" if best["scene"] == focus else "")
+        shared = [t for t in selection.tones if t in best.get("tones", [])]
+        if shared:
+            why += " · " + "、".join(shared)
         candidates.append((rank, item, best, why))
 
     # Prefer both original prose and a reviewed translation when both are available.
@@ -406,7 +427,7 @@ def select(work: Path, number: int, content: str, policy=None) -> Selection:
         return Selection()
     source = _source_id(work)
     root = work.parent
-    result = Selection(scene=scene(content))
+    result = Selection(scene=scene(content), tones=signals.tones(content)[:3])
     lines = [p.strip() for p in content.splitlines() if p.strip()]
     density = 100 * sum(bool(_QUOTE.match(p)) for p in lines) / max(1, len(lines))
     chosen = list(_rank(catalog(root), policy, source, number, result.scene, density, result))
@@ -428,7 +449,7 @@ def select(work: Path, number: int, content: str, policy=None) -> Selection:
         fragment = ""
         if policy["excerpts"]:
             raw = chapter_text(root, item["id"], ch["num"])
-            fragment = passage(raw, ch["title"], result.scene)
+            fragment = passage(raw, ch["title"], result.scene, tones=result.tones)
         # Keep titles, tags, chapter numbers and file paths out of translation prompts.
         attributes = (
             f"参考 {pos + 1} · {'英文原作' if item['kind'] == 'original' else '已选译文'} · "
@@ -436,6 +457,8 @@ def select(work: Path, number: int, content: str, policy=None) -> Selection:
             f"引号开头段落 {ch['dialogue']}%（描述样本，不是配额）"
         )
         share = remaining // (len(chosen) - pos)
+        if ch.get("tones"):
+            attributes += " · 样本语气线索：" + "、".join(ch["tones"])
         excerpt = "\n样例片段：" + _escaped(fragment, MAX_EXCERPT) if fragment else ""
         room = share - len(attributes) - len(excerpt) - len("\n文风说明：")
         note = "\n文风说明：" + _escaped(guide, room) if guide and room > 0 else ""
@@ -451,6 +474,7 @@ def select(work: Path, number: int, content: str, policy=None) -> Selection:
                 "chapter": ch["title"],
                 "kind": item["kind"],
                 "scene": ch["scene"],
+                "tones": ch.get("tones", []),
                 "reason": why,
                 "guide": bool(note),
                 "excerpt": bool(excerpt),

@@ -366,7 +366,10 @@ watch(
         <template v-else-if="preview">
           <p v-if="preview.error" role="alert" class="alert">{{ preview.error }}</p>
           <template v-else>
-            <p class="quiet">识别场景 · {{ preview.scene }} · 匹配 {{ preview.matches.length }} 章</p>
+            <p class="quiet">
+              识别场景 · {{ preview.scene }} · 匹配 {{ preview.matches.length }} 章
+              <span v-if="preview.tones?.length"> · 原文语气线索 {{ preview.tones.join('、') }}</span>
+            </p>
             <p v-if="!preview.matches.length" class="alert">
               本章还没有匹配的参考。请核对分类、匹配来源及固定章节。
             </p>
@@ -377,7 +380,8 @@ watch(
               <strong>{{ m.title }}</strong>
               <p class="quiet">{{ m.chapter }} · {{ m.scene }}</p>
               <small
-                >统计特征{{ m.guide ? ' · 文风说明' : '' }}{{ m.excerpt ? ' · 英文片段' : '' }}</small
+                >统计特征{{ m.guide ? ' · 文风说明' : '' }}{{ m.excerpt ? ' · 英文片段' : ''
+                }}{{ m.tones?.length ? ' · 样本线索 ' + m.tones.join('、') : '' }}</small
               >
             </div>
             <p v-for="w in preview.warnings" :key="w" class="alert">{{ w }}</p>

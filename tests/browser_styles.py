@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -74,6 +75,19 @@ def run(page, root, base, model):
     sizes("import")
     button("加入参考库").click()
     expect(page.locator(".style-row")).to_have_count(2)
+    # Simulate a book from an earlier release and refresh it without any AI requests.
+    manifest = next((root / "works" / ".styles").glob("*/book.json"))
+    old = json.loads(manifest.read_text(encoding="utf-8"))
+    for item in old["chapters"]:
+        del item["tones"]
+    manifest.write_text(json.dumps(old), encoding="utf-8")
+    page.reload()
+    expect(button("补充语气线索")).to_be_visible()
+    sizes("legacy")
+    button("补充语气线索").click()
+    expect(button("补充语气线索")).to_have_count(0)
+    updated = json.loads(manifest.read_text(encoding="utf-8"))
+    assert all("tones" in item for item in updated["chapters"])
     assert not model.calls
     assert not list((root / "works").glob("*/style.json"))
     assert len(page.request.get(base + "/api/works").json()["works"]) == 2

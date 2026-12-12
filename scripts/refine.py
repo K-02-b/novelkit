@@ -34,7 +34,7 @@ from novelkit import align as nkalign  # noqa: E402
 from novelkit import config, llm, storage  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
-from novelkit import context as nkcontext, quality  # noqa: E402
+from novelkit import context as nkcontext, quality, review  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 from novelkit import ui  # noqa: E402
 
@@ -307,6 +307,7 @@ def _run(args: argparse.Namespace) -> int:
 
     researcher = nkcontext.researcher(work_dir, args) if args.rag else None
     style_inputs = []
+    memory_inputs = []
     batches = [plan[i:i + MAX_SEGMENTS] for i in range(0, len(plan), MAX_SEGMENTS)]
     ui.info(f"共 {len(plan)} 段，分 {len(batches)} 批处理")
 
@@ -321,16 +322,23 @@ def _run(args: argparse.Namespace) -> int:
                                         omit_english=args.ignore_draft)
         style = nkcontext.style(work_dir, args.chapter, focus, args)
         style_inputs.append((focus, style))
+        chosen = nkcontext.continuity(work_dir, args.chapter, focus, args, neighbors)
+        memory_inputs.append((focus, neighbors, chosen))
         research = ""
         if researcher:
             research = nkcontext.research(
                 researcher, args, args.chapter, focus, active,
-                lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u),
+                lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u), cards=chosen.cards,
             )
         system, user = nkprompt.build_refine_messages(
             system_prompt, batch, active, anchor=anchor, prev_context=prev_ctx,
-            future_context=future_ctx, research=research, style=style, neighbors=neighbors,
+            future_context=future_ctx, research=research, style=style, book=chosen.block, neighbors=neighbors,
             extra_instruction=instruction, ignore_draft=args.ignore_draft)
+        if not args.ignore_draft:
+            hints = {str(s["row"]): notes for s in batch
+                     if (notes := review.inspect(s["zh"], s.get("en"), chosen.cards))}
+            if hints:
+                system += "\n本地逐行复核提示可能误报，请核实后再修改。\n" + json.dumps(hints, ensure_ascii=False)
         if args.dry_run:
             ui.info(f"[dry-run] 第 {index} 批 {len(batch)} 段；system {len(system)} 字符 / user {len(user)} 字符")
             print(user[:2000])
@@ -407,7 +415,7 @@ def _run(args: argparse.Namespace) -> int:
         source=chapter_text, future=future_ctx, payload=term_payload, args=args,
         alignment=rows,
         checked_rows=((s["row"], s["zh"], all_revisions[s["row"]]["text"]) for s in plan),
-        style_inputs=style_inputs,
+        style_inputs=style_inputs, memory_inputs=memory_inputs,
     ):
         ui.ok(f"已写回译文：{len(notes)} 段有批注，其中 {changed} 段实际改动")
 

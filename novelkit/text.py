@@ -222,10 +222,11 @@ def take_tail(content: str, amount: int, unit: str) -> str:
         return ""
     if unit == "chars":
         return content[-amount:] if len(content) > amount else content
-    words = content.split()
+    words = list(re.finditer(r"\S+", content))
     if len(words) <= amount:
         return content.strip()
-    return " ".join(words[-amount:])
+    # Keep dialogue turns and paragraph boundaries in the English context.
+    return content[words[-amount].start():].strip()
 
 
 def take_head(content: str, amount: int, unit: str) -> str:

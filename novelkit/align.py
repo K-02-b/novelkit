@@ -79,30 +79,41 @@ def align_paragraphs(zh: List[str], en: List[str]) -> List[Dict[str, Any]]:
             cost += _ALIGN_EVEN_MERGE_TIEBREAK
         return cost
 
+    # A complete 1:1 path with gaps is an upper bound. Every change of one in
+    # i-j costs at least _ALIGN_MERGE_PENALTY. Outside this band, even perfect
+    # length matches could not improve that path. Keep the original tie order.
+    upper = abs(n - m) * _ALIGN_GAP + sum(
+        min(group_cost([z], [e]), 2 * _ALIGN_GAP) for z, e in zip(len_zh, len_en)
+    ) + 1e-8 * (n + m)
+    unit = min(_ALIGN_GAP, _ALIGN_MERGE_PENALTY)
+    slack = int((upper / unit - abs(n - m)) / 2)
     infinity = float("inf")
-    dp = [[infinity] * (m + 1) for _ in range(n + 1)]
-    back: List[List[Optional[Tuple[int, int]]]] = [[None] * (m + 1) for _ in range(n + 1)]
+    dp = [{} for _ in range(n + 1)]
+    back: List[Dict[int, Tuple[int, int]]] = [{} for _ in range(n + 1)]
     dp[0][0] = 0.0
 
     for i in range(n + 1):
         row = dp[i]
-        for j in range(m + 1):
-            base = row[j]
-            if base == infinity:
+        lo = max(0, i - max(0, n - m) - slack)
+        hi = min(m, i + max(0, m - n) + slack)
+        for j in range(lo, hi + 1):
+            base = row.get(j, infinity)
+            if base + abs((n - i) - (m - j)) * unit > upper:
                 continue
             for step_z, step_e in _ALIGN_STEPS:
                 ni, nj = i + step_z, j + step_e
                 if ni > n or nj > m:
                     continue
                 cost = base + group_cost(len_zh[i:ni], len_en[j:nj])
-                if cost < dp[ni][nj]:
+                if cost < dp[ni].get(nj, infinity):
                     dp[ni][nj] = cost
                     back[ni][nj] = (i, j)
+        row.clear()
 
     groups: List[Tuple[Tuple[int, ...], Tuple[int, ...]]] = []
     i, j = n, m
     while i or j:
-        previous = back[i][j]
+        previous = back[i].get(j)
         if previous is None:  # 理论上不可达，防御性兜底
             previous = (max(0, i - 1), max(0, j - 1))
         pi, pj = previous

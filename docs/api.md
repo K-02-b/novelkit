@@ -53,6 +53,43 @@ for number, row in enumerate(chapter["rows"], 1):
 
 例如，修改章节译文时，把编辑后的**完整正文**与先前读取的版本一并提交到 `/api/works/<work>/text/<n>`。空字符串表示清空该侧文件。新建时使用 `create: true` 可以避免覆盖已存在的目标文件。
 
+## 本书记忆、检索预览与校对
+
+`GET /api/works/<work>/chapter/<n>` 的 `insights` 包含本地提示 `issues`、可操作的候选 `pending`、生效卡片和译例数、`memory_version`、语气线索和本地向量配置状态。`version` 标记章节的原文和译文，`memory_version` 只标记该作品的记忆文件。不要互换两个版本。
+
+下表的路径均相对于 `/api/works/<work>`。
+
+| 方法 | 路径 | 请求和响应 |
+| --- | --- | --- |
+| GET | `/memory/<n>` | 记忆的 `version`、`cards`、`examples` 以及本章实际匹配的 `selected`。失效译例含 `stale: true` |
+| POST | `/memory` | 必传最新记忆 `version` 和 `action`。成功后返回新版本 |
+| POST | `/memory/<n>/preview` | 传 `chapter_version`、可选 `rows`、`scope`（默认 `past`）、`semantic` 和 `no_memory`。返回记忆与译例、`matches`、`warnings`、字符数 `budget` 与裁剪后的 `rendered`。不会向模型提名。传入 `keyword` 时只查所选原文内的该词及已确认别名，最长 32 字符，不用向量检索 |
+| POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
+| POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
+| GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
+| GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
+| POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
+
+创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
+
+```json
+{
+  "action": "save",
+  "version": "empty",
+  "card": {
+    "kind": "character",
+    "name": "九爷",
+    "aliases": ["阿九"],
+    "chapter": 1,
+    "pronouns": "she/her",
+    "facts": "船主的女儿",
+    "voice": "安抚孩子时语调平稳"
+  }
+}
+```
+
+`kind` 可取 `character` 或 `setting`。编辑已有版本时在请求顶层加 `id`，从另一章开始新版本时省略 `id`。`delete` 携带卡片 `id`，`forget` 携带译例 `id`。`remember` 携带 `chapter`、`chapter_version` 和 1 到 40 个行号 `rows`，保存核对过的中英对照。上述操作均需记忆 `version`。版本冲突返回 `409`，请先重新读取。
+
 ## 模型任务和提示词
 
 | 方法 | 路径 | 请求或返回值 |
@@ -67,7 +104,9 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET | `/api/jobs/<id>/stream` | 订阅实时日志 |
 | POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |
 
-`rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`。
+`rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`，服务会在排队时分别记录版本，在生成前复核。整章翻译可传 `auto_refine: true` 开启自动审校，默认关闭。
+
+三种任务均可传 `no_memory: true` 暂停本书记忆，或在开启 `rag` 的同时传 `semantic: true` 补查向量索引。索引缺失或不可用时保留普通检索。
 
 三种任务均可传 `rag`、`rag_scope` 和 `rag_ask`。API 需传 `"rag": true` 开启检索。`rag_scope` 可选 `all`（默认）、`past`、`future`，分别对应前后文、只查前文、只查后文。`rag_ask` 默认 `true`，设为 `false` 可禁用每批一次的模型提名，不影响本地检索。文风参考取自目标作品已保存的设置。
 
@@ -118,8 +157,8 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET | `/api/styles` | 返回 `books`，含书名、分类、来源、说明、词数、章数和版本 |
 | POST | `/api/styles/scan` | `filename` 和纯 Base64 字符串 `data`。支持英文 EPUB 或 UTF-8 TXT。返回临时 `scan_id` 和带 `index`、预览的 `items` |
 | POST | `/api/styles` | `title`、`tags`、`numbers` 及来源 `scan_id` 或 `work`，返回新建的 `book` |
-| GET | `/api/styles/<book>` | 返回 `book`，含 `chapters` 列表和每章的 `num`、标题、场景、词数、段落长度中位数、对白占比估计 |
-| POST | `/api/styles/<book>` | 传 `version`、`title`、`tags`、`guide`，更新说明与分类，返回新版本 `book` |
+| GET | `/api/styles/<book>` | 返回 `book`，含 `chapters` 列表和每章的 `num`、标题、场景、语气线索 `tones`（旧书可能没有）、词数、段落长度中位数、对白占比估计 |
+| POST | `/api/styles/<book>` | 传 `version`、`title`、`tags`、`guide`，更新说明与分类，返回新版本 `book`。附加 `refresh_tones: true` 可在本地为旧书补充缺失的语气线索 |
 | DELETE | `/api/styles/<book>` | JSON 请求体带 `version`。参考书移入工作区回收站，独立的作品原文和译文保持原样 |
 | GET | `/api/styles/<book>/chapters/<n>` | 返回 `text` 前 2000 字符及 `truncated` |
 | POST | `/api/styles/<book>/summarize` | `version`、`consent: true` 和可选的 `numbers`。抽样调用当前模型，返回样本观察 `observations`、建议草稿 `guide`、`tags`、`sampled`、`chars`、`model`、`usage`、叙述统计 `signals` 和复核提示 `warnings`（人称、时态、疑似引用、统计值），不会自动保存 |
