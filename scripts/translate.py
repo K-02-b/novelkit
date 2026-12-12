@@ -558,10 +558,14 @@ class Translator:
         try:
             ui.info("正在进行自动评审...")
             review_model = args.model_review or args.model
+            proposals, _ = self.store.sanitize_chapter(
+                target_num, quality.source_terms(payload, original_content),
+                allow_changes=args.allow_term_changes,
+            )
             feedback = self._review(
                 review_model, original_content, translated, relevant, usage_total, style,
                 anchor, prev_context, future_context, research,
-                proposed=quality.source_terms(payload, original_content),
+                proposed=proposals,
             )
             if not feedback:
                 ui.info("评审无修改建议，保留初译。")

@@ -25,7 +25,7 @@ Strict Rule: Your output must be all English. If you encounter Chinese internet 
 
 【术语库处理规则】
 1. fixed_terms: 必须严格使用的固定词汇，禁止以任何理由进行更改。
-2. contextual_terms: 需根据语境选择的词汇。
+2. contextual_terms: 按每一处的实际含义选择译法。同一个词在一句中也可能有多种含义，不要将其中一种登记为全局固定译名。
 3. cultural_nuances: 文化差异处理的本地化参考。
 固定或语境译名若含有中文，不要把它写入译文。文化和修辞说明允许使用中文，请理解含义，用英文自然表达。
 

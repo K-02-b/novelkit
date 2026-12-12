@@ -287,6 +287,19 @@ class GlossaryStore:
 
     # ------------------------------------------------- 权威登记（先到先得）
 
+    def _effective_fixed(self, data: Dict, number: int, established_contexts: Dict) -> Dict:
+        """A model-generated fixed name must not erase a sense distinction, even in old files."""
+        fixed = data.get("fixed_terms") or {}
+        if number < 0 or not fixed:
+            return fixed
+        collisions = {term for term in fixed if established_contexts.get(term)
+                      or (data.get("contextual_terms") or {}).get(term)}
+        if not collisions:
+            return fixed
+        manual = manual_keys(Path(self.work_dir) / f"glossary_{number}.json")
+        return {term: value for term, value in fixed.items()
+                if term not in collisions or ("fixed_terms", term, None) in manual}
+
     def _apply(
         self,
         chapter_data: Dict[str, Dict[str, Any]],
@@ -296,7 +309,9 @@ class GlossaryStore:
     ) -> None:
         """把一章的术语并入累计结果。所有类别一律"先到先得"。"""
         for category in ("fixed_terms", "aesthetic_sentences", "cultural_nuances"):
-            for key, value in (chapter_data.get(category) or {}).items():
+            values = (self._effective_fixed(chapter_data, number, target["contextual_terms"])
+                      if category == "fixed_terms" else (chapter_data.get(category) or {}))
+            for key, value in values.items():
                 if not isinstance(value, str) or not value.strip():
                     continue
                 if key in target[category]:
@@ -398,12 +413,36 @@ class GlossaryStore:
         """
         clean = empty_glossary()
         conflicts: List[Dict[str, Any]] = []
+        # Don't promote one contextual translation to a universal name. Explicit
+        # changes allow renaming an automatic entry, not changing its category.
+        senses = {}
+        proposed = chapter_glos.get("fixed_terms") or {}
+        if proposed:
+            for (kind, key, _), (chapter, _) in self._estab.items():
+                if kind == "contextual_terms" and key in proposed:
+                    senses.setdefault(key, chapter)
+            for key, contexts in (chapter_glos.get("contextual_terms") or {}).items():
+                if isinstance(contexts, dict) and any(
+                    isinstance(word, str) and word.strip() for word in contexts.values()
+                ):
+                    senses.setdefault(key, number)
 
         def handle(category: str, term: str, context: Optional[str], value: str) -> None:
             value = value.strip()
             if not value:
                 return
             authority = self._estab.get((category, term, context))
+            if authority is None and category == "fixed_terms" and term in senses:
+                origin = senses[term]
+                conflicts.append({
+                    "category": category, "term": term, "context": "保留语境术语",
+                    "old": "按语境选词", "new": value, "chapter": number,
+                    "origin_chapter": origin, "origin": {
+                        AUTHORITY_WORK: "work", AUTHORITY_GLOBAL: "global"
+                    }.get(origin, "chapter"),
+                    "severity": "different", "action": "ignored", "reason": "contextual",
+                })
+                return
             if authority is None:
                 # 真正的新词：登记
                 if category == "contextual_terms":
@@ -566,7 +605,9 @@ class GlossaryStore:
         # 与 merged_up_to 的"先到先得"保持一致。
         def absorb(source: Dict, authority: int) -> None:
             for category in ("fixed_terms", "aesthetic_sentences", "cultural_nuances"):
-                for key, value in ((source or {}).get(category) or {}).items():
+                values = (self._effective_fixed(source, authority, tracker["contextual_terms"])
+                          if category == "fixed_terms" else (source.get(category) or {}))
+                for key, value in values.items():
                     if key not in tracker[category]:
                         tracker[category][key] = {"chapter": authority, "value": value}
             for key, contexts in ((source or {}).get("contextual_terms") or {}).items():

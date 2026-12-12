@@ -82,6 +82,78 @@ class AgentCase(unittest.TestCase):
 
 
 class Agent(AgentCase):
+    def test_contextual_word_cannot_become_a_fixed_name_in_the_next_chapter(self):
+        senses = {"人名": "Xiaozhou", "船只": "boat"}
+        self.fixed.write_text(json.dumps({"contextual_terms": {"小舟": senses}}))
+        self.source.write_text("小舟在岸边的小舟上看见旧灯。", encoding="utf-8")
+        translated = "Xiaozhou saw the old lamp in the boat by the shore."
+        output = reply(
+            translated_content=translated, new_fixed_terms={"小舟": "Xiaozhou", "旧灯": "old lamp"}
+        )
+        engine = self.translator(
+            [output, reply(decision="keep")], "--refine", "--allow-term-changes"
+        )
+        result = engine.translate_chapter(2)
+        self.assertEqual((result.status, result.blocked_terms), ("ok", 1))
+        seen = json.loads(engine.client.chat.completions.calls[-1]["messages"][1]["content"])
+        self.assertEqual(seen["glossary"]["contextual_terms"]["小舟"], senses)
+        self.assertEqual(seen["proposed_terms"]["fixed_terms"], {"旧灯": "old lamp"})
+        self.assertEqual(self.translated.read_text(), translated)
+        for mod, key in ((retranslate, "translations"), (refine, "revisions")):
+            update = {
+                key: [{"row": 1, "text": translated, "reason": "保留"}],
+                "new_fixed_terms": {"小舟": "Xiaozhou"},
+            }
+            client = FakeClient([reply(**update)])
+            with patch.object(llm, "create_client", return_value=client):
+                rc = mod.main(["--dir", str(self.work), "--chapter", "2", "--rows", "1"])
+            self.assertEqual(rc, 0)
+        store = glossary.GlossaryStore(str(self.work))
+        self.assertEqual(store.chapter(2)["fixed_terms"], {"旧灯": "old lamp"})
+        self.assertEqual(store.build_tracker()["fixed_terms"]["旧灯"]["value"], "old lamp")
+        effective = store.filter_for_content(store.merged_up_to(3), "一叶小舟顺水漂去。")
+        self.assertEqual(effective["contextual_terms"]["小舟"], senses)
+        self.assertNotIn("小舟", effective["fixed_terms"])
+        conflict = store.read_conflicts()[0]
+        self.assertEqual((conflict["reason"], conflict["action"]), ("contextual", "ignored"))
+        self.assertEqual(conflict["origin"], "work")
+        found = rag.TermResearcher(str(self.work), scope="past").research(
+            "一叶小舟顺水漂去。", effective, current_chapter=3
+        )
+        self.assertIn("小舟", [item.term for item in found])
+
+    def test_legacy_automatic_shadows_are_ignored_but_manual_entries_survive(self):
+        self.fixed.write_text(json.dumps({"contextual_terms": {"岸": {"地名": "The Shore"}}}))
+        file = self.work / "glossary_1.json"
+        data = {
+            "fixed_terms": {"岸": "Bank", "潮": "Tide"},
+            "contextual_terms": {"潮": {"潮汐": "tide", "风潮": "trend"}},
+        }
+        file.write_text(json.dumps(data))
+        original = file.read_bytes()
+        store = glossary.GlossaryStore(str(self.work))
+        self.assertEqual(store.merged_up_to(2)["fixed_terms"], {})
+        self.assertEqual(store.build_tracker()["fixed_terms"], {})
+        self.assertEqual(file.read_bytes(), original)
+        self.assertEqual(store.chapter(1)["fixed_terms"], data["fixed_terms"])
+        data["_manual"] = [["fixed_terms", "岸", None]]
+        file.write_text(json.dumps(data))
+        store.reset()
+        self.assertEqual(store.merged_up_to(2)["fixed_terms"], {"岸": "Bank"})
+        self.assertEqual(store.build_tracker()["fixed_terms"]["岸"]["value"], "Bank")
+
+    def test_simultaneous_new_contexts_take_precedence_over_auto_fixed_term(self):
+        store = glossary.GlossaryStore(str(self.work))
+        store.merged_for_translation(2)
+        proposed = {
+            "fixed_terms": {"青鸟": "bluebird"},
+            "contextual_terms": {"青鸟": {"信使": "messenger", "鸟": "bluebird"}},
+        }
+        clean, conflicts = store.sanitize_chapter(2, proposed, allow_changes=True)
+        self.assertEqual(clean["fixed_terms"], {})
+        self.assertEqual(clean["contextual_terms"], proposed["contextual_terms"])
+        self.assertEqual(conflicts[0]["reason"], "contextual")
+
     def test_keep_verdict_does_not_retranslate_and_counts_calls(self):
         self.enable()
         (self.work / "3_origin.txt").write_text("所谓天桥，是月港里的长廊。", encoding="utf-8")
