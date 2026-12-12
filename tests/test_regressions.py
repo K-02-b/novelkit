@@ -355,7 +355,7 @@ class ModelIntegration(Workspace):
         first = "The old door opened in 雾港."
         engine = self.translator([
             FakeResponse(json.dumps({"translated_content": first})),
-            FakeResponse("Polish the last sentence."),
+            FakeResponse(json.dumps({"decision": "revise", "feedback": "Polish the last sentence."})),
             FakeResponse("Some unrelated explanatory text in English."),
             FakeResponse("English prose from an unexpected plain response."),
         ], "--refine", "--zh-retry", "1")

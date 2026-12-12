@@ -34,7 +34,7 @@ from novelkit import align as nkalign  # noqa: E402
 from novelkit import config, llm, storage  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
-from novelkit import rag as nkrag  # noqa: E402
+from novelkit import context as nkcontext, quality  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 from novelkit import ui  # noqa: E402
 
@@ -147,9 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=config.get_model())
     parser.add_argument("--base_url", default=config.get_base_url())
     parser.add_argument("--api_key", default=None)
-    parser.add_argument("--rag", action="store_true")
-    parser.add_argument("--no-rag-ask", dest="rag_ask", action="store_false",
-                        help="RAG 开启时默认会额外问一次模型「哪些词要查」；加此项只跑启发式候选")
+    nkcontext.options(parser, partial=True)
     parser.add_argument("--context", type=int, default=500)
     parser.add_argument("--future", type=int, default=0)
     parser.add_argument("--anchor", type=int, choices=[0, 1, 2], default=1)
@@ -169,87 +167,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="不把现有译文交给模型（等价于重新翻译，但仍会给出理由）")
     parser.add_argument("--dry-run", action="store_true")
     return parser
-
-
-# 与 main.py / retranslate.py 同规则
-def _anchor_text(work_dir: Path, target: int, strength: int) -> str:
-    parts: List[str] = []
-    if strength >= 1:
-        intro = nktext.read_text(str(work_dir / "0_translated.txt"), "")
-        if intro and intro.strip():
-            parts.append(f"<work_introduction>\n{intro.strip()}\n</work_introduction>")
-    if strength == 2 and target > 1:
-        first = nktext.read_text(str(work_dir / "1_translated.txt"), "")
-        if first and first.strip():
-            words = first.strip().split()
-            parts.append(f"<first_chapter_sample>\n{' '.join(words[:500])}\n</first_chapter_sample>")
-    return "\n".join(parts)
-
-
-def _previous(work_dir: Path, target: int, param: int) -> str:
-    if param == 0 or target <= 1:
-        return ""
-    if param > 0:
-        remaining, chunks = param, []
-        for index in range(target - 1, 0, -1):
-            text = nktext.read_text(str(work_dir / f"{index}_translated.txt"), "")
-            if not text or not text.strip():
-                continue
-            size = nktext.count_units(text, "words")
-            if size <= remaining:
-                chunks.insert(0, text.strip())
-                remaining -= size
-            else:
-                chunks.insert(0, nktext.take_tail(text, remaining, "words"))
-                remaining = 0
-            if remaining <= 0:
-                break
-        return "\n\n".join(chunks)
-    needed, chunks = abs(param), []
-    for index in range(target - 1, 0, -1):
-        text = nktext.read_text(str(work_dir / f"{index}_translated.txt"), "")
-        if text and text.strip():
-            chunks.insert(0, text.strip())
-            needed -= 1
-        if needed <= 0:
-            break
-    return "\n\n".join(chunks)
-
-
-def _future(work_dir: Path, target: int, param: int) -> str:
-    if param == 0:
-        return ""
-    chunks: List[str] = []
-    index = target + 1
-    if param > 0:
-        remaining = param
-        while remaining > 0:
-            raw = nktext.read_text(str(work_dir / f"{index}_origin.txt"))
-            if raw is None:
-                break
-            text = raw.strip()
-            if not text:
-                index += 1
-                continue
-            size = nktext.count_units(text, "chars")
-            if size <= remaining:
-                chunks.append(text)
-                remaining -= size
-            else:
-                chunks.append(nktext.take_head(text, remaining, "chars"))
-                remaining = 0
-            index += 1
-        return "\n\n".join(chunks)
-    needed = abs(param)
-    while needed > 0:
-        raw = nktext.read_text(str(work_dir / f"{index}_origin.txt"))
-        if raw is None:
-            break
-        if raw.strip():
-            chunks.append(raw.strip())
-            needed -= 1
-        index += 1
-    return "\n\n".join(chunks)
 
 
 def segment_plan(rows: List[Dict[str, Any]], wanted: List[int]) -> List[Dict[str, Any]]:
@@ -359,12 +276,12 @@ def _run(args: argparse.Namespace) -> int:
     # 而用户这次的要求很可能正是"这个词应该换个译法"；把它当既定译法注入
     # 会让模型不敢改。作品级 / 全局术语库照常注入（那是人工基准）。
     combined = store.merged_for_translation(args.chapter)
-    chapter_text = "\n".join(zh_paras)
-    future_ctx = _future(work_dir, args.chapter, args.future)
+    chapter_text = "\n".join(s["zh"] for s in plan)
+    future_ctx = nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
     system_prompt = nkprompt.load_system_prompt(DEFAULT_PROMPT, work_dir)
-    anchor = _anchor_text(work_dir, args.chapter, args.anchor)
-    prev_ctx = _previous(work_dir, args.chapter, args.context)
+    prev_ctx = nkcontext.adjacent(work_dir, args.chapter, args.context)
+    anchor = nkcontext.anchor(work_dir, args.chapter, args.anchor, prev_ctx)
 
     instruction = ""
     if args.instruction_file:
@@ -388,41 +305,8 @@ def _run(args: argparse.Namespace) -> int:
             ui.error(str(exc))
             return EXIT_FATAL
 
-    research = ""
-    if args.rag:
-        researcher = nkrag.TermResearcher(str(work_dir))
-        extra_terms: List[str] = []
-        if args.rag_ask and client is not None:
-            try:
-                extra_terms = researcher.propose_terms(
-                    chapter_text, relevant,
-                    complete=lambda s, u: llm.ask_terms(
-                        client, model=args.model, system=s, user=u
-                    ),
-                )
-                if extra_terms:
-                    ui.info("RAG 模型提名关键词: " + "、".join(extra_terms))
-            except Exception as exc:  # noqa: BLE001
-                ui.warn(f"RAG 模型提名失败，改用启发式候选: {exc}")
-        try:
-            findings = researcher.research(
-                chapter_text, relevant, current_chapter=args.chapter, extra_terms=extra_terms
-            )
-            research = researcher.render(findings)
-            if findings:
-                ui.info("RAG 检索到 " + "、".join(f"{f.term}({len(f.snippets)})" for f in findings))
-        except Exception as exc:  # noqa: BLE001
-            ui.warn(f"RAG 检索失败，已跳过: {exc}")
-
-    if args.dry_run:
-        system, user = nkprompt.build_refine_messages(
-            system_prompt, plan, relevant, anchor=anchor, prev_context=prev_ctx,
-            future_context=future_ctx, research=research, extra_instruction=instruction,
-            ignore_draft=args.ignore_draft)
-        ui.info(f"[dry-run] 待修订 {len(plan)} 段；system {len(system)} 字符 / user {len(user)} 字符")
-        print(user[:2000])
-        return EXIT_OK
-
+    researcher = nkcontext.researcher(work_dir, args) if args.rag else None
+    style_inputs = []
     batches = [plan[i:i + MAX_SEGMENTS] for i in range(0, len(plan), MAX_SEGMENTS)]
     ui.info(f"共 {len(plan)} 段，分 {len(batches)} 批处理")
 
@@ -431,10 +315,26 @@ def _run(args: argparse.Namespace) -> int:
     failures: List[str] = []
 
     for index, batch in enumerate(batches, start=1):
+        focus = "\n".join(seg["zh"] for seg in batch)
+        active = store.filter_for_content(combined, focus, future_ctx)
+        neighbors = nkcontext.neighbors(rows, (s["row"] for s in batch), distance=args.neighbors,
+                                        omit_english=args.ignore_draft)
+        style = nkcontext.style(work_dir, args.chapter, focus, args)
+        style_inputs.append((focus, style))
+        research = ""
+        if researcher:
+            research = nkcontext.research(
+                researcher, args, args.chapter, focus, active,
+                lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u),
+            )
         system, user = nkprompt.build_refine_messages(
-            system_prompt, batch, relevant, anchor=anchor, prev_context=prev_ctx,
-            future_context=future_ctx, research=research, extra_instruction=instruction,
-            ignore_draft=args.ignore_draft)
+            system_prompt, batch, active, anchor=anchor, prev_context=prev_ctx,
+            future_context=future_ctx, research=research, style=style, neighbors=neighbors,
+            extra_instruction=instruction, ignore_draft=args.ignore_draft)
+        if args.dry_run:
+            ui.info(f"[dry-run] 第 {index} 批 {len(batch)} 段；system {len(system)} 字符 / user {len(user)} 字符")
+            print(user[:2000])
+            continue
         params = {
             "model": args.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -485,12 +385,16 @@ def _run(args: argparse.Namespace) -> int:
             if isinstance(value, dict) and value:
                 bucket = term_payload.setdefault(key, {})
                 for term, item in value.items():
+                    if not term or term not in focus:
+                        continue
                     if key == "new_contextual_terms":
                         for context, translation in item.items():
                             bucket.setdefault(term, {}).setdefault(context, translation)
                     else:
                         bucket.setdefault(term, item)
 
+    if args.dry_run:
+        return EXIT_OK
     if failures or not all_revisions:
         ui.error("存在失败批次，本次修订未写入")
         for line in failures:
@@ -498,9 +402,13 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_PARTIAL
 
     new_text, notes, changed = apply_revisions(en_paras, rows, plan, all_revisions, original_text=raw)
-    with storage.translation_commit(work_dir, args.chapter, revision, new_text):
-        store.reset()
-        store.merged_for_translation(args.chapter)
+    with quality.commit(
+        work_dir, args.chapter, revision, new_text, store=store, relevant=relevant,
+        source=chapter_text, future=future_ctx, payload=term_payload, args=args,
+        alignment=rows,
+        checked_rows=((s["row"], s["zh"], all_revisions[s["row"]]["text"]) for s in plan),
+        style_inputs=style_inputs,
+    ):
         ui.ok(f"已写回译文：{len(notes)} 段有批注，其中 {changed} 段实际改动")
 
         # 批注落盘（按行合并，保留历史批注）
@@ -512,7 +420,7 @@ def _run(args: argparse.Namespace) -> int:
         ui.info(f"批注已写入 {notes_file.name}（共 {len(merged['notes'])} 条）")
 
         # 术语入库：与整章翻译同一套规则
-        proposed = nkglossary.build_chapter_glossary(term_payload)
+        proposed = quality.source_terms(term_payload, chapter_text)
         if any(proposed.values()):
             clean, conflicts = store.sanitize_chapter(
                 args.chapter, proposed, allow_changes=args.allow_term_changes)

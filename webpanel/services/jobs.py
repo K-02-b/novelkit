@@ -252,15 +252,23 @@ def latest() -> Optional[Dict[str, Any]]:
 # 具体任务
 # ---------------------------------------------------------------------------
 
+def _retrieval_args(rag, scope, ask):
+    if not rag:
+        return []
+    if scope not in ("all", "past", "future"):
+        raise ValueError("检索范围无效")
+    return ["--rag", "--rag-scope", scope] + ([] if ask else ["--no-rag-ask"])
+
+
 def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = False,
+                    rag_scope: str = "all", rag_ask: bool = True,
                     force: bool = False, rebuild_glossary: bool = False,
                     expected_version: str = "") -> Dict[str, Any]:
     """翻译指定章节。命令与手工运行 scripts/translate.py 完全一致，便于对照排查。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "translate.py"), "--dir", work, "--chapter", chapter]
     if model:
         argv += ["--model", model]
-    if rag:
-        argv.append("--rag")
+    argv += _retrieval_args(rag, rag_scope, rag_ask)
     if force:
         argv.append("--force")
     argv.append("--zh")  # 顺手做中文残留检测，面板里能看到结果
@@ -275,6 +283,7 @@ def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = Fal
 
 def start_retranslate(work: str, chapter: int, rows: List[int], *,
                       model: str = "", rag: bool = False,
+                      rag_scope: str = "all", rag_ask: bool = True,
                       allow_term_changes: bool = False,
                       expected_version: str = "") -> Dict[str, Any]:
     """局部重译：只重译指定段落（行号来自面板的对齐结果）。"""
@@ -283,8 +292,7 @@ def start_retranslate(work: str, chapter: int, rows: List[int], *,
             "--dir", work, "--chapter", str(chapter), "--rows", spec]
     if model:
         argv += ["--model", model]
-    if rag:
-        argv.append("--rag")
+    argv += _retrieval_args(rag, rag_scope, rag_ask)
     if allow_term_changes:
         argv.append("--allow-term-changes")
     if expected_version:
@@ -296,6 +304,7 @@ def start_retranslate(work: str, chapter: int, rows: List[int], *,
 
 def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
                  model: str = "", rag: bool = False,
+                 rag_scope: str = "all", rag_ask: bool = True,
                  allow_term_changes: bool = False,
                  ignore_draft: bool = False,
                  expected_version: str = "") -> Dict[str, Any]:
@@ -306,8 +315,7 @@ def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
         argv += ["--rows", ",".join(str(r) for r in rows)]
     if model:
         argv += ["--model", model]
-    if rag:
-        argv.append("--rag")
+    argv += _retrieval_args(rag, rag_scope, rag_ask)
     if allow_term_changes:
         argv.append("--allow-term-changes")
     if ignore_draft:

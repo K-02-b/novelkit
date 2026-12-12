@@ -15,6 +15,9 @@ log/
 nohup.out
 .backups/
 .pending/
+.styles/
+.style-source-id
+style.json
 # 「删除整本书」把整部作品移到这里（不是真删，可恢复），不入库
 .trash/
 __pycache__/

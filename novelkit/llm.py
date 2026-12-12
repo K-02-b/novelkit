@@ -210,7 +210,7 @@ def ask_terms(
     if extra_body:
         params["extra_body"] = extra_body
     response = call_chat(client, retries=retries, **params)
-    return response.choices[0].message.content or ""
+    return checked_message(response).content or ""
 
 
 async def acall_chat(
@@ -515,7 +515,7 @@ def validate_translation(value: Any) -> str:
     return value.strip()
 
 
-def coerce_translation_payload(data: Any) -> Dict[str, Any]:
+def coerce_translation_payload(data: Any, *, paragraphs: Optional[int] = None) -> Dict[str, Any]:
     """把模型返回的 JSON 规范化成统一结构。
 
     这一步消除了旧版最脆弱的地方：只要模型把 new_contextual_terms 写成
@@ -528,7 +528,15 @@ def coerce_translation_payload(data: Any) -> Dict[str, Any]:
         raise ResponseParseError(f"模型返回的不是 JSON 对象，而是 {type(data).__name__}")
 
     terms = coerce_term_payload(data)
-    return {"translated_content": validate_translation(_pick(data, _CONTENT_KEYS)), **terms}
+    content = _pick(data, _CONTENT_KEYS)
+    if isinstance(content, list):
+        if not content or (paragraphs is not None and len(content) != paragraphs):
+            raise ResponseParseError(f"英文段落数与原文不符（收到 {len(content)} 段，要求 {paragraphs} 段）")
+        lines = [validate_translation(line) for line in content]
+        if any(len(line.splitlines()) != 1 for line in lines):
+            raise ResponseParseError("正文数组中每项只能包含一段英文")
+        content = "\n".join(lines)
+    return {"translated_content": validate_translation(content), **terms}
 
 
 def coerce_term_payload(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -585,3 +593,10 @@ def extract_usage(response) -> Dict[str, int]:
         if isinstance(value, int):
             result[field] = value
     return result
+
+
+def record_usage(total: Optional[Dict[str, int]], response) -> None:
+    """Count every metered reply, including retries that fail local validation."""
+    if total is not None:
+        for field, value in extract_usage(response).items():
+            total[field] = total.get(field, 0) + value

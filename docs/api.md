@@ -66,6 +66,8 @@ for number, row in enumerate(chapter["rows"], 1):
 
 `rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`。
 
+三种任务均可传 `rag`、`rag_scope` 和 `rag_ask`。API 需传 `"rag": true` 开启检索。`rag_scope` 可选 `all`（默认）、`past`、`future`，分别对应前后文、只查前文、只查后文。`rag_ask` 默认 `true`，设为 `false` 可禁用每批一次的模型提名，不影响本地检索。文风参考取自目标作品已保存的设置。
+
 启动成功返回 `job.id`。同一服务一次执行一个任务，状态依次从 `running` 进入 `done`、`failed` 或 `cancelled`。服务重启后原任务的实时状态不再保留。
 
 ### SSE 日志事件
@@ -103,6 +105,43 @@ for number, row in enumerate(chapter["rows"], 1):
 ```
 
 `scope` 可选 `work`、`global` 或 `chapter`。章节记录请传 `chapter`。编辑或删除时带上原值 `expected_value` 和确切的来源、类别、原词、语境。覆盖不同译法需另传 `force: true`，原值已变化时仍会返回 `409`。类别和优先级见[术语库说明](glossary.md)。
+
+## 文风参考库
+
+`<book>` 是创建参考书后返回的 32 位小写十六进制 `book.id`。`<work>` 是待译作品名，放进路径前需按 URL 路径段编码。参考书版本、作品文风设置版本和章节正文版本互相独立。修改前先读出对应的 `version`，发生 `409` 请刷新并核对。
+
+| 方法 | 路径 | 请求或返回值 |
+| --- | --- | --- |
+| GET | `/api/styles` | 返回 `books`，含书名、分类、来源、说明、词数、章数和版本 |
+| POST | `/api/styles/scan` | `filename` 和纯 Base64 字符串 `data`。支持英文 EPUB 或 UTF-8 TXT。返回临时 `scan_id` 和带 `index`、预览的 `items` |
+| POST | `/api/styles` | `title`、`tags`、`numbers` 及来源 `scan_id` 或 `work`，返回新建的 `book` |
+| GET | `/api/styles/<book>` | 返回 `book`，含 `chapters` 列表和每章的 `num`、标题、场景、词数、段落长度中位数、对白占比估计 |
+| POST | `/api/styles/<book>` | 传 `version`、`title`、`tags`、`guide`，更新说明与分类，返回新版本 `book` |
+| DELETE | `/api/styles/<book>` | JSON 请求体带 `version`。参考书移入工作区回收站，独立的作品原文和译文保持原样 |
+| GET | `/api/styles/<book>/chapters/<n>` | 返回 `text` 前 2000 字符及 `truncated` |
+| POST | `/api/styles/<book>/summarize` | `version`、`consent: true` 和可选的 `numbers`。抽样调用当前模型，返回样本观察 `observations`、建议草稿 `guide`、`tags`、`sampled`、`chars`、`model`、`usage`、叙述统计 `signals` 和复核提示 `warnings`（人称、时态、疑似引用、统计值），不会自动保存 |
+| GET / POST | `/api/works/<work>/style` | 读取 `settings` 或提交完整设置对象，首次保存用 `version: ""`。返回的 `settings` 含新版本 |
+| POST | `/api/works/<work>/style/preview` | 必传 `chapter`，可传尚未保存的 `settings`。返回 `scene`、`matches`、`warnings` 和实际参考文本 `block`，无需模型 |
+
+### 从扫描到作品设置
+
+1. 从文件创建时，把扫描记录的 `index` 放在 `numbers` 中。用已有译文时，改传来源作品名 `work` 和原作章号 `numbers`，如 `{"title":"云海来信 · 已校译文","tags":["悬疑"],"work":"云海来信","numbers":[1]}`。创建会保存所选章节的独立快照。放弃上传可调用 `DELETE /api/import/epub/<scan>` 释放临时缓存。
+2. 查看、总结、固定都用新建记录的 `book.chapters[].num`。总结时省略 `numbers` 或传 `[]` 表示全书抽样。调用前请确认有权向当前模型服务发送样本，最多 8 章共 12,000 个正文字符。用户确认后再单独保存说明，`guide` 最长 800 字符。
+3. 读取目标作品的设置，按下例修改。`tags` 为至多 12 个自定义分类，每个最长 32 字符。`mode` 可选 `both`、`original`、`translation`，控制自动匹配的来源。`pins` 为至多 4 个 `{"book":"参考书 ID","num":1}` 对象，不受自动分类限制。`excerpts` 单独控制是否在翻译和评审时附加英文短片段。
+
+```json
+{
+  "version": "",
+  "enabled": true,
+  "auto": true,
+  "tags": ["悬疑"],
+  "mode": "both",
+  "excerpts": false,
+  "pins": []
+}
+```
+
+可先将上面的对象作为 `settings`，与 `"chapter": 2` 一起发往预览接口。保存时直接 POST 上面的对象到 `/api/works/<work>/style`。参考书与作品设置示例见[文风参考库](styles.md)。
 
 ## EPUB 导入
 

@@ -1,6 +1,6 @@
 # NovelKit 面板使用指南
 
-[返回项目首页](../README.md) · [准备书稿](#准备书稿) · [对照校稿](#对照校稿) · [找回修改](#找回修改) · [开发与测试](#开发与测试) · [HTTP 接口](../docs/api.md)
+[返回项目首页](../README.md) · [准备书稿](#准备书稿) · [对照校稿](#对照校稿) · [文风参考库](../docs/styles.md) · [找回修改](#找回修改) · [开发与测试](#开发与测试) · [HTTP 接口](../docs/api.md)
 
 面板把原文、译文、术语和批注放在同一个阅读视图里。下面用 [《云海来信》](../README.md#试读示例) 作例子。若刚下载项目，请先完成[本地安装](../README.md#本地启动)。
 
@@ -78,6 +78,10 @@
 
 「补充提示词」按作品和任务类型分别保存。例如，整章翻译可以写“叙述用过去时”，精修可以写“保留角色的短句和停顿”。离开输入框、按保存快捷键或发起对应任务时保存。
 
+「跨章检索 RAG」用本书其他章节帮助确定词义。默认从前后文择优，想避开后文可选「只查前文」。关闭「模型提名关键词」后仍会在本地提取和检索候选词。局部重译与精修默认还会读取同章两侧各两行，供模型判断人物和指代。勾选「精修时忽略初稿」也会隐藏这些邻段的英文。
+
+从「本章操作 → 文风参考」可以直接为当前作品预览和设置参考。先在「参考书库」导入英文 EPUB、TXT 或已校译文，再选择分类和固定章节。内容发送范围、AI 总结与关闭方式见[文风参考库](../docs/styles.md)。
+
 每个面板服务同时运行一个后台任务。点击任务栏展开实时日志。关闭网页不会自动停止任务，刷新后可重新连接。点「停止」后请等待「已取消」，之前已经保存的结果会保留。服务重启后可到 `log/panel_jobs/` 查看之前的日志。
 
 ### 维护译名
@@ -94,6 +98,7 @@
 | 保存时提示服务器正文有变动 | 先「下载草稿」，再「重新载入」，比对新版本后手工合并。原文和译文共享章节版本 |
 | 任务日志出现 `.pending` | 根据日志路径打开候选译文，与当前正文比对后手工合并 |
 | 误删一章 | 从该作品的 `.backups/` 找到对应时间的原文、译文、回译、评审、精修和术语副本，恢复原文件名。删除最后一章后仍能在「编辑」中新建章节 |
+| 文风、术语、数字或段落检查未通过 | 按任务日志查看工作区 `.pending/` 中的候选结果。旧稿中大量段落合并时，先恢复分段再重译选区 |
 | 误删整本书 | 将工作区 `.trash/` 中的作品目录移回并恢复书名。补充提示词另存于 `webpanel/prompt_snippets.json`，以回收站相对路径为键，恢复时需一并核对 |
 
 正文文件按单个文件原子替换。备份失败时会中止相应覆盖操作。涉及多份文件时仍需分别核对。请另外备份工作区、全局术语、提示词与配置。
@@ -130,6 +135,8 @@ npm run build
 ```bash
 .venv/bin/python tests/test_novelkit.py
 .venv/bin/python tests/test_glossary_rag.py
+.venv/bin/python tests/test_agent_context.py
+.venv/bin/python tests/test_styles.py
 .venv/bin/python tests/test_local_api.py
 .venv/bin/python tests/test_webpanel.py
 .venv/bin/python tests/test_regressions.py
@@ -141,6 +148,7 @@ npm run build
 .venv/bin/python -m pip install playwright
 .venv/bin/python -m playwright install chromium
 .venv/bin/python tests/browser_webpanel.py
+.venv/bin/python tests/browser_styles.py
 ```
 
 已有 Chromium 时可跳过浏览器下载。测试优先使用 `CHROMIUM` 指定的路径，其次是系统 `chromium`，最后使用 Playwright 安装的版本。

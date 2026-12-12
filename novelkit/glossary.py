@@ -221,7 +221,7 @@ class GlossaryStore:
             self.work_glossary = loaded_work
 
         self._cache: Dict[int, Dict[str, Dict[str, Any]]] = {}
-        self._file_keys: Dict[int, Tuple[int, int]] = {}
+        self._file_keys: Dict[int, Tuple[int, int, int, int]] = {}
         self._merged: Optional[Dict[str, Dict[str, Any]]] = None
         self._merged_upto: int = -1
         # (category, term, context|None) -> (首次登记章节, 权威译法)
@@ -229,15 +229,15 @@ class GlossaryStore:
 
     # ---------------------------------------------------------------- 缓存
 
-    def _stat_key(self, path: str) -> Optional[Tuple[int, int]]:
+    def _stat_key(self, path: str) -> Optional[Tuple[int, int, int, int]]:
         try:
             stat = os.stat(path)
         except OSError:
             return None
-        return (stat.st_mtime_ns, stat.st_size)
+        return (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
 
     def chapter(self, number: int, *, use_cache: bool = True) -> Dict[str, Dict[str, Any]]:
-        """读取单章术语库（带 mtime+size 失效的缓存）。"""
+        """按文件标识、时间戳与大小复核缓存，包括等长的原子替换。"""
         path = os.path.join(self.work_dir, f"glossary_{number}.json")
         if use_cache:
             key = self._stat_key(path)
@@ -260,15 +260,16 @@ class GlossaryStore:
         self._cache[number] = data
         return data
 
-    def reset(self) -> None:
-        """丢弃所有缓存（外部改动过文件时调用）。
+    def reset(self, *, keep_chapters: bool = False) -> None:
+        """重建合并视图。keep_chapters 复用仍会逐章校验文件状态的解析缓存。
 
         人工基准（作品级 / 全局）也要**重新读盘**：它们在 __init__ 里一次性载入，
         如果不重读，面板刚写进作品术语库的词条在本次进程内还是看不见，
         紧接着重建 tracker 就会漏掉它（实测踩过）。
         """
-        self._cache.clear()
-        self._file_keys.clear()
+        if not keep_chapters:
+            self._cache.clear()
+            self._file_keys.clear()
         self._merged = None
         self._merged_upto = -1
         self._estab.clear()

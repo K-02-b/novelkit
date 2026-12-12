@@ -46,6 +46,12 @@ if (location.pathname === '/login') {
         meta: { title: '作品术语库' },
       },
       { path: '/global-glossary', name: 'global', component: Glossary, meta: { title: '全局术语库' } },
+      {
+        path: '/styles',
+        name: 'styles',
+        component: () => import('./views/Styles.vue'),
+        meta: { title: '文风参考库' },
+      },
       { path: '/settings', name: 'settings', component: Settings, meta: { title: '设置' } },
       { path: '/import', name: 'import', component: ImportBook, meta: { title: '导入 EPUB' } },
       { path: '/:pathMatch(.*)*', redirect: '/overview' },

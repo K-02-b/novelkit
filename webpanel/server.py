@@ -7,8 +7,8 @@
     PANEL_TOKEN=xxx .venv/bin/python webpanel/server.py --host 0.0.0.0   # 云服务器
 
 零第三方依赖：后端只用标准库，系统 python3 就能跑起来。面板负责作品浏览、
-中英对照、术语库、本地编辑与后台翻译任务；真正的翻译调用在活动任务里执行，
-那里才需要 .venv 里的 openai 依赖。
+中英对照、术语库、文风参考和后台翻译。EPUB 解析与模型调用按需加载可选依赖，
+使用完整功能请从安装了 requirements.txt 的虚拟环境启动。
 
 安全模型
 --------
@@ -54,6 +54,8 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
+from services import style_library  # noqa: E402
+from novelkit import styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -296,6 +298,17 @@ def api_search(handler, match, body, query) -> None:
                              "hits": library.search_chapters(work, text)})
 
 
+class RequestError(ValueError):
+    """A validation error safe to show directly to the panel user."""
+
+
+def _retrieval(body):
+    scope = body.get("rag_scope", "all")
+    if scope not in ("past", "future", "all"):
+        raise RequestError("检索范围应为 past、future 或 all")
+    return {"rag": body.get("rag") is True, "rag_scope": scope, "rag_ask": body.get("rag_ask", True) is True}
+
+
 @storage.locked()
 def api_translate(handler, match, body, query) -> None:
     """从面板触发翻译（后台任务）。"""
@@ -322,7 +335,7 @@ def api_translate(handler, match, body, query) -> None:
         work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
         expected_version=revision,
         model=str(body.get("model") or ""),
-        rag=bool(body.get("rag")),
+        **_retrieval(body),
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
     )
@@ -362,7 +375,7 @@ def api_retranslate(handler, match, body, query) -> None:
         work.name, chapter, rows,
         expected_version=storage.check_version(work, chapter, body.get("version")),
         model=str(body.get("model") or ""),
-        rag=bool(body.get("rag")),
+        **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
@@ -398,7 +411,7 @@ def api_refine(handler, match, body, query) -> None:
     result = jobs_service.start_refine(
         work.name, chapter, rows or None,
         expected_version=storage.check_version(work, chapter, body.get("version")),
-        model=str(body.get("model") or ""), rag=bool(body.get("rag")),
+        model=str(body.get("model") or ""), **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
         ignore_draft=bool(body.get("ignore_draft")),
     )
@@ -662,6 +675,69 @@ def api_credentials_verify(handler, match, body, query) -> None:
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
+def api_styles(handler, match, body, query) -> None:
+    root = library.workspace_root()
+    if handler.command == "GET":
+        rows = [{k: v for k, v in row.items() if k not in ("chapters", "source")} |
+                {"count": len(row["chapters"])} for row in styles.catalog(root)]
+        return _json_response(handler, {"ok": True, "books": rows})
+    source = None
+    if "work" in body:
+        if not isinstance(body["work"], str) or (source := _work_dir(body["work"])) is None:
+            return _error(handler, "译文来源不存在", 404)
+    data = style_library.create(body, source)
+    _json_response(handler, {"ok": True, "book": data})
+
+
+def api_style_scan(handler, match, body, query) -> None:
+    _json_response(handler, {"ok": True, **style_library.scan(body)})
+
+
+def api_style_book(handler, match, body, query) -> None:
+    key, root = match.group("book"), library.workspace_root()
+    if handler.command == "DELETE":
+        styles.discard(root, key, body.get("version"))
+        return _json_response(handler, {"ok": True})
+    data = styles.book(root, key) if handler.command == "GET" else styles.edit(root, key, body)
+    _json_response(handler, {"ok": True, "book": data})
+
+
+def api_style_chapter(handler, match, body, query) -> None:
+    raw = styles.chapter_text(library.workspace_root(), match.group("book"), int(match.group("num")))
+    _json_response(handler, {"ok": True, "text": raw[:2000], "truncated": len(raw) > 2000})
+
+
+def api_style_suggest(handler, match, body, query) -> None:
+    _json_response(handler, {"ok": True, **style_library.suggest(match.group("book"), body)})
+
+
+def api_work_style(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    if handler.command == "GET":
+        policy = styles.settings(work)
+    else:
+        policy = styles.configure(work, body)
+    _json_response(handler, {"ok": True, "settings": policy})
+
+
+def api_style_preview(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    number = body.get("chapter")
+    if type(number) is not int or number < 0:
+        return _error(handler, "请选择有效章节")
+    origin = work / f"{number}_origin.txt"
+    if not origin.is_file():
+        return _error(handler, "章节原文不存在", 404)
+    content = origin.read_text(encoding="utf-8")
+    chosen = styles.select(work, number, content, body.get("settings"))
+    _json_response(handler, {"ok": True, "matches": chosen.matches, "scene": chosen.scene,
+                             "warnings": chosen.warnings, "block": chosen.block})
+
+
 def api_epub_scan(handler, match, body, query) -> None:
     payload = str(body.get("data") or "")
     if not payload:
@@ -759,6 +835,17 @@ def api_chapter_save(handler, match, body, query) -> None:
 ROUTES: List[Route] = [
     ("GET", re.compile(r"^/api/health$"), api_health),
     ("GET", re.compile(r"^/api/works$"), api_works),
+    ("GET", re.compile(r"^/api/styles$"), api_styles),
+    ("POST", re.compile(r"^/api/styles$"), api_styles),
+    ("POST", re.compile(r"^/api/styles/scan$"), api_style_scan),
+    ("GET", re.compile(r"^/api/styles/(?P<book>[a-f0-9]{32})$"), api_style_book),
+    ("POST", re.compile(r"^/api/styles/(?P<book>[a-f0-9]{32})$"), api_style_book),
+    ("DELETE", re.compile(r"^/api/styles/(?P<book>[a-f0-9]{32})$"), api_style_book),
+    ("GET", re.compile(r"^/api/styles/(?P<book>[a-f0-9]{32})/chapters/(?P<num>\d+)$"), api_style_chapter),
+    ("POST", re.compile(r"^/api/styles/(?P<book>[a-f0-9]{32})/summarize$"), api_style_suggest),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/style$"), api_work_style),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/style$"), api_work_style),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/style/preview$"), api_style_preview),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/rename$"), api_work_rename),
     ("DELETE", re.compile(r"^/api/works/(?P<work>[^/]+)$"), api_work_delete),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/chapters$"), api_chapters),
@@ -1079,6 +1166,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return view(self, match, body, query)
                 except storage.Conflict as exc:
                     return _error(self, str(exc), 409)
+                except (RequestError, styles.StyleError, epub_service.EpubError) as exc:
+                    return _error(self, str(exc), 400)
                 except (BrokenPipeError, ConnectionResetError):
                     return
                 except OSError as exc:

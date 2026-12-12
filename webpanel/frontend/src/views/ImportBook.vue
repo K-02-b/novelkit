@@ -2,7 +2,7 @@
 import { ref, computed, shallowRef, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { UploadCloud, FileText, Check, ChevronDown, RotateCcw } from '@lucide/vue'
-import { notify, remove, post, refreshWorks } from '../api'
+import { notify, remove, post, refreshWorks, fileData } from '../api'
 import { suggestedSelection, bookRoute } from '../book'
 import LoadingState from '../components/LoadingState.vue'
 const router = useRouter()
@@ -36,14 +36,6 @@ onBeforeUnmount(() => {
   disposed = true
   discard(scan.value?.scan_id)
 })
-function read(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result.split(',')[1])
-    reader.onerror = () => reject(new Error('读取文件失败，请重新选择'))
-    reader.readAsDataURL(file)
-  })
-}
 function choose(mode) {
   if (mode === 'suggested') {
     intro.value = scan.value.suggested_intro
@@ -68,7 +60,7 @@ async function upload(file) {
   error.value = ''
   uploading.value = true
   try {
-    const data = await read(file)
+    const data = await fileData(file)
     if (disposed) return
     const result = await post('/api/import/epub/scan', { filename: file.name, data })
     if (disposed) {

@@ -1,8 +1,8 @@
 # NovelKit
 
-[简体中文](README.md) · [Get started](#get-started) · [Try the sample](#try-the-sample) · [Translate a chapter](#translate-a-chapter) · [Command line](#command-line)
+[简体中文](README.md) · [Get started](#get-started) · [Try the sample](#try-the-sample) · [Translate a chapter](#translate-a-chapter) · [Style references](#style-references) · [Command line](#command-line)
 
-NovelKit helps translators turn Chinese novels into English, one chapter at a time. Import an EPUB, build a glossary as you read, and compare the draft with the source paragraph by paragraph. You can retranslate a passage without rerunning the entire chapter.
+NovelKit helps translators turn Chinese novels into English, one chapter at a time. Import an EPUB, build a glossary as you read, and compare the draft with the source paragraph by paragraph. Choose English fiction and edited translations as style references for each book. You can retranslate a passage without rerunning the entire chapter.
 
 ![NovelKit showing the Chinese source on the left, the English draft on the right, and matching terms in the same color](docs/images/reader.jpg)
 
@@ -67,9 +67,19 @@ On Windows, replace `python3` with `py -3`. If you use a custom workspace, copy 
 | Draft | In **中英对照** (Parallel reader), expand **本章操作** and click **翻译本章**. Open the job bar to follow the log. |
 | Revise | Choose **选择段落** and select the aligned rows you want to change. Use **局部重译** for a fresh translation or **精修** for edits with reasons. Use **编辑** for manual changes. |
 
-Glossary updates guide future requests. They leave existing prose untouched. **跨章检索 RAG** retrieves relevant passages from other chapters. By default it also asks the model to nominate terms in a separate request.
+Glossary updates guide future requests. They leave existing prose untouched. **跨章检索 RAG** retrieves relevant passages from other chapters. It looks both backward and forward by default. Choose **只查前文** to limit retrieval to earlier chapters. Uncheck **模型提名关键词** to skip the extra model request per batch.
 
 **Privacy and usage costs.** Model operations send selected text, context, terminology, and instructions to the configured provider. Its pricing and data policies apply. For remote access, use HTTPS with a panel access token or an SSH tunnel. The panel token and model API key serve different purposes.
+
+## Style references
+
+1. Open **文风参考库 → 添加参考书**. Upload an English EPUB or UTF-8 TXT file, or choose **已有译文** to save snapshots of chapters you have edited. Add genre tags.
+2. Select chapters and click **AI 总结选中章节**. Leave the selection empty to sample across the book. Review the draft, choose **填入说明并合并分类**, edit the guidance and save it. You can also write your own notes.
+3. In **作品参考**, select a target book and enable **本书启用**. Match books by shared tags, pin specific chapters, or combine both. Preview the exact style block for a chapter before saving.
+
+References are off by default for each book. Import and matching run on the panel server. AI analysis asks for confirmation before sending up to 12,000 sample characters across at most eight chapters to the configured provider. Translation uses chapter statistics and saved guidance by default. Sending English excerpts requires a separate opt-in.
+
+![The reference library showing chapter selection, genre tags and an editable style guide](docs/images/style-library.jpg)
 
 ## Files and recovery
 
@@ -102,6 +112,7 @@ For `translate.py`, `--tasks N` skips chapters that already have translation fil
 The detailed guides are in Chinese.
 
 - [Panel, editing, and tests](webpanel/README.md) · [HTTP API](docs/api.md)
+- [Style library](docs/styles.md) · [Translation workflow and retrieval evaluation](docs/agent-review.md)
 - [CLI reference](docs/cli.md) · [Glossary and cross-chapter retrieval](docs/glossary.md)
 - [Server deployment](deploy/cloud.md) · [systemd](deploy/systemd/README.md)
 

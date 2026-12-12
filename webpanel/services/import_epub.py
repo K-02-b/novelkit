@@ -52,8 +52,8 @@ def _require_deps() -> None:
         ) from exc
 
 
-def scan_bytes(data: bytes, filename: str = "upload.epub") -> Dict[str, Any]:
-    """解析上传的 EPUB，返回条目清单（不写任何作品文件）。"""
+def parse_bytes(data: bytes):
+    """Parse a book without creating files in the workspace."""
     _require_deps()
     if not data:
         raise EpubError("上传内容为空")
@@ -68,14 +68,30 @@ def scan_bytes(data: bytes, filename: str = "upload.epub") -> Dict[str, Any]:
     except Exception as exc:
         raise EpubError(f"无法解析 EPUB：{type(exc).__name__}: {exc}") from exc
 
-    items, texts, suggested_intro, suggested_body_start = read_documents(book)
+    return read_documents(book)
+
+
+def remember(items, texts, *, kind="epub"):
     scan_id = uuid.uuid4().hex[:12]
     with _SCAN_LOCK:
         _expire_scans()
         if len(_SCANS) >= _MAX_SCANS:
             _SCANS.pop(next(iter(_SCANS)))
-        _SCANS[scan_id] = {"items": items, "texts": texts, "expires": time.monotonic() + _SCAN_TTL}
+        _SCANS[scan_id] = {"items": items, "texts": texts, "kind": kind,
+                           "expires": time.monotonic() + _SCAN_TTL}
+    return scan_id
 
+
+def style_scan(scan_id):
+    data = _get_scan(scan_id)
+    if data is None or data["kind"] != "style":
+        raise EpubError("参考书扫描已过期，请重新上传")
+    return data
+
+
+def scan_bytes(data: bytes, filename: str = "upload.epub") -> Dict[str, Any]:
+    items, texts, suggested_intro, suggested_body_start = parse_bytes(data)
+    scan_id = remember(items, texts)
     return {
         "ok": True,
         "scan_id": scan_id,
@@ -90,7 +106,7 @@ def scan_bytes(data: bytes, filename: str = "upload.epub") -> Dict[str, Any]:
 
 def preview(scan_id: str, index: int, *, chars: int = 2000) -> Dict[str, Any]:
     entry = _get_scan(scan_id)
-    if entry is None:
+    if entry is None or entry["kind"] != "epub":
         return {"ok": False, "error": "扫描结果已过期，请重新上传"}
     for item in entry["items"]:
         if item["index"] == index:
@@ -116,7 +132,7 @@ def commit(scan_id: str, work: str, *, include_intro: bool, intro_index: Optiona
            body_indices: List[int], start_number: int = 1, overwrite: bool = False) -> Dict[str, Any]:
     """把选中的条目写入作品目录：简介 -> 0_origin.txt，正文 -> N_origin.txt。"""
     entry = _get_scan(scan_id)
-    if entry is None:
+    if entry is None or entry["kind"] != "epub":
         return {"ok": False, "error": "扫描结果已过期，请重新上传"}
 
     work = work.strip()

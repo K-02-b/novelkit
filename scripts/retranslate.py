@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,7 +29,7 @@ from novelkit import align as nkalign  # noqa: E402
 from novelkit import config, llm, storage  # noqa: E402
 from novelkit import glossary as nkglossary  # noqa: E402
 from novelkit import prompt as nkprompt  # noqa: E402
-from novelkit import rag as nkrag  # noqa: E402
+from novelkit import context as nkcontext, quality  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 from novelkit import ui  # noqa: E402
 
@@ -73,9 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=config.get_model(), help="模型 ID")
     parser.add_argument("--base_url", default=config.get_base_url(), help="API 地址")
     parser.add_argument("--api_key", default=None, help="API Key（默认读 .env）")
-    parser.add_argument("--rag", action="store_true", help="启用 RAG 术语上下文检索")
-    parser.add_argument("--no-rag-ask", dest="rag_ask", action="store_false",
-                        help="RAG 开启时默认会额外问一次模型「哪些词要查」；加此项只跑启发式候选")
+    nkcontext.options(parser, partial=True)
     parser.add_argument("--context", type=int, default=500, help="参考前文长度（负数=章节数）")
     parser.add_argument("--future", type=int, default=0, help="参考后文长度（负数=章节数）")
     parser.add_argument("--anchor", type=int, choices=[0, 1, 2], default=1, help="风格基准强度")
@@ -96,93 +93,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="从文件读取补充要求（面板用这种方式传长文本）")
     parser.add_argument("--dry-run", action="store_true", help="只打印将发送的内容，不调用 API、不写文件")
     return parser
-
-
-# ---------------------------------------------------------------------------
-# 上下文（与 main.py 同规则：正数=长度，负数=章节数）
-# ---------------------------------------------------------------------------
-
-def anchor_text(work_dir: Path, target: int, strength: int) -> str:
-    parts: List[str] = []
-    if strength >= 1:
-        intro = nktext.read_text(str(work_dir / "0_translated.txt"), "")
-        if intro and intro.strip():
-            parts.append(f"<work_introduction>\n{intro.strip()}\n</work_introduction>")
-    if strength == 2 and target > 1:
-        first = nktext.read_text(str(work_dir / "1_translated.txt"), "")
-        if first and first.strip():
-            words = first.strip().split()
-            parts.append(f"<first_chapter_sample>\n{' '.join(words[:500])}\n</first_chapter_sample>")
-    return "\n".join(parts)
-
-
-def previous_context(work_dir: Path, target: int, param: int) -> str:
-    if param == 0 or target <= 1:
-        return ""
-    if param > 0:
-        remaining, chunks = param, []
-        for index in range(target - 1, 0, -1):
-            text = nktext.read_text(str(work_dir / f"{index}_translated.txt"), "")
-            if not text or not text.strip():
-                continue
-            size = nktext.count_units(text, "words")
-            if size <= remaining:
-                chunks.insert(0, text.strip())
-                remaining -= size
-            else:
-                chunks.insert(0, nktext.take_tail(text, remaining, "words"))
-                remaining = 0
-            if remaining <= 0:
-                break
-        return "\n\n".join(chunks)
-
-    needed, chunks = abs(param), []
-    for index in range(target - 1, 0, -1):
-        text = nktext.read_text(str(work_dir / f"{index}_translated.txt"), "")
-        if text and text.strip():
-            chunks.insert(0, text.strip())
-            needed -= 1
-        if needed <= 0:
-            break
-    return "\n\n".join(chunks)
-
-
-def future_context(work_dir: Path, target: int, param: int) -> str:
-    if param == 0:
-        return ""
-    chunks: List[str] = []
-    index = target + 1
-    if param > 0:
-        remaining = param
-        while remaining > 0:
-            raw = nktext.read_text(str(work_dir / f"{index}_origin.txt"))
-            if raw is None:
-                break
-            text = raw.strip()
-            if not text:
-                index += 1
-                continue
-            size = nktext.count_units(text, "chars")
-            if size <= remaining:
-                chunks.append(text)
-                remaining -= size
-            else:
-                chunks.append(nktext.take_head(text, remaining, "chars"))
-                remaining = 0
-            index += 1
-        return "\n\n".join(chunks)
-
-    needed = abs(param)
-    while needed > 0:
-        raw = nktext.read_text(str(work_dir / f"{index}_origin.txt"))
-        if raw is None:
-            break
-        if raw.strip():
-            chunks.append(raw.strip())
-            needed -= 1
-        index += 1
-    return "\n\n".join(chunks)
-
 
 
 def merge_translations(
@@ -282,13 +192,13 @@ def _run(args: argparse.Namespace) -> int:
     # 而重译时必须沿用本章已经定下的译法，否则会各译各的。
     store = nkglossary.GlossaryStore(str(work_dir), str(GLOBAL_GLOSSARY))
     combined = store.merged_up_to(args.chapter + 1)
-    chapter_text = "\n".join(zh_paras)
-    future_ctx = future_context(work_dir, args.chapter, args.future)
+    chapter_text = "\n".join(s["text"] for s in segments)
+    future_ctx = nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
 
     system_prompt = nkprompt.load_system_prompt(DEFAULT_PROMPT, work_dir)
-    anchor = anchor_text(work_dir, args.chapter, args.anchor)
-    prev_ctx = previous_context(work_dir, args.chapter, args.context)
+    prev_ctx = nkcontext.adjacent(work_dir, args.chapter, args.context)
+    anchor = nkcontext.anchor(work_dir, args.chapter, args.anchor, prev_ctx)
 
     # ---- 客户端：dry-run 不需要，放在 RAG 之前以便提名关键词
     client = None
@@ -302,32 +212,14 @@ def _run(args: argparse.Namespace) -> int:
             ui.error(str(exc))
             return EXIT_FATAL
 
-    # ---- RAG（与整章翻译同一实现）
+    neighbors = nkcontext.neighbors(rows, (s["row"] for s in segments), distance=args.neighbors)
+    style = nkcontext.style(work_dir, args.chapter, chapter_text, args)
     research = ""
     if args.rag:
-        researcher = nkrag.TermResearcher(str(work_dir))
-        extra_terms: List[str] = []
-        if args.rag_ask and client is not None:
-            try:
-                extra_terms = researcher.propose_terms(
-                    chapter_text, relevant,
-                    complete=lambda s, u: llm.ask_terms(
-                        client, model=args.model, system=s, user=u
-                    ),
-                )
-                if extra_terms:
-                    ui.info("RAG 模型提名关键词: " + "、".join(extra_terms))
-            except Exception as exc:  # noqa: BLE001
-                ui.warn(f"RAG 模型提名失败，改用启发式候选: {exc}")
-        try:
-            findings = researcher.research(
-                chapter_text, relevant, current_chapter=args.chapter, extra_terms=extra_terms
-            )
-            research = researcher.render(findings)
-            if findings:
-                ui.info("RAG 检索到 " + "、".join(f"{f.term}({len(f.snippets)})" for f in findings))
-        except Exception as exc:  # noqa: BLE001
-            ui.warn(f"RAG 检索失败，已跳过: {exc}")
+        research = nkcontext.research(
+            nkcontext.researcher(work_dir, args), args, args.chapter, chapter_text, relevant,
+            lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u),
+        )
 
     instruction = ""
     if args.instruction_file:
@@ -342,7 +234,7 @@ def _run(args: argparse.Namespace) -> int:
     system, user = nkprompt.build_partial_messages(
         system_prompt, segments, relevant,
         anchor=anchor, prev_context=prev_ctx, future_context=future_ctx,
-        research=research, extra_instruction=instruction,
+        research=research, style=style, neighbors=neighbors, extra_instruction=instruction,
     )
 
     if args.dry_run:
@@ -405,13 +297,17 @@ def _run(args: argparse.Namespace) -> int:
     if heading_problem:
         ui.warn(f"第 {args.chapter} 章 {heading_problem}")
 
-    with storage.translation_commit(work_dir, args.chapter, revision, new_text):
-        store.reset()
-        store.merged_up_to(args.chapter + 1)
+    with quality.commit(
+        work_dir, args.chapter, revision, new_text, store=store, relevant=relevant,
+        source=chapter_text, future=future_ctx, args=args, payload=result,
+        alignment=rows,
+        checked_rows=((s["row"], s["text"], by_row[s["row"]]) for s in segments),
+        style_inputs=[(chapter_text, style)], include_current=True,
+    ):
         ui.ok(f"已重译并写回 {replaced} 段 -> {en_path.name}")
 
         # ---- 术语入库（与整章翻译同规则：先到先得 + 冲突拦截） ----
-        proposed = nkglossary.build_chapter_glossary(result)
+        proposed = quality.source_terms(result, chapter_text)
         if any(proposed.values()):
             clean, conflicts = store.sanitize_chapter(
                 args.chapter, proposed, allow_changes=args.allow_term_changes)

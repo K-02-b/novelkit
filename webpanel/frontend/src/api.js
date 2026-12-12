@@ -116,3 +116,12 @@ export function usePreference(name, fallback) {
   )
   return setting
 }
+
+export function fileData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(new Error('读取文件失败，请重新选择'))
+    reader.readAsDataURL(file)
+  })
+}

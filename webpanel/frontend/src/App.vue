@@ -7,6 +7,7 @@ import {
   PanelLeft,
   Settings,
   FilePlus2,
+  NotebookPen,
   ExternalLink,
   LogOut,
   Sun,
@@ -71,6 +72,7 @@ const tabs = [
     <nav class="side-nav" aria-label="主导航" @click="drawer = false">
       <RouterLink to="/overview"><Library />作品概览</RouterLink>
       <RouterLink to="/global-glossary"><BookA />全局术语库</RouterLink>
+      <RouterLink to="/styles"><NotebookPen />文风参考库</RouterLink>
       <RouterLink to="/import"><FilePlus2 />导入 EPUB</RouterLink>
       <div class="section-label">
         作品 <span>{{ workspace.works.length }}</span>

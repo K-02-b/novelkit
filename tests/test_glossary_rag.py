@@ -709,7 +709,7 @@ def build_workspace() -> str:
     Path(tmp, "0_translated.txt").write_text("Introduction.", encoding="utf-8")
     # 第 1 章正文里必须真的出现 主城，否则会被"术语相关性过滤"剔除（这是预期行为）
     Path(tmp, "1_origin.txt").write_text(
-        CORPUS[1] + "他望向主城的方向，主城依旧灯火通明。", encoding="utf-8"
+        CORPUS[1] + "他望向主城的方向，主城依旧灯火通明。地图标出了新地名，传言守卫突然暴毙。", encoding="utf-8"
     )
     for number in (2, 3):
         Path(tmp, f"{number}_origin.txt").write_text(CORPUS[number], encoding="utf-8")

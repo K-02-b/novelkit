@@ -3,6 +3,7 @@ import { ref, reactive, computed, watch, onScopeDispose } from 'vue'
 import {
   ChevronDown,
   Sparkles,
+  NotebookPen,
   Languages,
   ListChecks,
   Trash2,
@@ -19,6 +20,8 @@ const selected = defineModel('selected', { type: Set, required: true })
 const picking = defineModel('picking', { type: Boolean, required: true })
 const open = usePreference('actionsOpen', !window.matchMedia('(max-width:720px)').matches)
 const rag = usePreference('rag', true)
+const ragScope = usePreference('ragScope', 'all')
+const ragAsk = usePreference('ragAsk', true)
 const ignoreDraft = ref(false)
 const rebuild = ref(false)
 const pending = ref(false)
@@ -103,7 +106,13 @@ async function run(kind) {
     !confirm(`确定${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`)
   )
     return
-  const body = { chapter: num, version, rag: rag.value }
+  const body = {
+    chapter: num,
+    version,
+    rag: rag.value,
+    rag_scope: ragScope.value,
+    rag_ask: ragAsk.value,
+  }
   if (translating) Object.assign(body, { force: has_translated, rebuild_glossary: rebuild.value })
   else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
   pending.value = true
@@ -128,6 +137,11 @@ async function run(kind) {
         <ChevronDown :class="{ flip: open }" />本章操作 <small v-if="count">已选 {{ count }} 段</small>
       </button>
       <div class="row wrap tight">
+        <RouterLink
+          class="button small ghost"
+          :to="{ name: 'styles', query: { work, chapter: chapter.num } }"
+          ><NotebookPen />文风参考</RouterLink
+        >
         <button class="ghost small" @click="$emit('add')"><Plus />指定术语</button>
         <RouterLink class="button small ghost" :to="bookRoute(work, 'edit', chapter.num)"
           ><PencilLine />编辑本章</RouterLink
@@ -145,6 +159,14 @@ async function run(kind) {
         <label class="check" title="让模型提名关键词，再检索其他章节中的相关段落"
           ><input type="checkbox" v-model="rag" />跨章检索 RAG</label
         >
+        <select v-if="rag" class="rag-scope" aria-label="检索范围" v-model="ragScope">
+          <option value="all">前后文择优</option>
+          <option value="past">只查前文</option>
+          <option value="future">只查后文</option>
+        </select>
+        <label v-if="rag" class="check" title="每个翻译或精修批次会多调用一次模型">
+          <input type="checkbox" v-model="ragAsk" />模型提名关键词
+        </label>
         <label class="check" title="保留面板指定的手工词条，清除本章自动提取的旧记录"
           ><input type="checkbox" v-model="rebuild" />重建本章术语<span v-if="termCount"
             >（当前 {{ termCount }} 条）</span

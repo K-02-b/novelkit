@@ -10,11 +10,12 @@
 候选词来源（按优先级）
 --------------------
   1. cultural_nuances —— 人工整理的文化/俚语词条，天然是"有特定内涵"的词；
-  2. contextual_terms —— 历史翻译中被判定为"需按语境选择"的词；
-  3. **模型提名**（proposed，可选）—— 翻译前额外调一次模型，让它自己列出
+  2. **模型提名**（proposed，可选）—— 翻译前额外调一次模型，让它自己列出
      "值得先查全书语境"的词；解析时会校验"必须原样出现在本章、长度 2~8、
-     不在 fixed_terms 里"，防止模型凭空造词。开关见 `--rag-ask` / `--no-rag-ask`。
-  4. 新词发现 —— 当前章节中反复出现的 2~6 字中文片段，需同时满足：
+     不在 fixed_terms 里"，防止模型凭空造词。可用 `--no-rag-ask` 关闭。
+  3. contextual_terms —— 历史翻译中被判定为"需按语境选择"的词；
+  4. 明确定义 —— 从允许检索的其他原文章节提取明确命名或释义、且在目标中实际出现的词。
+  5. 新词发现 —— 当前章节中反复出现的 2~6 字中文片段，需同时满足：
        * **凝固度**（cohesion）：各切分点的 `count(g)*N/(count(left)*count(right))`
          都足够高，说明这几个字是"抱团"的，而不是跨词边界的偶然拼接；
        * **自由度**（boundary entropy）：左右邻接字至少要有一侧是分散的
@@ -33,10 +34,8 @@
 
 设计要点
 --------
-* 语料只加载一次（进程内缓存）。首次检索时把 work_dir 下所有 `*_origin.txt`
-  读进内存；以 two/ 的 766 章计算约 5~6 MB，可接受。
-* 检索按 scope 排序：默认只看**后文**（用户要求的"检索后文该词的上下文"），
-  也可切换 past / all。
+* 首次检索加载范围内的 `*_origin.txt`，后续每次请求核对文件状态，仅重读变化的章节。
+* CLI 默认同时检索前后文，按目标句、释义线索和距离重排。past 模式连统计也排除后续原文。
 * 片段按句子边界切分，避免把半句话喂给模型；优先取"有解释性"的句子，
   并尽量让片段分散在不同章节里。
 * 结果有字符预算上限，且预算按词条**均摊**：预算紧张时缩短每条片段，
@@ -97,7 +96,7 @@ _DEFINITION_MARKERS = (
 @dataclass
 class Candidate:
     term: str
-    source: str  # cultural | contextual | discovered
+    source: str  # cultural | contextual | proposed | definition | discovered
     in_chapter: int = 0
     score: float = 0.0
     chapters: List[int] = field(default_factory=list)
@@ -249,6 +248,28 @@ def _definition_bonus(text: str, term: str, *, window: int = 12, max_hits: int =
     return bonus
 
 
+# Narrow patterns for explicit names. A single mention in the target can suffice
+# when another chapter actually defines it. Avoid open-ended forms such as X 是 Y.
+_NAMED = re.compile(
+    r"(?:名为|又称|称为|称作|叫做|叫作|又叫|俗称|简称|所谓|代号(?:是|为)?)"
+    r"[ \t]*[“‘「『《【\x22]?([\u4e00-\u9fff]{2,8}?)(?=的|[^\u4e00-\u9fff]|$)"
+)
+_DEFINED = re.compile(
+    r"(?:^|[^\u4e00-\u9fff])([\u4e00-\u9fff]{2,8})[”’」』》】\x22]?"
+    r"(?:是指|指的是|即指|意味着|也就是)"
+)
+
+
+def _definitions(raw: str) -> set[str]:
+    return {
+        match[1]
+        for pattern in (_NAMED, _DEFINED)
+        for match in pattern.finditer(raw)
+        if _is_meaningful(match[1])
+        and match[1][0] not in _BOUNDARY_STOP and match[1][-1] not in _BOUNDARY_STOP
+    }
+
+
 def _suppress_overlaps(candidates: List[Candidate]) -> List[Candidate]:
     """去掉互为子串的候选，避免同时喂 "苍穹神" 和 "苍穹神木"。
 
@@ -256,7 +277,8 @@ def _suppress_overlaps(candidates: List[Candidate]) -> List[Candidate]:
     """
     kept: List[Candidate] = []
     for candidate in candidates:
-        if any(candidate.term in k.term or k.term in candidate.term for k in kept):
+        if any((candidate.term in k.term or k.term in candidate.term)
+               and not (k.note_only or candidate.note_only) for k in kept):
             continue
         kept.append(candidate)
     return kept
@@ -349,6 +371,7 @@ def extract_candidates(
     max_terms: Optional[int] = 10,
     current_chapter: int = -1,
     extra_terms: Sequence[str] = (),
+    definitions: Sequence[str] = (),
 ) -> List[Candidate]:
     """从当前章节挑出值得检索上下文的候选词。
 
@@ -400,7 +423,14 @@ def extract_candidates(
             continue
         picked[term] = Candidate(term, "proposed", chapter_text.count(term), PROPOSED_SCORE)
 
-    # --- 4. 新词发现（凝固度 + 自由度 + 全书统计）
+    # --- 4. 即使只翻译一句，也查找明确定义的专名。不能覆盖已有译法或模型提名。
+    known = set(picked) | set(fixed)
+    for term in definitions:
+        if term in chapter_text and not _fragment_of_known(term, known):
+            count = chapter_text.count(term)
+            picked[term] = Candidate(term, "definition", count, 1e4 + len(term) + min(count, 10))
+
+    # --- 5. 新词发现（凝固度 + 自由度 + 全书统计）
     known = set(picked) | set(fixed)
     discovered = _discover_candidates(
         chapter_text,
@@ -476,6 +506,14 @@ def _snippet_priority(text: str) -> int:
     return score
 
 
+def _clues(source, term):
+    """Local bigrams around mentions, avoiding a match on the queried name alone."""
+    return {
+        run[i:i+2] for run in _CJK_RUN.findall(source.replace(term, " "))
+        for i in range(len(run)-1) if run[i] not in _BOUNDARY_STOP and run[i+1] not in _BOUNDARY_STOP
+    }
+
+
 class CorpusIndex:
     """全书原文索引：一次加载，多次检索。"""
 
@@ -483,23 +521,57 @@ class CorpusIndex:
         self.work_dir = work_dir
         self._items: Optional[List[Tuple[int, str]]] = None
         self._profile_cache: Dict[str, TermProfile] = {}
+        self._definitions: Dict[int, set[str]] = {}
+        self._signature = None
+
+    def refresh(self, *, through=None):
+        """Refresh once per request, not once per term. Past-only excludes future profiles."""
+        snapshot = []
+        for n in nktext.chapter_files(self.work_dir, "_origin.txt"):
+            if through is not None and n > through:
+                continue
+            path = os.path.join(self.work_dir, f"{n}_origin.txt")
+            info = os.stat(path)
+            snapshot.append((n, info.st_ino, info.st_size, info.st_mtime_ns))
+        if self._signature == snapshot and self._items is not None:
+            return
+        cached = dict(self._items or [])
+        unchanged = set(self._signature or ())
+        items = []
+        for key in snapshot:
+            n = key[0]
+            raw = cached.get(n) if key in unchanged else None
+            if raw is None:
+                raw = nktext.read_text(os.path.join(self.work_dir, f"{n}_origin.txt"), "")
+            if raw.strip():
+                items.append((n, raw))
+        self._definitions = {key[0]: self._definitions[key[0]] for key in snapshot
+                             if key in unchanged and key[0] in self._definitions}
+        self._items = items
+        self._profile_cache.clear()
+        self._signature = snapshot
 
     # ------------------------------------------------------------- 加载
 
     def ensure(self) -> List[Tuple[int, str]]:
         if self._items is None:
-            items: List[Tuple[int, str]] = []
-            for number in nktext.chapter_files(self.work_dir, "_origin.txt"):
-                content = nktext.read_text(
-                    os.path.join(self.work_dir, f"{number}_origin.txt"), ""
-                )
-                if content and content.strip():
-                    items.append((number, content))
-            self._items = items
+            self.refresh()
         return self._items
+
+    def defined_terms(self, target: str, current: int, scope: str) -> List[str]:
+        names = set()
+        for number, raw in self.ensure():
+            if number == current or scope not in ("all", "past" if number < current else "future"):
+                continue
+            if number not in self._definitions:
+                self._definitions[number] = _definitions(raw)
+            names.update(self._definitions[number])
+        return sorted((name for name in names if name in target), key=lambda name: (target.index(name), name))
 
     def invalidate(self) -> None:
         self._items = None
+        self._definitions.clear()
+        self._signature = None
         self._profile_cache.clear()
 
     def chapter_count(self) -> int:
@@ -577,89 +649,66 @@ class CorpusIndex:
 
     # ------------------------------------------------------------- 检索
 
-    def _best_snippet(
-        self, number: int, content: str, term: str, side: str, window: int
-    ) -> Optional[Snippet]:
-        """一章内优先取"最像在解释这个词"的那一处。"""
-        best: Optional[Snippet] = None
-        best_priority = -1
-        start = 0
-        while True:
-            position = content.find(term, start)
-            if position < 0:
-                break
-            start = position + len(term)
-            text = _snippet_around(content, position, len(term), window)
-            priority = _snippet_priority(text)
-            if priority > best_priority:
-                best_priority = priority
-                best = Snippet(number, side, text)
-        return best
-
     def search(
-        self,
-        term: str,
-        *,
-        current: int,
-        limit: int = 3,
-        window: int = 100,
-        scope: str = "future",
+        self, term: str, *, current: int, limit: int = 3, window: int = 100,
+        scope: str = "future", query: str = "",
     ) -> List[Snippet]:
-        """检索 term 在别处的上下文片段。
-
-        scope: future（只看后文，默认）/ past（只看前文）/ all（后文优先，其次前文）
-        片段尽量分散在不同章节：第一轮每章取一条，不够再回头补同章的其它用法。
-        """
+        """Rank across chapters before applying top K. Retain distinct chapter evidence."""
         if not term or limit <= 0:
             return []
-
-        items = self.ensure()
-        future = [(n, t) for n, t in items if n > current]
-        past = [(n, t) for n, t in items if n < current]
-
-        if scope == "past":
-            ordered = list(reversed(past))
-        elif scope == "all":
-            ordered = future + list(reversed(past))
-        else:
-            ordered = future
-
-        snippets: List[Snippet] = []
-        seen = set()
-
-        # 第一轮：每个章节最多一条，保证检索到的语境尽量分散
-        for number, content in ordered:
-            if len(snippets) >= limit:
+        clues = set()
+        for m in re.finditer(re.escape(term), query):
+            phrase = _snippet_around(query, m.start(), len(term), 60)
+            clues.update(_clues(phrase, term))
+            if len(clues) >= 96:
                 break
-            side = "future" if number > current else "past"
-            snippet = self._best_snippet(number, content, term, side, window)
-            if snippet is None:
-                continue
-            fingerprint = snippet.text[:40]
-            if fingerprint in seen:
-                continue
-            seen.add(fingerprint)
-            snippets.append(snippet)
 
-        # 第二轮：后文/前文章节不够时，再从同一章节里补充其它用法
-        if len(snippets) < limit:
-            for number, content in ordered:
-                if len(snippets) >= limit:
-                    break
-                side = "future" if number > current else "past"
-                start = 0
-                while len(snippets) < limit:
-                    position = content.find(term, start)
-                    if position < 0:
-                        break
-                    start = position + len(term)
-                    text = _snippet_around(content, position, len(term), window)
-                    fingerprint = text[:40]
-                    if fingerprint in seen:
-                        continue
-                    seen.add(fingerprint)
-                    snippets.append(Snippet(number, side, text))
-        return snippets
+        candidates = []
+        for number, raw in self.ensure():
+            if number == current or term not in raw:
+                continue
+            side = "future" if number > current else "past"
+            if scope not in (side, "all"):
+                continue
+            chapter = {}
+            for match in re.finditer(re.escape(term), raw):
+                excerpt = _snippet_around(raw, match.start(), len(term), max(0, min(window, 500)))
+                if excerpt in chapter:
+                    continue
+                overlap = len(clues & _clues(excerpt, term)) if clues else 0
+                definition = _snippet_priority(excerpt)
+                if excerpt.find(term + "是") >= 0 or excerpt.find(term + "即") >= 0:
+                    definition += 1
+                score = 3 * definition + 2 * min(4, overlap)
+                key = (-score, abs(number - current), side == "past", match.start())
+                chapter[excerpt] = (key, Snippet(number, side, excerpt))
+            candidates.extend(sorted(chapter.values(), key=lambda pair: pair[0])[:limit])
+
+        ranked = []
+        seen = set()
+        for _, item in sorted(candidates, key=lambda pair: pair[0]):
+            fingerprint = item.text.strip("… ")
+            if fingerprint not in seen:
+                seen.add(fingerprint)
+                ranked.append(item)
+
+        selected = []
+        chapters = set()
+        for item in ranked:
+            if item.chapter in chapters:
+                continue
+            selected.append(item)
+            chapters.add(item.chapter)
+            if len(selected) == limit:
+                break
+        if scope == "all" and limit >= 2 and len(selected) == limit:
+            if len({s.side for s in selected}) == 1:
+                other = next((s for s in ranked if s.side != selected[0].side), None)
+                if other is not None:
+                    selected[-1] = other
+        if len(selected) < limit:
+            selected += [item for item in ranked if item not in selected][:limit-len(selected)]
+        return selected
 
 
 # ---------------------------------------------------------------------------
@@ -848,8 +897,9 @@ class TermResearcher:
         current_chapter: int,
         extra_terms: Sequence[str] = (),
     ) -> List[TermResearch]:
-        if self.max_terms <= 0:
+        if self.max_terms <= 0 or self.budget <= 0:
             return []
+        self.index.refresh(through=current_chapter if self.scope == "past" else None)
         candidates = extract_candidates(
             chapter_text,
             glossary,
@@ -857,6 +907,7 @@ class TermResearcher:
             max_terms=None,
             current_chapter=current_chapter,
             extra_terms=extra_terms,
+            definitions=self.index.defined_terms(chapter_text, current_chapter, self.scope),
         )
 
         cultural = glossary.get("cultural_nuances") or {}
@@ -872,11 +923,11 @@ class TermResearcher:
                 current=current_chapter,
                 limit=self.snippets_per_term,
                 window=self.window,
-                scope=self.scope,
+                scope=self.scope, query=chapter_text,
             )
-            # 自动发现/模型提名的词若检索不到任何别处上下文，就没有检索价值；
+            # 自动发现、明确定义或模型提名的词若检索不到任何别处上下文，就没有检索价值；
             # 人工词条（cultural/contextual）即使没片段也要保留它的说明与既定译法。
-            if not snippets and candidate.source in ("discovered", "proposed"):
+            if not snippets and candidate.source in ("discovered", "proposed", "definition"):
                 continue
 
             _, total, sample = self.index.occurrence_stats(candidate.term)
@@ -888,7 +939,8 @@ class TermResearcher:
                     source=candidate.source,
                     note=note if isinstance(note, str) else None,
                     existing=dict(contexts) if isinstance(contexts, dict) else {},
-                    chapters=[n for n in sample if n != current_chapter][:12],
+                    chapters=[n for n in sample if n != current_chapter
+                              and (self.scope == "all" or (n > current_chapter) == (self.scope == "future"))][:12],
                     total=total,
                     snippets=snippets,
                 )
@@ -939,7 +991,13 @@ class TermResearcher:
             if budget_left < 60:
                 dropped = True
                 break
-            body_text = _clip(snippet.text, min(320, max(60, budget_left - 40)))
+            width = min(320, max(1, budget_left - 42))
+            if width < len(item.term):
+                dropped = True
+                break
+            pos = max(0, snippet.text.find(item.term))
+            offset = min(max(0, pos - (width-len(item.term)) // 2), max(0, len(snippet.text)-width))
+            body_text = snippet.text[offset:offset+width]
             line = (
                 f'    <{snippet.side} chapter="{snippet.chapter}">'
                 f"{_xml_escape(body_text)}</{snippet.side}>"
@@ -979,8 +1037,11 @@ class TermResearcher:
             if dropped:
                 truncated = True
 
-        if truncated:
-            lines.append("  <!-- 预算有限，部分片段或词条已省略 -->")
+        if not used:
+            return ""
+        warning = "  <!-- 预算有限，部分片段或词条已省略 -->"
+        if truncated and available - used >= len(warning) + 1:
+            lines.append(warning)
         lines.append(footer)
         return "\n".join(lines)
 
@@ -991,6 +1052,7 @@ def _xml_escape(text: str) -> str:
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
+        .replace('"', "&quot;")
     )
 
 

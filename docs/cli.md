@@ -47,13 +47,13 @@ python scripts/translate.py --dir my-novel --chapter "1-2" --dry-run
 | `--chapter` / `--tasks` | 指定章号，或按数量选章（互斥） |
 | `--model` / `--base_url` / `--api_key` | 覆盖 `.env` 里的模型配置 |
 | `--model_back` / `--model_review` | 回译 / 评审单独指定模型 |
-| `--context` / `--future` | 前文 / 后文参考量（正数=长度，负数=章节数） |
+| `--context` / `--future` | 默认取前文译文末尾 500 词，后文原文默认 0 字。正数指定长度，负数指定整章数，跳过缺章 |
 | `--unit` | `context`/`future` 正数的计量单位（auto / words / chars） |
-| `--anchor` | 风格基准强度：0 不参考 / 1 仅简介 / 2 简介+首章采样 |
+| `--anchor` | 0 关闭本书基准，1 参考简介译文（默认），2 再加首章译文前 500 词。跳过目标章本身和已完整包含的样本 |
 | `--temp` `--top_p` `--presence_penalty` `--repetition_penalty` | 采样与惩罚参数 |
 | `--thinking` `--thinking_budget` | 启用模型思考过程并给预算 |
 | `--zh` `--zh-retry` | 检查中文残留，并可自动重译 N 次 |
-| `--back` `--review` `--refine` | 翻译后追加回译 / 评审 / 评审后重译 |
+| `--back` `--review` `--refine` | 分别生成回译、独立评审，或先审初稿，仅在有建议时尝试重译。最后一项会在写回前比较初稿和改稿 |
 | `--dry-run` | 预览请求长度、命中术语数和部分上下文，不调用模型或写入译文 |
 | `--force` | 按 `--tasks` 选章时包含已有译文的章节 |
 | `--fail-fast` | 任一章失败后立即停止 |
@@ -63,14 +63,45 @@ python scripts/translate.py --dir my-novel --chapter "1-2" --dry-run
 | `--allow-term-changes` | 允许更正章节级自动译法并回写来源章，保留人工指定的词条 |
 | `--show-conflicts` | 打印累计的冲突记录后退出 |
 | `--reindex` | 只重建 `global_glossary_tracker.json` 后退出 |
-| `--rag` `--rag-scope` `--rag-terms` `--rag-snippets` `--rag-window` `--rag-budget` | RAG 术语上下文检索（默认 10 词 / 3 片段 / 9000 字符预算；开启时默认额外问一次模型提名关键词，`--no-rag-ask` 关闭） |
+| `--rag` `--rag-scope` `--rag-terms` `--rag-snippets` `--rag-window` `--rag-budget` | 启用并设置跨章检索范围、候选词数、片段数、匹配窗口和字符预算，见下表 |
 | `--debug [console\|log]` `--log-dir` `--note [1\|2]` `--output` | 日志与调试输出 |
+
+### 上下文与文风
+
+整章翻译、局部重译、精修共享以下选项。
+
+| 参数 | 作用与默认值 |
+| --- | --- |
+| `--rag` | 启用本书术语检索，CLI 默认关闭。与作品文风设置相互独立 |
+| `--rag-scope all` | 开启检索时默认从前后文择优。`past` 只查前文，`future` 只查后文。想避开后文原文，使用 `--rag-scope past --future 0` |
+| `--rag-terms 10` / `--rag-snippets 3` | 最多取 10 词，每词最多 3 条片段 |
+| `--rag-window 100` / `--rag-budget 9000` | 在词两侧各取约 100 字符，按句界裁剪。整个检索块最多 9000 字符 |
+| `--no-rag-ask` | 略过每批一次的模型提名请求，保留术语表和本地发现。预演时不会调用模型 |
+| `--no-style` | 本次跳过[文风参考库](styles.md)，保留作品设置。独立评审 `check.py` 也支持这个选项 |
+
+`--neighbors 2` 只适用于 `retranslate.py` 和 `refine.py`，指定同章两侧各取几行只读邻段，可选 0 到 5，0 关闭。局部重译和精修按目标行检索。精修每批最多 40 行，`--ignore-draft` 同时隐藏本批现译和邻段英文。它仍保留前章上下文和文风设置。
+
+```bash
+# 在示例作品上预演只查前文的局部重译，保留两侧各一行同章参考
+python scripts/retranslate.py --dir docs/examples/云海来信 --chapter 1 --rows 2 --neighbors 1 --rag --rag-scope past --future 0 --dry-run
+
+# 临时关闭文风库，保留本地术语检索
+python scripts/translate.py --dir my-novel --chapter 12 --rag --no-rag-ask --no-style
+```
+
+字符数与模型的 token 数不同。加大前后文用量前先用 `--dry-run` 检查请求长度。整章任务汇总会计入服务返回的提名、评审、回译及重试用量，包含处理失败的章节。具体费用以服务商账单为准。
 
 ### 模型回复异常时
 
-模型应按 `config/prompt.txt` 返回包含 `translated_content` 的 JSON。脚本只采用最终回复，拒绝空译文、明确的拒答、错误对象和服务标记为截断的内容。自动评审重译和中文残留修正未返回有效结构时，保留前一份译文。
+整章翻译按 `config/prompt.txt` 返回含 `translated_content` 的 JSON。单段接受字符串。多段要求按原文顺序返回字符串数组，每段一项，缺段、空段或一项中包含多段时判为格式错误，按重试设置处理。兼容旧接口返回的换行分隔字符串。
+
+脚本只采用最终回复，拒绝空译文、明确的拒答、错误对象和服务标记为截断的内容。自动评审只有明确返回 `decision` 为 `revise` 并附上非空的 `feedback` 才会触发重译。评审、重译和中文残留修正未返回有效结构时，保留前一份译文。
 
 首次翻译没有旧文件时，格式异常但像英文正文的纯文本仍可带警告保存，请复核该章。已有译文时，纯文本结果、明显过短的长章译文、与并发编辑冲突的结果会保存在作品目录同级的 `.pending/`，终端会给出路径。可对照当前正文手工合并。
+
+若有 4 段及以上原文而译文段数不足三分之一，或旧译文合并到这一程度、选中部分原文却将替换全部英文，候选稿会存入 `.pending/`。请先对照原文恢复段落边界，或重新翻译整章。自动修订打乱已经对齐的段落时会保留初稿。
+
+若发现阿拉伯数字被替换、模型同时提出并使用冲突的固定译名，或等待模型期间相关术语和实际文风参考发生变化，本次候选稿也会进入 `.pending/`。局部重译和精修按行检查，任一行触发保护都会保留原章。自动修订破坏初稿中的数字或已用固定译名时优先保留初稿。仍需人工检查漏译、拼写数字、语义和角色指代。
 
 ## 校对与回译
 
@@ -152,6 +183,8 @@ works/my-novel/
   global_glossary_tracker.json   全书术语总表
   glossary_conflicts.jsonl  术语冲突流水
   glossary.json             作品级术语库（可选）
+  style.json                该作品的文风参考开关、分类与固定章节（可选）
+  .style-source-id          已选译文来源标识，重命名时与作品一起保留
   prompt.txt                追加到默认模板的作品要求（兼容旧的 提示词.txt）
   .backups/                 覆盖或删除前留存的文件副本
 ```
