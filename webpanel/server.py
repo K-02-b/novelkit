@@ -54,8 +54,8 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
-from services import continuity, style_library  # noqa: E402
-from novelkit import memory, semantic, styles  # noqa: E402
+from services import continuity, observer, style_library  # noqa: E402
+from novelkit import memory, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -257,6 +257,17 @@ def api_chapter(handler, match, body, query) -> None:
     _json_response(handler, data)
 
 
+def api_story(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    if match.group("section") == "observer":
+        result = observer.request(work, body)
+        return _json_response(handler, result, 200 if result.get("ok") else 409)
+    result = story.book(work) if handler.command == "GET" else story.update(work, body)
+    _json_response(handler, {"ok": True, **result})
+
+
 def api_continuity(handler, match, body, query) -> None:
     work = _work_dir(match.group("work"))
     if work is None:
@@ -376,6 +387,7 @@ def api_translate(handler, match, body, query) -> None:
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
         refine=body.get("auto_refine") is True,
+        observe=body.get("observe") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
@@ -698,18 +710,24 @@ def api_job_stream(handler, match, body, query) -> None:
 
 
 def api_credentials(handler, match, body, query) -> None:
-    _json_response(handler, creds_service.status())
+    status = creds_service.status()
+    # 版本只用于比较。配置未变时不重复向每台设备发送完整的模型列表。
+    if status.get("ok") and query.get("version") == [status["version"]]:
+        return _json_response(handler, {"ok": True, "unchanged": True})
+    _json_response(handler, status)
 
 
 @storage.locked()
 def api_credentials_save(handler, match, body, query) -> None:
+    if jobs_service.active_job() and ("action" in body or not body.get("dry_run")):
+        raise storage.Conflict("有任务正在运行，请等任务结束后再修改模型配置")
     result = creds_service.save(body)
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
 def api_credentials_verify(handler, match, body, query) -> None:
     """用当前 API Key 与地址向模型服务发一次最小请求，验证配置可用。"""
-    result = creds_service.verify_model_api()
+    result = creds_service.verify_model_api(body.get("version"))
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
@@ -885,7 +903,7 @@ def api_chapter_save(handler, match, body, query) -> None:
         return _error(handler, "side 只能是 origin 或 translated")
     try:
         result = editor_service.save_text(work, number, side, body.get("text"),
-                                          create=bool(body.get("create")),
+                                          create=bool(body.get("create")), manual=True,
                                           expected=body.get("version"))
     except editor_service.EditorConflict as exc:
         return _error(handler, str(exc), 409)
@@ -896,6 +914,8 @@ def api_chapter_save(handler, match, body, query) -> None:
 
 _REVIEW = re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<num>\d{1,9})/(?P<token>[a-f0-9]{12})$")
 ROUTES: List[Route] = [
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story)$"), api_story),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),
@@ -1216,8 +1236,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 未配置令牌时退回"仅本机"，与旧行为一致。
         if self._handle_auth(path, method, query):
             return
-        if not AUTH_TOKEN and not self._client_is_local():
-            return _error(self, "仅允许本机访问", 403)
+        if not AUTH_TOKEN:
+            if not self._client_is_local():
+                return _error(self, "仅允许本机访问", 403)
+            # 本机 Nginx 连入面板时源地址也是回环地址。避免忘配令牌就开放面板。
+            if any(name in self.headers for name in (
+                "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP",
+            )):
+                return _error(self, "通过反向代理访问面板前，请先设置 PANEL_TOKEN 并重启面板", 403)
 
         if path == "/tools" or path.startswith("/tools/"):
             return self._proxy_tool(path if path != "/tools" else "/tools/", method)

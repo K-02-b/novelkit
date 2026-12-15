@@ -95,7 +95,7 @@ def continuity(work, number, source, args, nearby=""):
     if chosen.tone_conflict:
         ui.info("相同台词的语气线索有差异，本次跳过冲突译例")
     if chosen.block:
-        ui.info(f"本书记忆 · {len(chosen.cards)} 条人物与设定 · {len(chosen.examples)} 条已校译例")
+        ui.info(f"本书记忆 · {len(chosen.cards)} 条人物与设定 · {len(chosen.facts)} 条剧情与偏好 · {len(chosen.examples)} 条已校译例")
     return chosen
 
 

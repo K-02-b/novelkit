@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { LoaderCircle } from '@lucide/vue'
 import { useLoader, request, workPath, usePreference } from '../api'
+import { kindLabels } from '../story'
 
 const props = defineProps({
   work: String,
@@ -103,7 +104,9 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
       <p class="tip" v-else>
         预览不发给模型，不会修改翻译选项。实际任务会按设置使用检索，模型提名、邻段和字数限制可能改变结果。
       </p>
-      <p v-if="!memoryEnabled" class="warn">翻译选项中已暂停本书记忆，预览不使用卡片和译例。</p>
+      <p v-if="!memoryEnabled" class="warn">
+        翻译选项中已暂停本书记忆，预览不使用卡片、译例、剧情记忆和翻译偏好。
+      </p>
       <p v-if="!enabled" class="warn">已关闭跨章检索。下方的跨章原文仅供查看。</p>
       <p v-else-if="scope !== preference" class="warn">当前翻译选项为「{{ labels[preference] }}」。</p>
     </div>
@@ -117,7 +120,7 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
       <div class="info stack tight">
         <strong
           >{{ result.cards.length }} 张卡片 · {{ result.examples.length }} 条已校译例 ·
-          {{ summary }} 条检索片段</strong
+          {{ result.facts?.length || 0 }} 条剧情记忆 · {{ summary }} 条检索片段</strong
         >
         <p v-if="result.tones.length">原文语气线索 · {{ result.tones.join('、') }}</p>
         <button
@@ -132,11 +135,28 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
         </button>
       </div>
       <div
-        v-if="result.cards.length || result.examples.length"
+        v-if="result.cards.length || result.examples.length || result.facts?.length"
         class="stack tight"
         :class="{ 'after-lookup': result.keyword }"
       >
         <strong>本书已确认</strong>
+        <div class="entry stack" v-for="fact in result.facts" :key="fact.id">
+          <div class="row wrap between tight">
+            <strong
+              >{{ fact.subject || '本书' }} · {{ kindLabels[fact.kind] }}
+              <small>第 {{ fact.revealed }} 章起</small></strong
+            >
+            <button
+              v-if="fact.kind !== 'preference'"
+              class="small"
+              @click="$emit('jump', { number: fact.chapter, paragraph: fact.paragraph })"
+            >
+              查看原文
+            </button>
+          </div>
+          <p>{{ fact.object ? fact.object + ' · ' : '' }}{{ fact.value }}</p>
+          <p class="tip" v-if="fact.known_by?.length">限视角 · {{ fact.known_by.join('、') }}</p>
+        </div>
         <div v-for="card in result.cards" :key="card.id" class="entry stack">
           <strong
             >{{ card.name }} {{ card.pronouns }} <small>第 {{ card.chapter }} 章起</small></strong

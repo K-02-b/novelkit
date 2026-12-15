@@ -56,6 +56,7 @@ async function buildIndex() {
   }
 }
 const autoRefine = ref(false)
+const observe = ref(false)
 const hints = computed(() => props.chapter.insights?.issues.length || 0)
 const ignoreDraft = ref(false)
 const rebuild = ref(false)
@@ -184,6 +185,7 @@ function reset() {
   ignoreDraft.value = false
   rebuild.value = false
   autoRefine.value = false
+  observe.value = false
 }
 watch(() => props.chapter.version, reset)
 watch(finished, (meta) => {
@@ -216,12 +218,15 @@ async function run(kind) {
   try {
     if (!(await model.value.ensure()) || !isCurrent()) return
     const scope = rows.length ? `选中的 ${rows.length} 段` : '整章'
-    if (translating && (has_translated || rebuild.value)) {
+    if (translating && (has_translated || rebuild.value || observe.value)) {
       if (
         !confirm(
           '确定翻译整章？' +
             (has_translated ? '将备份并替换现有译文。' : '') +
-            (rebuild.value ? '会重建本章自动生成的术语。' : ''),
+            (rebuild.value ? '会重建本章自动生成的术语。' : '') +
+            (observe.value
+              ? '成功后会另发本章中文原文给当前模型提取剧情记忆草稿，可能产生额外费用。'
+              : ''),
         )
       )
         return
@@ -244,6 +249,7 @@ async function run(kind) {
         force: has_translated,
         rebuild_glossary: rebuild.value,
         auto_refine: autoRefine.value,
+        observe: observe.value,
       })
     else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
     await savePrompt(kind)
@@ -300,7 +306,9 @@ async function run(kind) {
             (chapter.insights?.cards || 0) +
             ' 张卡片和 ' +
             (chapter.insights?.examples || 0) +
-            ' 条已校译例'
+            ' 条已校译例和 ' +
+            (chapter.insights?.facts || 0) +
+            ' 条剧情记忆'
           "
           @click="$emit('tools', hints || chapter.insights?.pending.length ? 'review' : 'memory')"
         >
@@ -323,12 +331,13 @@ async function run(kind) {
         </button>
       </div>
     </div>
-    <p class="quiet action-hint" v-if="ignoreDraft || rebuild || autoRefine">
+    <p class="quiet action-hint" v-if="ignoreDraft || rebuild || autoRefine || observe">
       {{
         [
           ignoreDraft && '精修时忽略初稿',
           rebuild && '整章翻译时重建术语',
           autoRefine && '整章翻译后自动审校',
+          observe && '翻译后提取剧情记忆',
         ]
           .filter(Boolean)
           .join(' · ')
@@ -374,11 +383,13 @@ async function run(kind) {
           <button class="ghost icon" aria-label="关闭翻译选项" @click="closeOptions"><X /></button>
         </div>
         <div class="stack tight">
-          <div v-if="chapter.insights?.memory_version !== 'empty' || !memoryEnabled">
+          <div>
             <label class="check"
               ><input type="checkbox" v-model="memoryEnabled" />使用本书记忆卡与已校译例</label
             >
-            <p class="quiet">这项设置按作品保存在当前浏览器。关闭后仍能在本地校对。</p>
+            <p class="quiet">
+              同时控制已确认的剧情记忆和翻译偏好。按作品保存在当前浏览器，关闭后仍能在本地校对。
+            </p>
           </div>
           <label class="check"><input type="checkbox" v-model="rag" />跨章检索 RAG</label>
           <template v-if="rag">
@@ -418,6 +429,12 @@ python scripts/index_book.py --fetch-model</pre>
         </div>
         <div class="stack tight">
           <strong>仅本章</strong>
+          <label class="check"
+            ><input type="checkbox" v-model="observe" />整章翻译后自动提取剧情记忆</label
+          >
+          <p class="quiet">
+            成功后另发本章中文原文给模型，可能产生额外费用。请到「记忆与校对 → 剧情记忆」审核草稿。
+          </p>
           <label class="check"><input type="checkbox" v-model="autoRefine" />整章翻译后自动审校</label>
           <p class="quiet">请模型核对原文、人物口吻与初稿，按需重译。额外调用模型 1 至 2 次。</p>
           <label v-if="canRefine" class="check"

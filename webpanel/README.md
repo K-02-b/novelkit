@@ -53,6 +53,7 @@
 | --- | --- |
 | 找章节 | 点击章号打开目录，按章号搜索，用方向键和 `Enter` 跳转。「待译」先找后续缺译文的章节，读到书尾后回到前面跳过的章节 |
 | 登记译法 | 选中同一中文段落内的词句，点「指定术语」。自动填入原词和当前章号，确认保存后刷新高亮 |
+| 提取与审核剧情 | 「记忆与校对 → 剧情记忆」中切换提取、待审核、时间线、整理和校稿偏好。见[操作示例](../docs/story-memory.md) |
 | 管理人物与设定 | 选中中文名称 →「建记忆卡」。在「记忆与校对」按版本维护，后文的变化用「从本章另存」 |
 | 留下已校对白 | 点行号 →「存为译例」，确认后可在本书后续章节按需参考 |
 | 核对翻译依据 | 「记忆与校对 → 检索预览」查看命中的卡片、译例和本书原文。可仅预览勾选行。也可选中中文原词点「查上下文」，先查前文 |
@@ -78,7 +79,18 @@
 
 ## 翻译与精修
 
-在「设置 → 模型 API」保存模型信息。密钥留空会保留已有密钥。「恢复默认值」会清空自定义地址和模型 ID。「验证连接」向已保存的服务请求模型列表，实际生成仍受模型权限、余额及接口兼容性影响。
+### 模型配置组
+
+在「设置 → 模型 API」中，「配置组」和「当前模型」用于选择。选择后还需点击启用或保存才会生效。设置适用于这台服务器上的所有作品和用户，任务进行中不能切换。需要不同服务时，先等任务结束，再切换到相应的组。
+
+1. **第一组。** 旧版配置自动显示为「默认配置」。展开「连接与模型列表」可改名。填 API 地址、密钥和当前模型 ID，在「更多可选模型」每行填一个备用 ID。地址和模型 ID 留空分别使用内置默认值。
+2. **添加与切换。** 在「配置组」选「＋ 新建配置组」，输入另一套信息并保存启用。如果只想准备备用组，取消勾选「保存后立即在所有设备上启用」，点「仅保存配置组」。每组独立保留密钥，修改同组时留空保留密钥，更改地址时需重新输入。最多 50 组，每组最多 500 个模型。已保存的模型可直接在「当前模型」中切换。
+3. **验证与发现模型。** 「验证连接」会向已启用的服务请求模型列表，发现的新 ID 会合并进待保存列表，核对后点「保存更改」。服务不支持列举模型时，可手工填写。验证成功仍需确认生成权限、余额和接口兼容性。
+4. **删除。** 先启用另一组，再选中要删除的组，展开「连接与模型列表」并确认删除。
+
+**跨设备使用。** 手机、电脑登录[同一台服务器](../deploy/cloud.md#在手机和电脑上管理配置组)即可。切回设置页或网络恢复时会检查更新，页面可见期间每 15 秒也会检查。另一台设备改动配置后，未编辑的表单自动同步。有未保存的改动时，页面会保留草稿并提示冲突，服务器也会拒绝过期提交。点「重新加载」并确认后才会放弃草稿。
+
+**密钥保管。** 面板不会把已保存的密钥返回浏览器。所有组保存在服务器项目根目录的 `.env` 中，采用明文存储。启用组使用 `API_BASE_URL`、`API_KEY`、`API_MODEL`，其余组和列表保存在以 `# NOVELKIT_PROFILES_V1=` 开头的注释行，普通命令行只加载启用组。请保留该行，限制文件访问权限。更改前的 `.env.bak` 可能含旧密钥或已删除组的密钥，请勿上传或分享这两个文件。进程环境变量优先于文件，外部注入的配置也可能随保存写入文件。手动改动文件后重启面板。
 
 没有密钥时，点 AI 操作会弹出配置窗口。保存后保留选中的行，再次点击任务才会调用模型。
 
@@ -151,6 +163,11 @@ npm run build
 .venv/bin/python tests/test_glossary_rag.py
 .venv/bin/python tests/test_agent_context.py
 .venv/bin/python tests/test_continuity.py
+.venv/bin/python -m unittest discover -s tests -p "test_story*.py"
+.venv/bin/python tests/test_card_evidence.py
+.venv/bin/python tests/test_preferences.py
+.venv/bin/python tests/test_observer.py
+.venv/bin/python tests/test_profiles.py
 .venv/bin/python tests/test_styles.py
 .venv/bin/python tests/test_local_api.py
 .venv/bin/python tests/test_webpanel.py
@@ -166,6 +183,8 @@ npm run build
 .venv/bin/python tests/browser_styles.py
 .venv/bin/python tests/browser_workflows.py
 .venv/bin/python tests/browser_continuity.py
+.venv/bin/python tests/browser_story.py
+.venv/bin/python tests/browser_profiles.py
 ```
 
 已有 Chromium 时可跳过浏览器下载。测试优先使用 `CHROMIUM` 指定的路径，其次是系统 `chromium`，最后使用 Playwright 安装的版本。

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, reactive, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
-import { ExternalLink, Settings2 } from '@lucide/vue'
+import { ExternalLink } from '@lucide/vue'
 import { post, notify, workspace, report } from '../api'
 import ModelForm from '../components/ModelForm.vue'
 const model = ref(null)
@@ -36,38 +36,40 @@ async function saveTool(id) {
       <h1>设置</h1>
     </div>
     <ModelForm ref="model" />
-    <section v-if="workspace.tools.length" class="card section stack">
-      <h2 class="row"><Settings2 />外部工具</h2>
-      <p class="muted">可选的第三方服务需要单独部署。请只处理你拥有版权或已获授权的作品。</p>
-      <form
-        class="stack tight"
-        v-for="tool in workspace.tools"
-        :key="tool.id"
-        @submit.prevent="saveTool(tool.id)"
-      >
-        <label :for="tool.id"
-          >{{ tool.label }} <small>{{ tool.reachable ? '可连接' : '未连接' }}</small></label
+    <details v-if="workspace.tools.length" class="card section">
+      <summary>外部工具</summary>
+      <div class="stack">
+        <p class="muted">可选的第三方服务需要单独部署。请只处理你拥有版权或已获授权的作品。</p>
+        <form
+          class="stack tight"
+          v-for="tool in workspace.tools"
+          :key="tool.id"
+          @submit.prevent="saveTool(tool.id)"
         >
-        <div class="row wrap">
-          <input
-            class="flex"
-            type="url"
-            :id="tool.id"
-            :disabled="!!toolPending"
-            v-model.trim="tools[tool.id]"
-            placeholder="留空恢复默认地址"
-          />
-          <button :disabled="!!toolPending">保存</button>
-          <a
-            class="button icon"
-            :aria-label="'打开' + tool.label"
-            :href="workspace.health.tool_proxy ? '/tools/' + tool.id + '/' : tool.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            ><ExternalLink
-          /></a>
-        </div>
-      </form>
-    </section>
+          <label :for="tool.id"
+            >{{ tool.label }} <small>{{ tool.reachable ? '可连接' : '未连接' }}</small></label
+          >
+          <div class="row wrap">
+            <input
+              class="flex"
+              type="url"
+              :id="tool.id"
+              :disabled="!!toolPending"
+              v-model.trim="tools[tool.id]"
+              placeholder="留空恢复默认地址"
+            />
+            <button :disabled="!!toolPending">保存</button>
+            <a
+              class="button icon"
+              :aria-label="'打开' + tool.label"
+              :href="workspace.health.tool_proxy ? '/tools/' + tool.id + '/' : tool.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              ><ExternalLink
+            /></a>
+          </div>
+        </form>
+      </div>
+    </details>
   </div>
 </template>

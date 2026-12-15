@@ -184,6 +184,11 @@ def run(page, root, base, model):
     page.get_by_label("英文代词").select_option("she/her")
     page.get_by_label("怎么说话").fill("对孩子轻声安抚，面对挑衅时只说短句。")
     shot("card")
+    button("关联本章原文").click()
+    page.get_by_label("选取含名称或别名的段落").select_option(index=1)
+    expect(page.get_by_label("原文连续引句")).to_have_value(zh.splitlines()[0])
+    page.get_by_label("原文连续引句").fill("九爷是船主的女儿")
+    shot("card-source")
     button("保存记忆卡").click()
     expect(page.locator(".continuity .info")).to_contain_text("已保存")
     button("关闭记忆与校对").click()
@@ -195,6 +200,24 @@ def run(page, root, base, model):
     assert data["selected"]["cards"][0]["name"] == "九爷", data
     assert "My turn" in data["selected"]["examples"][0]["en"], data
     print("PASS selection to dated character card and approved example")
+
+    # Changing even the unquoted part of the anchored paragraph stops reuse.
+    (work / "1_origin.txt").write_text(zh.replace("水手们", "船员们"), encoding="utf-8")
+    assert not page.request.get(api + "/memory/300").json()["selected"]["cards"]
+    page.reload()
+    button("记忆与校对").click()
+    button("本书记忆").click()
+    button("只看失效卡片").click()
+    button("编辑此版本").click()
+    expect(button("保存记忆卡")).to_be_disabled()
+    button("重新关联原文").click()
+    expect(page.locator(".continuity .pair")).to_contain_text("船员们叫她阿九")
+    button("保存记忆卡").click()
+    expect(page.locator(".continuity .info")).to_contain_text("已保存")
+    button("第 1 章 · 原文第 1 段").click()
+    expect(page.locator(".parallel.reviewing")).to_contain_text("船员们叫她阿九")
+    assert page.request.get(api + "/memory/300").json()["selected"]["cards"]
+    print("PASS card evidence, stale status, explicit rebinding and jumping to the source")
 
     page.goto(reader + "300")
     expect(page.locator(".parallel")).to_have_count(2)

@@ -1,0 +1,567 @@
+"""Book-local, evidence-backed facts. Model output is never approved implicitly.
+
+A single SQLite file supports incremental jobs without rewriting a whole book
+on every chapter. Reads of books without a timeline never create a database.
+All writes share the panel/CLI publication lock and a per-book revision.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import uuid
+from collections import defaultdict
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from . import align, memory, storage, text
+
+FILE = "story.sqlite3"
+KINDS = {
+    "identity": "身份",
+    "setting": "设定",
+    "relationship": "关系",
+    "alias": "别名",
+    "event": "事件",
+    "voice": "语气",
+    "preference": "校稿偏好",
+}
+FIELDS = {
+    "subject",
+    "object",
+    "value",
+    "chapter",
+    "paragraph",
+    "quote",
+    "revealed",
+    "until",
+    "known_by",
+    "known_from",
+}
+MAX_ITEMS = 50000
+
+
+@contextmanager
+def _database(work: Path, *, write=False):
+    path = work / FILE
+    if any(
+        Path(str(path) + suffix).is_symlink()
+        for suffix in ("", "-journal", "-wal", "-shm")
+    ):
+        raise memory.MemoryInputError("剧情记忆文件位置无效")
+    if not write and (not path.exists() or path.stat().st_size == 0):
+        yield None
+        return
+    if not path.exists():
+        # Do not recreate a deleted book.
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    try:
+        uri = path.absolute().as_uri() + ("?mode=rw" if write else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True)) as db, db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+                new = not db.execute("PRAGMA user_version").fetchone()[0]
+                db.execute("""CREATE TABLE IF NOT EXISTS book (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    version TEXT, learning INTEGER, viewpoint TEXT)""")
+                db.execute("INSERT OR IGNORE INTO book VALUES (1,'empty',0,'')")
+                db.execute("""CREATE TABLE IF NOT EXISTS facts (
+                    id TEXT PRIMARY KEY, fingerprint TEXT UNIQUE,
+                    status TEXT, revealed INTEGER, payload TEXT)""")
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS visible ON facts(status, revealed)"
+                )
+                if new:
+                    # A rejected first edit should leave a readable empty store.
+                    db.execute("PRAGMA user_version=1")
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+            else:
+                db.execute("BEGIN")
+            yield db
+    except sqlite3.Error as exc:
+        raise memory.MemoryInputError(
+            "无法读写剧情记忆，请检查 story.sqlite3 和磁盘权限"
+        ) from exc
+
+
+def _settings(db):
+    if db is None:
+        return {"version": "empty", "learning": False, "viewpoint": ""}
+    row = db.execute(
+        "SELECT version,learning,viewpoint FROM book WHERE singleton=1"
+    ).fetchone()
+    if not row:
+        raise memory.MemoryInputError("剧情记忆缺少版本信息")
+    version, learning, viewpoint = row
+    return {"version": version, "learning": bool(learning), "viewpoint": viewpoint}
+
+
+def _changed(db):
+    db.execute("UPDATE book SET version=?", (uuid.uuid4().hex,))
+
+
+def learning_enabled(work):
+    with _database(work) as db:
+        return _settings(db)["learning"]
+
+
+def _string(value, field, limit, optional=False):
+    if (
+        not isinstance(value, str)
+        or len(value) > limit
+        or len(value.splitlines()) > 1
+        or not (value.strip() or optional)
+        or re.search(r"[\x00-\x1f\ud800-\udfff]", value)
+    ):
+        raise memory.MemoryInputError(f"请检查{field}，最多 {limit} 字，限单行")
+    return value.strip()
+
+
+def _name(value, optional=False):
+    name = _string(value, "中文名称", 32, optional)
+    if name and (
+        not text.has_cjk(name) or name in {"他", "她", "它", "我", "你", "他们", "她们"}
+    ):
+        raise memory.MemoryInputError("请使用中文名称或专有称呼")
+    return name
+
+
+def _number(value, minimum=0):
+    if type(value) is not int or not minimum <= value <= 999999999:
+        raise memory.MemoryInputError(f"请检查章号或段号，应为不小于 {minimum} 的整数")
+    return value
+
+
+def _paragraph(work, item, cache, side="origin"):
+    chapter, pos = _number(item["chapter"]), _number(item["paragraph"], 1)
+    key = chapter, side
+    if key not in cache:
+        path = work / f"{chapter}_{side}.txt"
+        if len(cache) >= 64:
+            cache.clear()
+        cache[key] = (
+            []
+            if path.is_symlink()
+            else align.split_paragraphs(text.read_text(path, ""))
+        )
+    lines = cache[key]
+    return lines[pos - 1] if 1 <= pos <= len(lines) else ""
+
+
+def _digest(line):
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def _fresh(work, item, cache):
+    if item["kind"] == "preference":
+        return all(
+            _digest(_paragraph(work, sample, cache, "translated")) == sample["digest"]
+            for sample in item["samples"]
+        )
+    return _digest(_paragraph(work, item, cache)) == item["digest"]
+
+
+def _preference(raw):
+    samples = raw.get("samples")
+    if not isinstance(samples, list) or not 2 <= len(samples) <= 5:
+        raise memory.MemoryInputError("偏好需至少两处独立校稿依据")
+    checked = []
+    for s in samples:
+        if not isinstance(s, dict) or not re.fullmatch(
+            "[a-f0-9]{64}", str(s.get("digest"))
+        ):
+            raise memory.MemoryInputError("无效的校稿依据")
+        checked.append(
+            {
+                "chapter": _number(s.get("chapter")),
+                "paragraph": _number(s.get("paragraph"), 1),
+                "digest": s["digest"],
+            }
+        )
+    if len({(s["chapter"], s["paragraph"]) for s in checked}) != len(checked):
+        raise memory.MemoryInputError("校稿依据不能重复")
+    return {
+        "samples": checked,
+        "before": _string(raw.get("before"), "原表达", 100),
+        "after": _string(raw.get("after"), "新表达", 100, True),
+    }
+
+
+def _prepare(work, raw, cache):
+    if not isinstance(raw, dict) or raw.get("kind") not in tuple(KINDS):
+        raise memory.MemoryInputError("请选择剧情记忆类别")
+    kind = raw["kind"]
+    pref = kind == "preference"
+    pair = kind in ("relationship", "alias")
+    chapter = _number(raw.get("chapter"))
+    first = chapter + int(pref)
+    revealed = _number(raw.get("revealed", first), first)
+    until = raw.get("until")
+    if until is not None:
+        until = _number(until, revealed)
+    known_from = raw.get("known_from")
+    if known_from is not None:
+        known_from = _number(known_from, revealed)
+        if until is not None and known_from > until:
+            raise memory.MemoryInputError("角色获知章不能晚于结束章")
+    known = raw.get("known_by", [])
+    if not isinstance(known, list) or len(known) > 20:
+        raise memory.MemoryInputError("知情人最多 20 位")
+    item = {
+        "kind": kind,
+        "chapter": chapter,
+        "paragraph": _number(raw.get("paragraph"), 1),
+        "quote": _string(raw.get("quote"), "原句", 240),
+        "subject": _name(raw.get("subject", ""), pref),
+        "object": _name(raw.get("object")) if pair else "",
+        "value": _string(raw.get("value"), "简述", 240),
+        "known_by": list(dict.fromkeys(_name(name) for name in known)),
+        "revealed": revealed,
+        "until": until,
+        "known_from": known_from,
+    }
+    if pref:
+        item.update(_preference(raw))
+        if (
+            chapter != max(s["chapter"] for s in item["samples"])
+            or not any(
+                s["chapter"] == chapter and s["paragraph"] == item["paragraph"]
+                for s in item["samples"]
+            )
+            or item["quote"] not in _paragraph(work, item, cache, "translated")
+            or not _fresh(work, item, cache)
+        ):
+            raise memory.MemoryInputError("校稿依据已变动，请核对译文")
+        return item
+    line = _paragraph(work, item, cache)
+    if item["quote"] not in line:
+        raise memory.MemoryInputError("引文与所选原文段落不符，请核对章号、段号和原句")
+    if (
+        item["subject"] not in item["quote"]
+        or item["object"] not in item["quote"]
+        or item["subject"] == item["object"]
+    ):
+        raise memory.MemoryInputError("请引用包含相关名称的原句，双方名称不可相同")
+    return {**item, "digest": _digest(line)}
+
+
+def _put(db, item, *, key=None, work=None):
+    # Re-running an observer must not resurrect a previously rejected suggestion.
+    fingerprint = (
+        [item["before"].casefold(), item["after"].casefold()]
+        if item["kind"] == "preference"
+        else item
+    )
+    signature = _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
+    payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    if key:
+        try:
+            db.execute(
+                """UPDATE facts SET fingerprint=?,status='pending',revealed=?,payload=?
+                          WHERE id=?""",
+                (signature, item["revealed"], payload, key),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise memory.MemoryInputError("相同的剧情记忆已存在") from exc
+        return 1
+    if item["kind"] == "preference" and work is not None:
+        row = db.execute(
+            "SELECT status,payload FROM facts WHERE fingerprint=?", (signature,)
+        ).fetchone()
+        if row and row[0] != "rejected" and not _fresh(work, json.loads(row[1]), {}):
+            # Preserve the superseded decision, but let fresh samples start a new review.
+            db.execute(
+                "UPDATE facts SET fingerprint=NULL WHERE fingerprint=?", (signature,)
+            )
+    return db.execute(
+        "INSERT OR IGNORE INTO facts VALUES (?,?,'pending',?,?)",
+        (uuid.uuid4().hex, signature, item["revealed"], payload),
+    ).rowcount
+
+
+def _check_size(db):
+    if db.execute("SELECT COUNT(*) FROM facts").fetchone()[0] > MAX_ITEMS:
+        raise memory.MemoryInputError("本书记忆已达 5 万条上限，未保存本批")
+
+
+@storage.locked()
+def add_drafts(work: Path, drafts: list[dict]) -> int:
+    if not drafts:
+        return 0
+    with _database(work, write=True) as db:
+        cache = {}
+        count = sum(_put(db, _prepare(work, raw, cache), work=work) for raw in drafts)
+        if count:
+            _check_size(db)
+            _changed(db)
+        return count
+
+
+def _items(db, *, through=None):
+    if db is None:
+        return []
+    sql = "SELECT id,status,payload FROM facts"
+    rows = (
+        db.execute(sql)
+        if through is None
+        else db.execute(
+            sql + " WHERE status='approved' AND revealed<=? ORDER BY revealed,rowid",
+            (through,),
+        )
+    )
+    try:
+        return [
+            {**json.loads(raw), "id": key, "status": status}
+            for key, status, raw in rows
+        ]
+    except (ValueError, TypeError) as exc:
+        raise memory.MemoryInputError("剧情记忆格式损坏，请检查 story.sqlite3") from exc
+
+
+def _snapshot(work, db):
+    from .story_audit import audit
+
+    items = _items(db)
+    cache = {}
+    for item in items:
+        item["stale"] = not _fresh(work, item, cache)
+    anchors = {}
+    cards = [
+        {**c, "stale": not memory.card_valid(work, c, anchors)}
+        for c in memory.load(work)["cards"]
+    ]
+    issues = audit(items, cards)
+    return {**_settings(db), "items": items, "issues": issues}
+
+
+def book(work):
+    with _database(work) as db:
+        return _snapshot(work, db)
+
+
+def _change_status(work, db, action, ids):
+    if (
+        not isinstance(ids, list)
+        or not 1 <= len(ids) <= 500
+        or any(not isinstance(i, str) for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise memory.MemoryInputError("请选择 1 至 500 条不同的记录")
+    target = {"approve": "approved", "reject": "rejected", "restore": "pending"}[action]
+    cache = {}
+    for key in ids:
+        row = db.execute(
+            "SELECT status,payload FROM facts WHERE id=?", (key,)
+        ).fetchone()
+        if not row:
+            raise storage.Conflict("记忆记录已变更，请刷新")
+        if action == "approve" and (
+            row[0] != "pending" or not _fresh(work, json.loads(row[1]), cache)
+        ):
+            raise storage.Conflict("仅能确认依据有效的待审记录，整批未修改")
+        db.execute("UPDATE facts SET status=? WHERE id=?", (target, key))
+
+
+def _edit(work, db, body):
+    key, changes = body.get("id"), body.get("changes")
+    if not isinstance(key, str) or not isinstance(changes, dict) or not changes:
+        raise memory.MemoryInputError("请检查修改内容")
+    row = db.execute("SELECT payload FROM facts WHERE id=?", (key,)).fetchone()
+    if not row:
+        raise storage.Conflict("记忆记录已变更，请刷新")
+    old = json.loads(row[0])
+    allowed = (
+        {"subject", "value", "known_by", "revealed", "until"}
+        if old["kind"] == "preference"
+        else FIELDS
+    )
+    if set(changes) - allowed:
+        raise memory.MemoryInputError("不能修改这些字段")
+    if (
+        not _fresh(work, old, {})
+        and not {"chapter", "paragraph", "quote"} <= changes.keys()
+    ):
+        raise storage.Conflict("依据已变更，请重新绑定原句")
+    item = _prepare(work, {**old, **changes}, {})
+    if item["kind"] != "preference":
+        _check_source(work, item, body)
+    _put(db, item, key=key)
+
+
+def _check_source(work, item, body):
+    revision = body.get("chapter_version")
+    if not revision:
+        raise memory.MemoryInputError("请重新载入原文再保存")
+    storage.check_version(work, item["chapter"], revision)
+
+
+@storage.locked()
+def update(work, body):
+    with _database(work, write=True) as db:
+        current = _settings(db)
+        if current["version"] != body.get("version"):
+            raise storage.Conflict("剧情记忆已更新，请刷新后重试")
+        action = body.get("action")
+        if action in ("approve", "reject", "restore"):
+            _change_status(work, db, action, body.get("ids"))
+        elif action == "edit":
+            _edit(work, db, body)
+        elif action == "create":
+            raw = body.get("item")
+            if not isinstance(raw, dict) or raw.get("kind") == "preference":
+                raise memory.MemoryInputError("请填写剧情记忆")
+            item = _prepare(work, raw, {})
+            _check_source(work, item, body)
+            if not _put(db, item):
+                raise memory.MemoryInputError("此条记忆已存在，请在列表中核对")
+            _check_size(db)
+        elif action == "settings":
+            learning = body.get("learning", current["learning"])
+            if type(learning) is not bool:
+                raise memory.MemoryInputError("请选择是否学习校稿偏好")
+            name = _name(body.get("viewpoint", current["viewpoint"]), True)
+            db.execute("UPDATE book SET learning=?,viewpoint=?", (learning, name))
+        elif action == "clear_history":
+            from . import preferences
+
+            preferences.clear(work)
+        else:
+            raise memory.MemoryInputError("未知的剧情记忆操作")
+        _changed(db)
+        return _snapshot(work, db)
+
+
+def _visible(items, number, viewpoint):
+    """Pick versions before testing hashes. An expired or stale successor masks old state."""
+    current = defaultdict(list)
+    for item in items:
+        if viewpoint and (item.get("known_from") or 0) > number:
+            continue
+        if item["known_by"] and viewpoint not in item["known_by"]:
+            continue
+        kind = item["kind"]
+        if kind in ("identity", "setting", "relationship", "voice"):
+            group = current[kind, item["subject"], item["object"]]
+            if group and group[0]["revealed"] < item["revealed"]:
+                group.clear()
+            group.append(item)
+        elif item["until"] is None or item["until"] >= number:
+            yield item
+    for group in current.values():
+        valid = [i for i in group if i["until"] is None or i["until"] >= number]
+        if (
+            valid
+            and len({" ".join(i["value"].split()).rstrip("。") for i in valid}) == 1
+        ):
+            yield valid[-1]
+
+
+def select(work, number, source, nearby, active, *, ambiguous=()):
+    """Use exact names and one hop of verified aliases, never inferred graph closure."""
+    with _database(work) as db:
+        if db is None:
+            return []
+        viewpoint = _settings(db)["viewpoint"]
+        items = list(_visible(_items(db, through=number), number, viewpoint))
+
+    cache = {}
+    names = source + "\n" + nearby
+    owners = defaultdict(set)
+    for card in active:
+        for alias in memory.names(card):
+            owners[alias].add(card["name"])
+    for item in items:
+        if item["kind"] == "alias":
+            owners[item["object"]].add(item["subject"])
+
+    # Keep the original spelling for a direct mention. Never connect two
+    # characters just because they happen to share a nickname.
+    direct = {card["name"] for card in active if memory.matched([card], source)}
+    related = {card["name"] for card in active}
+    for item in items:
+        if item["kind"] != "alias":
+            continue
+        alias = item["object"]
+        if (
+            alias not in ambiguous
+            and alias in names
+            and len(owners[alias]) == 1
+            and _fresh(work, item, cache)
+        ):
+            related.add(item["subject"])
+            if alias in source:
+                direct.add(item["subject"])
+
+    preferences = defaultdict(set)
+    for item in items:
+        if item["kind"] != "preference" or not _fresh(work, item, cache):
+            continue
+        subject = item["subject"]
+        if not subject or subject in names or subject in related:
+            preferences[item["before"].casefold(), subject].add(
+                item["after"].casefold()
+            )
+
+    # A scoped preference can conflict with either a global rule or another
+    # variant in the same scope. Two named characters can have different styles.
+    conflicts = set()
+    for (before, subject), variants in list(preferences.items()):
+        if len(variants | preferences.get((before, ""), set())) > 1:
+            conflicts.update({(before, ""), (before, subject)})
+
+    priorities = {
+        "identity": 6,
+        "alias": 5,
+        "relationship": 4,
+        "voice": 3,
+        "setting": 2,
+        "event": 1,
+        "preference": 0,
+    }
+    candidates = []
+    for item in items:
+        kind, subject, obj = item["kind"], item["subject"], item["object"]
+        if kind == "alias" and (obj in ambiguous or len(owners[obj]) != 1):
+            continue
+        people = [name for name in (subject, obj) if name]
+        if people and not any(n in names or n in related for n in people):
+            continue
+        if kind == "preference" and (item["before"].casefold(), subject) in conflicts:
+            continue
+        hits = sum(n in source or n in direct for n in people)
+        rank = hits, priorities[kind], item["revealed"], item["paragraph"]
+        candidates.append((rank, item))
+
+    result, seen = [], set()
+    num_preferences = 0
+    for _, item in sorted(candidates, key=lambda pair: pair[0], reverse=True):
+        key = item["kind"], item["subject"], item["object"], item["value"]
+        pref = item["kind"] == "preference"
+        if key in seen or (pref and num_preferences >= 3):
+            continue
+        if _fresh(work, item, cache):
+            seen.add(key)
+            result.append({**item, "viewpoint": viewpoint})
+            num_preferences += int(pref)
+            if len(result) >= 12:
+                break
+    return result
+
+
+def prompt_record(item):
+    """Only the approved summary and citation go to the model, never edit logs."""
+    fields = {
+        "类别": KINDS[item["kind"]],
+        "名称": item["subject"],
+        "关联": item["object"],
+        "内容": item["value"],
+        "依据章段": [item["chapter"], item["paragraph"]],
+        "自第几章生效": item["revealed"],
+        "当前视角": item.get("viewpoint", ""),
+    }
+    return {k: v for k, v in fields.items() if v != "" and v != []}

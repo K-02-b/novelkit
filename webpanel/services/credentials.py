@@ -14,9 +14,12 @@ import datetime
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
+from novelkit import storage
 from novelkit import text as nktext
+
+from . import profiles
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = _PROJECT_ROOT / ".env"
@@ -25,13 +28,13 @@ API_KEY = "API_KEY"
 API_BASE_URL = "API_BASE_URL"
 API_MODEL = "API_MODEL"
 
-REQUIRED_KEYS: Dict[str, str] = {
+REQUIRED_KEYS: dict[str, str] = {
     API_KEY: "翻译模型 API Key",
 }
 
 # 可选项：留空就用内置默认，因此**不影响** all_set 的判定。
 # 面板「模型配置」写这三个键，命令行与面板读同一份 .env。
-OPTIONAL_KEYS: Dict[str, str] = {
+OPTIONAL_KEYS: dict[str, str] = {
     API_BASE_URL: "模型 API 地址（留空则用内置默认）",
     API_MODEL: "模型 ID（留空则用内置默认）",
 }
@@ -66,10 +69,27 @@ def _env_value(text: str, key: str) -> str:
     return value
 
 
-def status() -> Dict[str, Any]:
+def _groups(text):
+    current = {
+        field: (os.environ.get(key, _env_value(text, key)) or "").strip()
+        for field, key in (
+            ("base_url", API_BASE_URL),
+            ("model", API_MODEL),
+            ("api_key", API_KEY),
+        )
+    }
+    return profiles.read(text, current)
+
+
+@storage.locked()
+def status() -> dict[str, Any]:
     """只返回"有没有配置"，绝不返回值本身（可公开项除外）。"""
     text = _read_env()
-    info: Dict[str, Any] = {}
+    try:
+        active, groups = _groups(text)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    info: dict[str, Any] = {}
     for key, description in REQUIRED_KEYS.items():
         raw = os.environ.get(key, _env_value(text, key))
         info[key] = {
@@ -94,8 +114,9 @@ def status() -> Dict[str, Any]:
     mtime = ""
     if env_exists:
         try:
-            mtime = datetime.datetime.fromtimestamp(
-                ENV_PATH.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            mtime = datetime.datetime.fromtimestamp(ENV_PATH.stat().st_mtime).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
         except OSError:
             pass
 
@@ -105,15 +126,34 @@ def status() -> Dict[str, Any]:
         "env_exists": env_exists,
         "env_mtime": mtime,
         "keys": info,
+        **profiles.public(active, groups),
         # 只统计**必填**项：新增的可选项（地址/模型）留空时用内置默认，
         # 不应该把"全部已配置"拖成 false。
         "all_set": all(info[key]["configured"] for key in REQUIRED_KEYS),
     }
 
 
-def save(payload: Dict[str, Any]) -> Dict[str, Any]:
+@storage.locked()
+def save(payload: dict[str, Any]) -> dict[str, Any]:
     """把凭据写入 .env。只更新显式提供的键，其余行原样保留。"""
-    updates: Dict[str, str] = {}
+    original = _read_env()
+    if "action" in payload:
+        try:
+            group, comment = profiles.update(*_groups(original), payload)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return _write(
+            original,
+            {
+                API_KEY: group["api_key"],
+                API_BASE_URL: group["base_url"],
+                API_MODEL: group["model"],
+            },
+            comment,
+        )
+    if any(line.startswith(profiles.PREFIX) for line in original.splitlines()):
+        return {"ok": False, "error": "已启用配置组，请刷新后通过配置组修改模型"}
+    updates: dict[str, str] = {}
 
     value = payload.get(API_KEY)
     if isinstance(value, str) and value.strip():
@@ -134,8 +174,9 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
         updates[API_KEY] = api_key.split("=", 1)[1].strip()
 
     # 必填项不能清空；可选项允许清空（表示"恢复默认"）
-    stale = [key for key, value in updates.items()
-             if not value and key not in OPTIONAL_KEYS]
+    stale = [
+        key for key, value in updates.items() if not value and key not in OPTIONAL_KEYS
+    ]
     for key in stale:
         updates.pop(key, None)
     if not updates:
@@ -155,9 +196,22 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
             "env_path": os.path.relpath(ENV_PATH, _PROJECT_ROOT),
         }
 
-    original = _read_env()
-    written: List[str] = []
+    # 首次保存配置组前，旧版客户端也不能把原来的密钥带到另一个服务。
+    if API_BASE_URL in updates and API_KEY not in updates:
+        _, groups = _groups(original)
+        try:
+            profiles.retained_key(groups[0], updates[API_BASE_URL])
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+    return _write(original, updates)
+
+
+def _write(original, updates, comment=None):
+    written: list[str] = []
     lines = original.splitlines()
+    if comment:
+        lines = [line for line in lines if not line.startswith(profiles.PREFIX)]
+        lines.append(comment)
     for index, line in enumerate(lines):
         for key, value in updates.items():
             if re.match(rf"^[ \t]*{re.escape(key)}[ \t]*=", line):
@@ -198,17 +252,19 @@ def save(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def verify_model_api() -> Dict[str, Any]:
+def verify_model_api(version=None) -> dict[str, Any]:
     """用当前配置向模型服务发一次最小请求，判断 API Key / 地址是否可用。"""
     from novelkit import config as nkconfig
     from novelkit import llm as nkllm
 
-    api_key = nkconfig.get_api_key(required=False)
-    if not api_key:
-        return {"ok": False, "error": ".env 里还没有配置 API_KEY"}
-
-    base_url = nkconfig.get_base_url()
-    model = nkconfig.get_model()
+    with storage.locked():
+        if version is not None and status().get("version") != version:
+            raise storage.Conflict("配置组已切换，请刷新后再验证")
+        api_key = nkconfig.get_api_key(required=False)
+        if not api_key:
+            return {"ok": False, "error": ".env 里还没有配置 API_KEY"}
+        base_url = nkconfig.get_base_url()
+        model = nkconfig.get_model()
 
     try:
         client = nkllm.create_client(api_key=api_key, base_url=base_url, timeout=30.0)
@@ -217,11 +273,19 @@ def verify_model_api() -> Dict[str, Any]:
 
     try:
         # 只发一个最小请求：能列出模型信息就说明地址与 Key 都能用。
-        client.models.list()
+        models = profiles.discovered(client.models.list(), api_key)
     except Exception as exc:  # noqa: BLE001 — 网络/鉴权/额度错误都归一成一句提示
-        return {"ok": False, "error": f"调用失败：{type(exc).__name__}，请检查地址和密钥"}
+        return {
+            "ok": False,
+            "error": f"调用失败：{type(exc).__name__}，请检查地址和密钥",
+        }
     finally:
         client.close()
 
-    return {"ok": True, "message": f"模型服务可达（{model}）", "model": model,
-            "base_url": base_url}
+    return {
+        "ok": True,
+        "message": f"模型服务可达（{model}）",
+        "model": model,
+        "base_url": base_url,
+        "models": models,
+    }

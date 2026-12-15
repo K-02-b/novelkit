@@ -113,14 +113,18 @@ def test_optional_model_keys_do_not_break_all_set() -> None:
         expect(info["all_set"] is True, f"all_set 应只看必填项: {info['all_set']}")
 
         # 可选项可以直接回显（不是密钥），且能保存与清空
-        saved = creds.save({"API_BASE_URL": "https://my.api/v1", "API_MODEL": "m1"})
+        expect(not creds.save({"API_BASE_URL": "https://my.api/v1"})["ok"],
+               "更换服务不能沿用旧密钥")
+        saved = creds.save({"API_BASE_URL": "https://my.api/v1", "API_MODEL": "m1",
+                            "API_KEY": "sk-test-two"})
         expect(saved["ok"], str(saved))
         after = creds.status()
         expect(after["keys"]["API_BASE_URL"]["value"] == "https://my.api/v1", str(after["keys"]))
         expect(after["keys"]["API_MODEL"]["value"] == "m1")
         expect(after["keys"]["API_KEY"]["configured"] is True, "Key 仍只报是否配置")
 
-        creds.save({"API_BASE_URL": "", "API_MODEL": ""})
+        expect(not creds.save({"API_BASE_URL": ""})["ok"], "恢复默认服务也要重新提供密钥")
+        creds.save({"API_BASE_URL": "", "API_MODEL": "", "API_KEY": "sk-test"})
         cleared = creds.status()
         expect(cleared["keys"]["API_BASE_URL"]["configured"] is False, "清空 = 回到默认")
 
@@ -1762,14 +1766,14 @@ def _start_panel():
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
 
 
-def _request(url: str, method: str = "GET", payload=None):
+def _request(url: str, method: str = "GET", payload=None, *, headers=None):
     import json as _json
     import urllib.error
     import urllib.request
 
     data = _json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=10) as res:
             return res.status, _json.loads(res.read().decode() or "{}")
@@ -1825,6 +1829,36 @@ def test_http_method_routing() -> None:
             for path in ("/api/health", "/api/works", "/api/jobs", "/api/tools"):
                 status, body = _request(f"{base}{path}")
                 expect(status == 200 and body.get("ok"), f"{path} 失败: {status}")
+        finally:
+            httpd.shutdown()
+
+
+def test_online_profile_access() -> None:
+    from unittest.mock import patch
+    import server as panel_server
+
+    forwarded = {"X-Forwarded-Proto": "https"}
+    with temp_env() as path, patch.object(panel_server, "AUTH_TOKEN", ""):
+        before = path.read_bytes()
+        httpd, base = _start_panel()
+        try:
+            url = base + "/api/settings/credentials"
+            expect(_request(url, headers=forwarded)[0] == 403)
+            expect(_request(url, "POST", {"API_KEY": "unused"}, headers=forwarded)[0] == 403)
+            panel_server.AUTH_TOKEN = "temporary-test-token"
+            expect(_request(url, headers=forwarded)[0] == 401)
+            expect(_request(url, "POST", {"API_KEY": "unused"}, headers=forwarded)[0] == 401)
+            expect(path.read_bytes() == before)
+            auth = {**forwarded, "Cookie": f"{panel_server.AUTH_COOKIE}=temporary-test-token"}
+            code, data = _request(url, headers=auth)
+            expect(code == 200 and data["ok"] and "sk-existing-key" not in str(data))
+            check = url + "?version=" + data["version"]
+            expect(_request(check, headers=auth) == (200, {"ok": True, "unchanged": True}))
+            expect(_request(check, headers=forwarded)[0] == 401)
+            expect(_request(url, "POST", {"API_MODEL": "backup"}, headers=auth)[0] == 200)
+            code, updated = _request(check, headers=auth)
+            expect(code == 200 and updated["version"] != data["version"])
+            expect(updated["profiles"][0]["model"] == "backup")
         finally:
             httpd.shutdown()
 
@@ -2048,6 +2082,7 @@ def main() -> int:
         ("工具: 反代前缀改写", test_tool_proxy_url_rewriting),
         ("工具: 反代端到端转发", test_tool_proxy_end_to_end),
         ("HTTP: 方法路由（GET/POST 同路径）", test_http_method_routing),
+        ("HTTP: 反代访问令牌与在线配置组同步", test_online_profile_access),
         ("HTTP: 凭据 POST 只写临时 .env", test_http_credentials_post_does_not_touch_real_env),
     ]
     for name, func in tests:

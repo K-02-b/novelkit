@@ -282,7 +282,10 @@ def suggest(key, body):
     }
     try:
         # Local CPU inference can spend over a minute processing a full sample.
-        client = llm.create_client()
+        # Take the endpoint, key and model from one group. Release before I/O.
+        with storage.locked():
+            params["model"] = config.get_model()
+            client = llm.create_client()
         try:
             try:
                 response = llm.call_chat(client, retries=0, **params)

@@ -1,0 +1,489 @@
+<script setup>
+import { computed, ref, shallowRef, watch } from 'vue'
+import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
+import { request, post, workPath, useLoader } from '../api'
+import { finished } from '../jobs'
+import { kindLabels, visibleAt } from '../story'
+import StoryAnalysis from './StoryAnalysis.vue'
+import StoryEditor from './StoryEditor.vue'
+import StoryIssue from './StoryIssue.vue'
+import StoryMap from './StoryMap.vue'
+import StoryRecord from './StoryRecord.vue'
+
+const props = defineProps({ work: String, chapter: Object, memoryEnabled: Boolean })
+const emit = defineEmits(['saved', 'jump', 'top'])
+const path = workPath(props.work, '/story')
+const { busy: reading, load, error } = useLoader()
+const writing = ref(false)
+const busy = computed(() => reading.value || writing.value)
+const result = shallowRef(null)
+const message = ref('')
+const view = ref('analysis')
+const query = ref('')
+const kind = ref('')
+const rejected = ref(false)
+const at = ref(props.chapter.num)
+const viewpoint = ref('')
+const graph = ref(false)
+const all = ref(false)
+const selected = ref([])
+const savedId = ref('')
+const offset = ref(0)
+const limit = ref(20)
+const editor = ref(null)
+const editing = shallowRef(null)
+const issues = computed(() => result.value?.issues || [])
+const byId = computed(() => new Map(result.value.items.map((i) => [i.id, i])))
+const pending = computed(() => result.value?.items.filter((i) => i.status === 'pending').length || 0)
+const sections = computed(() => ({
+  analysis: '提取剧情记忆',
+  queue: '待审核 · ' + pending.value,
+  timeline: '时间线与关系图',
+  audit: '整理记忆 · ' + issues.value.length,
+  preferences: '校稿偏好',
+}))
+const effective = computed(() => visibleAt(result.value.items, at.value, result.value.viewpoint))
+const items = computed(() => {
+  const timeline = view.value === 'timeline'
+  const base = timeline && !all.value ? effective.value : result.value.items
+  const q = query.value.trim().toLowerCase()
+  return base
+    .filter((i) => {
+      if (view.value === 'preferences') return i.kind === 'preference'
+      if (timeline ? i.status !== 'approved' : i.status !== (rejected.value ? 'rejected' : 'pending'))
+        return false
+      if (kind.value && i.kind !== kind.value) return false
+      return (
+        !q ||
+        [i.subject, i.object, i.value, i.quote, i.chapter, i.revealed, ...i.known_by]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+    })
+    .sort(
+      (a, b) =>
+        Number(b.id === savedId.value) - Number(a.id === savedId.value) ||
+        a.revealed - b.revealed ||
+        a.chapter - b.chapter ||
+        a.paragraph - b.paragraph,
+    )
+})
+const pageSize = 20
+const page = computed(() => items.value.slice(offset.value, offset.value + pageSize))
+const valid = computed(() => page.value.filter((i) => !i.stale))
+watch([view, query, kind, rejected, at, all], () => {
+  selected.value = []
+  offset.value = 0
+  limit.value = 20
+})
+function move(step) {
+  offset.value += step * pageSize
+  selected.value = []
+  emit('top')
+}
+function apply(data) {
+  result.value = data
+  viewpoint.value = data.viewpoint
+  selected.value = []
+  if (offset.value && offset.value >= items.value.length)
+    offset.value = Math.floor(Math.max(0, items.value.length - 1) / pageSize) * pageSize
+}
+function canLeave() {
+  return !writing.value && (!editor.value?.dirty() || confirm('放弃未保存的剧情记忆修改？'))
+}
+defineExpose({ canLeave })
+function reload() {
+  if (!canLeave()) return
+  editing.value = null
+  message.value = ''
+  load((signal) => request(path, { signal }), apply)
+}
+reload()
+watch(finished, (meta) => {
+  if (
+    meta.work !== props.work ||
+    !['observe', 'translate'].includes(meta.kind) ||
+    writing.value ||
+    editing.value
+  )
+    return
+  reload()
+  if (meta.kind === 'observe')
+    message.value = {
+      done: view.value === 'queue' ? '' : '分析完成，请到「待审核」核对草稿。',
+      failed: '分析未完成，请查看任务日志。',
+      cancelled: '已停止分析，已完成的章节保留。',
+    }[meta.state]
+})
+function change(key) {
+  if (!canLeave()) return
+  view.value = key
+  kind.value = ''
+  query.value = ''
+  rejected.value = false
+  graph.value = false
+  all.value = false
+  selected.value = []
+  editing.value = null
+  savedId.value = ''
+  if (result.value) error.value = ''
+  message.value = ''
+  emit('top')
+}
+function edit(item) {
+  editing.value = item || {
+    kind: 'identity',
+    chapter: props.chapter.num,
+    paragraph: 1,
+    revealed: props.chapter.num,
+  }
+  message.value = ''
+  error.value = ''
+  emit('top')
+}
+async function save(change, note) {
+  if (busy.value) return
+  writing.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const data = await post(path, { ...change, version: result.value.version })
+    savedId.value = editing.value ? change.id || data.items.find((i) => !byId.value.has(i.id))?.id : ''
+    apply(data)
+    if (editing.value) {
+      editing.value = null
+      changeViewAfterSave()
+    }
+    message.value = note
+    emit('saved', false)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    writing.value = false
+    emit('top')
+  }
+}
+function changeViewAfterSave() {
+  offset.value = 0
+  view.value = 'queue'
+  rejected.value = false
+  query.value = ''
+  kind.value = ''
+}
+function status(action, ids) {
+  const n = ids.length
+  const text =
+    action === 'approve'
+      ? '确认这 ' + n + ' 条记录？匹配时会将其内容随翻译请求发给当前模型。'
+      : '将这 ' + n + ' 条记录移到「已忽略」？已确认的记录也会暂停使用。'
+  if (action !== 'restore' && !confirm(text)) return
+  save(
+    { action, ids },
+    { approve: '已确认', reject: '已忽略', restore: '已移回待审核' }[action] + ' ' + n + ' 条记录',
+  )
+}
+function learning() {
+  const next = !result.value.learning
+  if (next && !confirm('开启后将在本地记录本书接下来的人工英文改动，用于提炼偏好。确认开启吗？')) return
+  save({ action: 'settings', learning: next }, next ? '已开启校稿学习' : '已停止记录新改动')
+}
+function clearHistory() {
+  if (confirm('清空本书的人工修改学习记录？已生成的偏好和译文会保留，清空后无法恢复。'))
+    save({ action: 'clear_history' }, '已清空学习记录')
+}
+</script>
+
+<template>
+  <div class="stack story-memory">
+    <div v-if="!editing" class="row tight story-nav">
+      <label class="row flex"
+        >功能
+        <select
+          aria-label="剧情记忆功能"
+          class="flex"
+          :value="view"
+          :disabled="writing"
+          @change="change($event.target.value)"
+        >
+          <option v-for="(label, key) in sections" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </label>
+      <button class="icon ghost" :disabled="busy" aria-label="刷新剧情记忆" @click="reload">
+        <RefreshCw :class="{ spin: reading }" />
+      </button>
+    </div>
+    <p role="alert" v-if="error" class="alert">
+      {{ error }} <button class="small" :disabled="busy" @click="reload">重新加载</button>
+    </p>
+    <p role="status" v-else-if="message" class="info">{{ message }}</p>
+    <p v-if="!result && reading" role="status" class="row tight">
+      <LoaderCircle class="spin" />正在核对剧情记忆…
+    </p>
+    <template v-if="result">
+      <StoryEditor
+        v-if="editing"
+        ref="editor"
+        :work="work"
+        :item="editing"
+        :busy="busy"
+        @cancel="change(view)"
+        @save="save($event, '已保存草稿，请核对后确认使用')"
+      />
+      <template v-else>
+        <small v-if="!memoryEnabled" class="warn"
+          >已在翻译选项暂停本书记忆，剧情和翻译偏好也会暂停使用。</small
+        >
+        <small v-if="view === 'analysis' && !message && (pending || issues.length)" class="accent"
+          >本书有 {{ pending }} 条待审核，{{ issues.length }} 条整理提示。切换上方功能即可查看。</small
+        >
+        <StoryAnalysis
+          v-if="view === 'analysis'"
+          :work="work"
+          :chapter="chapter.num"
+          @started="message = ''"
+        />
+        <div v-else-if="view === 'audit'" class="stack tight">
+          <strong>记忆整理 · {{ issues.length }} 条提示</strong>
+          <small
+            >在本地核对原文、记忆卡与剧情记录，查找重复、冲突和失效的依据。先核对出处，再调整日期、别名或停用旧记录。</small
+          >
+          <p v-if="!issues.length" class="pair muted">暂未发现需要整理的记录。</p>
+          <StoryIssue
+            v-for="issue in issues.slice(0, limit)"
+            :key="issue.kind + issue.ids.join('-')"
+            :issue="issue"
+            :by-id="byId"
+            :busy="busy"
+            @change="status"
+            @edit="edit"
+            @jump="$emit('jump', $event)"
+          />
+          <button v-if="issues.length > limit" @click="limit += 20">
+            更多提示 · 还有 {{ issues.length - limit }} 条
+          </button>
+        </div>
+        <template v-else>
+          <div v-if="view === 'queue'" class="stack tight">
+            <div class="row wrap between tight">
+              <strong>{{ rejected ? '已忽略' : '核对草稿' }}</strong>
+              <button class="small" :disabled="busy" @click="edit()"><Plus />新增剧情记忆</button>
+            </div>
+            <small>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
+          </div>
+          <div v-else-if="view === 'timeline'" class="stack tight">
+            <label class="row tight"
+              >显示
+              <select
+                class="flex"
+                aria-label="时间线显示"
+                :value="graph ? 'graph' : 'timeline'"
+                @change="graph = $event.target.value === 'graph'"
+              >
+                <option value="timeline">按章查看</option>
+                <option value="graph">关系图</option>
+              </select>
+            </label>
+            <div class="story-controls">
+              <label
+                >查看章号<input
+                  v-model.number="at"
+                  type="number"
+                  min="0"
+                  max="999999999"
+                  :disabled="!graph && all"
+              /></label>
+              <label
+                >本书翻译视角<input
+                  v-model.trim="viewpoint"
+                  placeholder="留空不使用限定记录"
+                  maxlength="32"
+              /></label>
+              <button
+                class="small"
+                v-if="viewpoint !== result.viewpoint"
+                :disabled="busy"
+                @click="save({ action: 'settings', viewpoint }, '已保存翻译视角')"
+              >
+                保存视角
+              </button>
+            </div>
+            <small
+              >当前视角 ·
+              {{
+                result.viewpoint || '未指定'
+              }}。保存后影响本书翻译。设置视角时会按角色获知章和知情人筛选，留空则按读者知晓章查看不限人物的记录。核对悬念时请同时将跨章检索设为「只查前文」。</small
+            >
+            <label v-if="!graph" class="check"
+              ><input v-model="all" type="checkbox" />包含失效和后文（查看全部已确认记录）</label
+            >
+          </div>
+          <div v-else-if="view === 'preferences'" class="stack tight">
+            <strong>学习校稿偏好 · {{ result.learning ? '已开启' : '已关闭' }}</strong>
+            <p class="tip">
+              开启后，在本地记录本书最近 500
+              条英文手改。在不同段落至少两次改成相同表达时，生成待审偏好。仅比较段落数不变的改动，不调用模型。
+            </p>
+            <div class="row wrap tight">
+              <button class="small" :disabled="busy" @click="learning">
+                {{ result.learning ? '关闭校稿学习' : '开启校稿学习' }}
+              </button>
+              <details>
+                <summary>管理学习记录</summary>
+                <button class="small ghost danger" :disabled="busy" @click="clearHistory">
+                  清空学习记录
+                </button>
+              </details>
+            </div>
+            <small>关闭或清空不会移除已生成的偏好。可逐条停用，或在编辑时填写适用人物和情形。</small>
+          </div>
+          <StoryMap
+            v-if="view === 'timeline' && graph"
+            :items="effective"
+            @jump="$emit('jump', $event)"
+          />
+          <div v-else class="stack tight">
+            <details v-if="view !== 'preferences'">
+              <summary>搜索与筛选 {{ query || kind || rejected ? '· 已筛选' : '' }}</summary>
+              <div class="row tight wrap">
+                <input
+                  class="flex"
+                  type="search"
+                  v-model="query"
+                  aria-label="搜索剧情记忆"
+                  placeholder="搜索人物、原句或章号"
+                />
+                <select
+                  v-if="view === 'queue'"
+                  aria-label="审核状态"
+                  :value="rejected ? 'rejected' : 'pending'"
+                  @change="rejected = $event.target.value === 'rejected'"
+                >
+                  <option value="pending">待审核</option>
+                  <option value="rejected">已忽略</option>
+                </select>
+                <select v-model="kind" aria-label="剧情记忆类别">
+                  <option value="">全部类别</option>
+                  <option v-for="(label, key) in kindLabels" :key="key" :value="key">{{ label }}</option>
+                </select>
+              </div>
+            </details>
+            <div v-if="view === 'queue' && !rejected && page.length" class="row wrap tight batch">
+              <label class="check"
+                ><input
+                  type="checkbox"
+                  :checked="!!selected.length && selected.length === valid.length"
+                  :indeterminate="selected.length > 0 && selected.length < valid.length"
+                  :disabled="!valid.length || busy"
+                  @change="selected = $event.target.checked ? valid.map((i) => i.id) : []"
+                />全选当前页</label
+              >
+              <small>{{
+                selected.length ? '已选 ' + selected.length + ' 条' : '共 ' + items.length + ' 条'
+              }}</small>
+              <button
+                class="small primary"
+                v-if="selected.length"
+                :disabled="busy"
+                @click="status('approve', selected)"
+              >
+                确认所选
+              </button>
+              <button
+                class="small"
+                v-if="selected.length"
+                :disabled="busy"
+                @click="status('reject', selected)"
+              >
+                忽略所选
+              </button>
+            </div>
+            <small v-else-if="items.length">共 {{ items.length }} 条</small>
+            <p class="pair muted" v-if="!items.length">
+              {{
+                view === 'preferences'
+                  ? '尚无偏好记录。'
+                  : view === 'timeline'
+                    ? '没有符合条件的已确认记录。'
+                    : '暂无符合条件的草稿。'
+              }}
+            </p>
+            <StoryRecord
+              v-for="item in page"
+              :key="item.id"
+              :batch="!!selected.length"
+              :item="item"
+              :busy="busy"
+              @jump="$emit('jump', $event)"
+              @change="status"
+              @edit="edit"
+            >
+              <input
+                v-if="view === 'queue' && !rejected"
+                type="checkbox"
+                v-model="selected"
+                :value="item.id"
+                :aria-label="'选择草稿 ' + (item.subject || item.value)"
+                :disabled="busy || item.stale"
+              />
+            </StoryRecord>
+            <div v-if="items.length > pageSize" class="row between wrap tight">
+              <button class="small" :disabled="busy || !offset" @click="move(-1)">上一页</button>
+              <small>{{ offset + 1 }}–{{ offset + page.length }} / {{ items.length }}</small>
+              <button
+                class="small"
+                :disabled="busy || offset + pageSize >= items.length"
+                @click="move(1)"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        </template>
+      </template>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.story-nav {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.story-nav label {
+  white-space: nowrap;
+}
+.story-memory summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.story-memory details[open] > summary {
+  margin-bottom: 8px;
+}
+.story-controls {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(85px, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+}
+.story-controls button {
+  min-height: 40px;
+}
+.batch {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+  z-index: 1;
+}
+@media (max-width: 480px) {
+  .story-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+  .story-controls button {
+    grid-column: span 2;
+    min-height: 32px;
+  }
+}
+</style>
