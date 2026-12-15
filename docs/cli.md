@@ -14,7 +14,9 @@
 python scripts/translate.py --dir docs/examples/云海来信 --chapter 2 --dry-run
 ```
 
-实际请求模型前，在面板「设置」中保存配置，或参考 [.env.example](../.env.example) 填写 `.env`。模型密钥为 `API_KEY`，服务地址和模型 ID 分别为 `API_BASE_URL` 和 `API_MODEL`。已有进程环境变量优先。避免把密钥直接写进 shell 历史。
+实际请求模型前，在面板「设置」中保存配置，或参考 [.env.example](../.env.example) 填写 `.env`。模型密钥为 `API_KEY`，服务地址和模型 ID 分别为 `API_BASE_URL` 和 `API_MODEL`。面板切换[配置组](../webpanel/README.md#模型配置组)后，新启动的命令行默认使用已启用的组。已有进程环境变量优先。避免把密钥直接写进 shell 历史。
+
+剧情记忆可用 `python -m novelkit.observer --dir 云海来信` 离线估算，详见[命令行估算与执行](story-memory.md#命令行估算与执行)。
 
 ## 整章翻译
 

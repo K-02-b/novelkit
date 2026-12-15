@@ -79,7 +79,13 @@ Glossary updates guide future requests. They leave existing prose untouched. **�
 
 **Privacy and usage costs.** Model operations send selected text, context, terminology, and instructions to the configured provider. Its pricing and data policies apply. For remote access, use HTTPS with a panel access token or an SSH tunnel. The panel token and model API key serve different purposes.
 
+### Model profiles
+
+Under **设置 → 模型 API**, select **配置组 → ＋ 新建配置组** to save a provider URL, key, model list and selected model together. Switch the group and confirm activation to apply it across books. Expand **连接与模型列表** to edit the connection or list. Verification can discover additional model IDs for review. The server stores credentials in plaintext in `.env` and may retain the previous copy in `.env.bak`. Protect both files.
+
 ## Long-form continuity
+
+Under **记忆与校对 → 剧情记忆**, estimate a range or a whole book locally before sending Chinese source text to the model. Review extracted facts against their citations, set reveal dates and viewpoint limits, or explore relationships. Changed evidence suspends affected facts and linked cards. Optional edit learning proposes preferences from repeated manual changes for review. See the [story memory guide](docs/story-memory.md) for limitations and handling spoilers.
 
 In the reader, select a name and choose **建记忆卡**. Record aliases, pronouns, relationships and how that person speaks to different people. When a role changes, use **从本章另存** to start a new version at the reveal. Earlier chapters keep the earlier description.
 
