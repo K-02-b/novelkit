@@ -44,6 +44,7 @@ import {
 } from '../book'
 import { copyText, englishText, termMatcher } from '../text'
 import { finished, running } from '../jobs'
+import { paragraphRow } from '../story'
 import ReaderRows from '../components/ReaderRows.vue'
 import ChapterPicker from '../components/ChapterPicker.vue'
 import RowEditor from '../components/RowEditor.vue'
@@ -112,12 +113,12 @@ async function rememberRows() {
     savingExamples.value = false
   }
 }
-function inspectAt({ number, row, version, tab = 'review' }) {
+function inspectAt({ number, row, paragraph, side, version, tab = 'review' }) {
   const page = chapter.value
   if (number !== page.num) {
     router.push({
       ...bookRoute(props.work, 'reader', number),
-      query: { inspect: tab, row, revision: version },
+      query: { inspect: tab, row, paragraph, side, revision: version },
     })
     return
   }
@@ -125,6 +126,7 @@ function inspectAt({ number, row, version, tab = 'review' }) {
     notify('章节已改动，已重新校对，请在当前结果中选择', 'error')
     return showTools('review')
   }
+  if (paragraph) row = paragraphRow(page.rows, paragraph, side)
   if (!row || !page.rows[row - 1]) return showTools(tab)
   picking.value = false
   if (page.en_paragraphs && page.zh_paragraphs) mode.value = 'both'
@@ -275,7 +277,7 @@ function refresh(animate = false) {
       if (page) {
         if (
           !previous &&
-          ['review', 'memory', 'recall'].includes(route.query.inspect) &&
+          ['review', 'memory', 'recall', 'story'].includes(route.query.inspect) &&
           Number(props.num) === page.num
         ) {
           place = null
@@ -283,6 +285,8 @@ function refresh(animate = false) {
             inspectAt({
               number: page.num,
               row: Number(route.query.row),
+              paragraph: Number(route.query.paragraph),
+              side: route.query.side,
               version: route.query.revision,
               tab: route.query.inspect,
             }),
@@ -303,7 +307,7 @@ watch(finished, async (meta) => {
     (meta.chapter == null || !chapter.value || meta.chapter === chapter.value.num)
   ) {
     const earlier = chapter.value?.insights?.pending?.length || 0
-    await refresh(meta.state === 'done' && meta.kind !== 'index-book')
+    await refresh(meta.state === 'done' && !['index-book', 'observe'].includes(meta.kind))
     if (meta.state === 'failed') {
       if (chapter.value?.insights?.pending?.length > earlier) {
         notify('已保留原稿。打开「核对候选稿」查看原因并比较译文。', 'error')

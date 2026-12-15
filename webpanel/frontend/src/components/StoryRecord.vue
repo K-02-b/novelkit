@@ -1,0 +1,118 @@
+<script setup>
+import { chapterTitle } from '../book'
+import { kindLabels } from '../story'
+defineProps({ item: Object, busy: Boolean, batch: Boolean })
+defineEmits(['jump', 'edit', 'change'])
+</script>
+
+<template>
+  <article class="entry stack">
+    <div class="row wrap between tight">
+      <div class="row tight wrap">
+        <slot />
+        <span class="badge">{{ kindLabels[item.kind] }}</span>
+        <strong>{{ item.subject || '本书' }}{{ item.object ? ' → ' + item.object : '' }}</strong>
+      </div>
+      <span v-if="item.stale" class="warn">依据有变 · 已停用</span>
+      <small v-else :class="{ accent: item.status === 'approved' }">{{
+        { approved: '已确认', pending: '待审核', rejected: '已忽略' }[item.status]
+      }}</small>
+    </div>
+    <p>{{ item.value }}</p>
+    <p class="tip">
+      {{ chapterTitle(item.revealed)
+      }}{{ item.until == null ? '起' : ' 至 ' + chapterTitle(item.until) }} ·
+      {{ item.known_by.length ? '仅限 ' + item.known_by.join('、') + ' 视角' : '不限视角' }}
+      <span v-if="item.known_from != null"> · 角色从{{ chapterTitle(item.known_from) }}获知</span>
+    </p>
+    <div v-if="item.kind === 'preference'" class="stack pair tight">
+      <div class="en">
+        <del>{{ item.before }}</del> → <span class="accent">{{ item.after || '删去' }}</span>
+      </div>
+      <p class="tip">{{ item.quote }}</p>
+      <div class="row wrap tight">
+        <button
+          class="inline"
+          v-for="sample in item.samples"
+          :key="sample.chapter + '-' + sample.paragraph"
+          @click="$emit('jump', { number: sample.chapter, paragraph: sample.paragraph, side: 'en' })"
+        >
+          {{ chapterTitle(sample.chapter) }} · 译文第 {{ sample.paragraph }} 段
+        </button>
+      </div>
+    </div>
+    <div v-else class="pair stack tight">
+      <p>{{ item.quote }}</p>
+      <div>
+        <button
+          class="inline"
+          @click="$emit('jump', { number: item.chapter, paragraph: item.paragraph })"
+        >
+          {{ chapterTitle(item.chapter) }} · 原文第 {{ item.paragraph }} 段
+        </button>
+      </div>
+    </div>
+    <div v-if="!batch" class="row wrap between tight">
+      <button
+        v-if="item.status === 'rejected'"
+        class="small"
+        :disabled="busy"
+        @click="$emit('change', 'restore', [item.id])"
+      >
+        移回待审核
+      </button>
+      <button
+        v-else-if="item.stale && item.kind === 'preference'"
+        class="small"
+        :disabled="busy"
+        @click="$emit('change', 'reject', [item.id])"
+      >
+        忽略失效偏好
+      </button>
+      <template v-else>
+        <button
+          v-if="item.status === 'pending' && !item.stale"
+          class="small"
+          :disabled="busy"
+          @click="$emit('change', 'approve', [item.id])"
+        >
+          确认使用
+        </button>
+        <button v-else-if="item.stale" class="small" :disabled="busy" @click="$emit('edit', item)">
+          重新绑定原文
+        </button>
+        <details class="record-menu">
+          <summary>{{ item.status === 'approved' && !item.stale ? '管理记录' : '更多操作' }}</summary>
+          <div class="row wrap tight">
+            <button v-if="!item.stale" class="small" :disabled="busy" @click="$emit('edit', item)">
+              编辑
+            </button>
+            <button
+              class="ghost small danger"
+              :disabled="busy"
+              @click="$emit('change', 'reject', [item.id])"
+            >
+              {{ item.status === 'approved' ? '停用' : '忽略' }}
+            </button>
+            <slot name="review" />
+          </div>
+        </details>
+      </template>
+    </div>
+  </article>
+</template>
+<style scoped>
+.record-menu summary {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+.record-menu[open] {
+  width: 100%;
+}
+.inline {
+  white-space: normal;
+  text-align: left;
+  font-size: 13px;
+}
+</style>

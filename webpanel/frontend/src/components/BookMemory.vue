@@ -22,7 +22,9 @@ const limit = ref(12)
 const kind = ref('cards')
 const filter = ref('all')
 const form = ref(null)
-const evidence = ref('')
+const original = shallowRef(null)
+const sourcePage = shallowRef(null)
+const suggestedCard = ref(false)
 const drafts = ref(null)
 const first = ref(null)
 let initial = ''
@@ -40,7 +42,17 @@ const items = computed(() => {
       if (filter.value === 'stale' && !i.stale) return false
       return (
         !search ||
-        [i.name, ...(i.aliases || []), i.facts, i.voice, i.chapter, i.zh, i.en]
+        [
+          i.name,
+          ...(i.aliases || []),
+          i.facts,
+          i.voice,
+          i.chapter,
+          i.zh,
+          i.en,
+          i.source?.quote,
+          i.source?.chapter,
+        ]
           .join(' ')
           .toLowerCase()
           .includes(search)
@@ -65,8 +77,11 @@ function canLeave() {
 }
 defineExpose({ canLeave })
 
-function edit(item = {}, fromNow = false, quote = '') {
+function edit(item = {}, fromNow = false, suggested = false) {
   clear()
+  original.value = fromNow ? null : item
+  sourcePage.value = null
+  suggestedCard.value = suggested
   form.value = {
     id: fromNow ? undefined : item.id,
     kind: item.kind || 'character',
@@ -76,11 +91,69 @@ function edit(item = {}, fromNow = false, quote = '') {
     pronouns: item.pronouns || '',
     facts: item.facts || '',
     voice: item.voice || '',
+    source: original.value?.source || null,
   }
-  evidence.value = quote
   initial = JSON.stringify(form.value)
   emit('top')
   nextTick(() => first.value?.focus({ preventScroll: true }))
+}
+async function loadSource(number, link) {
+  if (busy.value) return
+  clear()
+  busy.value = 'source'
+  const editing = form.value
+  try {
+    const page = await request(workPath(props.work, '/chapter/' + number))
+    if (disposed || editing !== form.value) return
+    if (!page.zh_paragraphs) throw new Error('找不到出处章节的原文')
+    sourcePage.value = page
+    const selected =
+      number === props.chapter.num && page.version === props.chapter.version
+        ? [...props.selected]
+            .sort((a, b) => a - b)
+            .map((i) => page.rows[i - 1]?.zh)
+            .join('\n')
+        : ''
+    const previous = link?.chapter === number ? link.quote : ''
+    form.value.source = { chapter: number, quote: previous || (selected.length <= 360 ? selected : '') }
+  } catch (e) {
+    error.value = e.message
+    emit('top')
+  } finally {
+    busy.value = ''
+  }
+}
+function detach() {
+  if (
+    original.value?.source &&
+    !confirm('解除关联后，此卡将由你独立维护，原文变动不会自动停用。确定解除关联？')
+  )
+    return
+  sourcePage.value = null
+  form.value.source = null
+}
+const paragraphs = computed(() => sourcePage.value?.rows.flatMap((row) => row.zh_parts) || [])
+const excerpt = computed(() => {
+  const quote = form.value?.source?.quote
+  if (!quote || !sourcePage.value) return ''
+  const zh = paragraphs.value.join('\n')
+  const start = zh.indexOf(quote)
+  if (start < 0 || zh.indexOf(quote, start + 1) >= 0) return ''
+  const first = zh.slice(0, start).split('\n').length - 1
+  return paragraphs.value.slice(first, first + quote.split('\n').length).join('\n')
+})
+const passages = computed(() => {
+  if (!form.value || !sourcePage.value) return []
+  const names = [form.value.name, ...form.value.aliases.split(/[、,，\n]/)]
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return paragraphs.value
+    .map((zh, i) => ({ zh, paragraph: i + 1 }))
+    .filter(({ zh }) => names.some((n) => zh.includes(n)))
+})
+function pickQuote(event) {
+  form.value.source.quote = event.target.value
+  event.target.value = ''
 }
 function back() {
   if (!canLeave()) return
@@ -136,7 +209,7 @@ function save() {
     .map((s) => s.trim())
     .filter(Boolean)
   write(
-    { action: 'save', card, id },
+    { action: 'save', card, id, rebind: !!sourcePage.value, chapter_version: sourcePage.value?.version },
     '已保存「' + card.name + '」，从第 ' + card.chapter + ' 章开始生效',
   )
 }
@@ -194,10 +267,7 @@ async function suggest() {
         <button type="button" class="small ghost" @click="back"><ArrowLeft />返回列表</button>
         <strong>{{ form.id ? '编辑记忆卡' : '新建记忆卡' }}</strong>
       </div>
-      <div class="info stack tight" v-if="evidence">
-        <strong>模型草稿，请核对原文和代词指向</strong>
-        <p>{{ evidence }}</p>
-      </div>
+      <p class="info" v-if="suggestedCard">模型草稿，请核对原文和代词指向</p>
       <div class="fields">
         <label
           >中文名称<input
@@ -258,12 +328,86 @@ async function suggest() {
           placeholder="如 对孩子轻声安抚，面对挑衅时只说短句。"
         />
       </label>
+      <div class="entry stack">
+        <div class="row between wrap">
+          <strong
+            >原文依据{{ form.source ? ' · 第 ' + form.source.chapter + ' 章' : '（可选）' }}</strong
+          >
+          <button
+            v-if="form.source"
+            type="button"
+            class="ghost small"
+            :disabled="!!busy"
+            @click="detach"
+          >
+            解除关联
+          </button>
+        </div>
+        <template v-if="sourcePage">
+          <label v-if="passages.length"
+            >选取含名称或别名的段落
+            <select @change="pickQuote">
+              <option value="">选择后填入引句</option>
+              <option v-for="p in passages" :key="p.paragraph" :value="p.zh.slice(0, 360)">
+                第 {{ p.paragraph }} 段 · {{ p.zh.slice(0, 54) }}
+              </option>
+            </select>
+          </label>
+          <label
+            >原文连续引句
+            <textarea
+              v-model.trim="form.source.quote"
+              rows="3"
+              maxlength="360"
+              required
+              placeholder="摘录一处含名称或别名的原文，须在该章唯一，最多 360 字"
+            />
+          </label>
+          <p v-if="excerpt" class="pair">当前原文 · {{ excerpt }}</p>
+          <p v-else-if="form.source.quote" class="warn">未找到唯一匹配，请重新选择或补充引句。</p>
+          <p class="tip">请对照引句核实卡片信息。保存后，所引段落移动或改写时将自动停用此版本。</p>
+        </template>
+        <template v-else-if="form.source">
+          <p class="pair">第 {{ form.source.paragraph }} 段起 · {{ form.source.quote }}</p>
+          <p v-if="original.stale" class="warn">
+            原文依据失效，此版本已停用。请核实最新原文并重新关联。
+          </p>
+          <p v-else class="tip">所引段落移动或改写后，此版本将自动停用。</p>
+        </template>
+        <p v-else class="tip">手工卡片可独立维护。关联原文后，所引段落移动或改写时将自动停用此版本。</p>
+        <div class="row wrap tight">
+          <button
+            v-if="original?.source"
+            type="button"
+            class="small"
+            :disabled="!!busy"
+            @click="loadSource(original.source.chapter, original.source)"
+          >
+            重新关联原文
+          </button>
+          <button
+            v-if="chapter.has_origin && original?.source?.chapter !== chapter.num"
+            type="button"
+            class="small"
+            :disabled="!!busy"
+            @click="loadSource(chapter.num)"
+          >
+            关联本章原文
+          </button>
+        </div>
+      </div>
       <p class="tip">
         同名卡按章节使用最近生效的完整版本。后文揭露的身份请从揭露那章另存。英文译名在「指定术语」中管理。
       </p>
       <div class="row wrap between">
         <button type="button" class="ghost" @click="back">取消</button>
-        <button type="submit" class="primary" :disabled="!!busy">保存记忆卡</button>
+        <button
+          type="submit"
+          class="primary"
+          :disabled="!!busy || !!(form.source && original?.stale && !sourcePage)"
+        >
+          保存记忆卡
+        </button>
       </div>
     </form>
     <template v-else-if="record">
@@ -314,7 +458,7 @@ async function suggest() {
         <div class="entry stack" v-for="(draft, i) in drafts" :key="i">
           <div class="row between">
             <strong>{{ draft.card.name }} {{ draft.card.pronouns }}</strong
-            ><button class="small" @click="edit(draft.card, false, draft.evidence)">核对并编辑</button>
+            ><button class="small" @click="edit(draft.card, false, true)">核对并编辑</button>
           </div>
           <p>{{ draft.card.facts }} {{ draft.card.voice }}</p>
           <p class="tip">原文 · {{ draft.evidence }}</p>
@@ -341,12 +485,12 @@ async function suggest() {
           在对照页勾选行号，再点「存为译例」。修改原文或译文后，请重新校对并保存。
         </p>
         <button
-          v-if="kind === 'examples' && record.examples.some((i) => i.stale)"
+          v-if="record[kind].some((i) => i.stale)"
           class="small"
           :aria-pressed="filter === 'stale'"
           @click="filter = filter === 'stale' ? 'all' : 'stale'"
         >
-          只看失效译例
+          {{ kind === 'cards' ? '只看失效卡片' : '只看失效译例' }}
         </button>
         <p v-if="!items.length" class="pair muted">
           {{
@@ -367,17 +511,32 @@ async function suggest() {
             >
             <strong v-else>第 {{ item.chapter }} 章 · 第 {{ item.row }} 行</strong>
             <small class="accent" v-if="selectedIds.has(item.id)">本章用到</small>
-            <small class="warn" v-else-if="item.stale">原文或译文变化 · 已停用</small>
+            <small class="warn" v-else-if="item.stale"
+              >{{ kind === 'cards' ? '原文依据失效' : '原文或译文变化' }} · 已停用</small
+            >
             <small v-else-if="item.chapter > chapter.num">后文</small>
           </div>
           <template v-if="kind === 'cards'">
             <p class="tip" v-if="item.aliases.length">别名 · {{ item.aliases.join('、') }}</p>
             <p v-if="item.facts">{{ item.facts }}</p>
             <p v-if="item.voice" class="pair">口吻 · {{ item.voice }}</p>
+            <div v-if="item.source" class="pair stack tight">
+              <p>{{ item.source.quote }}</p>
+              <div>
+                <button
+                  class="inline"
+                  @click="
+                    $emit('jump', { number: item.source.chapter, paragraph: item.source.paragraph })
+                  "
+                >
+                  第 {{ item.source.chapter }} 章 · 原文第 {{ item.source.paragraph }} 段
+                </button>
+              </div>
+            </div>
             <div class="row tight wrap">
               <button class="small" :disabled="!!busy" @click="edit(item)">编辑此版本</button>
               <button
-                v-if="item.chapter < chapter.num"
+                v-if="item.chapter < chapter.num && !item.stale"
                 class="small"
                 :disabled="!!busy"
                 @click="edit(item, true)"

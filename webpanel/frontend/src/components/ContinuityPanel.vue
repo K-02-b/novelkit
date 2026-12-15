@@ -2,6 +2,7 @@
 import { nextTick, ref } from 'vue'
 import { X } from '@lucide/vue'
 import BookMemory from './BookMemory.vue'
+import StoryMemory from './StoryMemory.vue'
 import ChapterReview from './ChapterReview.vue'
 import RecallPreview from './RecallPreview.vue'
 
@@ -56,7 +57,12 @@ defineExpose({ open })
       </div>
       <div class="segments continuity-tabs">
         <button
-          v-for="(label, key) of { memory: '本书记忆', recall: '检索预览', review: '校对' }"
+          v-for="(label, key) of {
+            memory: '本书记忆',
+            story: '剧情记忆',
+            recall: '检索预览',
+            review: '校对',
+          }"
           :key="key"
           :aria-pressed="tab === key"
           @click="change(key)"
@@ -74,6 +80,16 @@ defineExpose({ open })
         ref="section"
         v-bind="props"
         :term="term"
+        @jump="jump"
+        @saved="saved"
+        @top="top"
+      />
+      <StoryMemory
+        v-else-if="tab === 'story'"
+        ref="section"
+        :work="work"
+        :chapter="chapter"
+        :memory-enabled="memoryEnabled"
         @jump="jump"
         @saved="saved"
         @top="top"
@@ -123,7 +139,7 @@ dialog.continuity {
   align-self: stretch;
 }
 .continuity-tabs button {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 36px;
   white-space: nowrap;
 }
@@ -200,15 +216,21 @@ dialog.continuity {
   .continuity-body {
     padding-top: 14px;
   }
-  .continuity-tabs button {
+  .continuity .continuity-tabs button {
     font-size: 13px;
-    padding-inline: 5px;
+    gap: 2px;
+    padding-inline: 1px;
   }
   .continuity .row.wrap {
     gap: 8px;
   }
   .continuity .row.wrap > .flex {
     flex-basis: 160px;
+  }
+}
+@media (max-width: 360px) {
+  .continuity .continuity-tabs button {
+    font-size: 12px;
   }
 }
 </style>
