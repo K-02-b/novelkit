@@ -710,7 +710,11 @@ def api_job_stream(handler, match, body, query) -> None:
 
 
 def api_credentials(handler, match, body, query) -> None:
-    _json_response(handler, creds_service.status())
+    status = creds_service.status()
+    # 版本只用于比较。配置未变时不重复向每台设备发送完整的模型列表。
+    if status.get("ok") and query.get("version") == [status["version"]]:
+        return _json_response(handler, {"ok": True, "unchanged": True})
+    _json_response(handler, status)
 
 
 @storage.locked()
@@ -1232,8 +1236,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         # 未配置令牌时退回"仅本机"，与旧行为一致。
         if self._handle_auth(path, method, query):
             return
-        if not AUTH_TOKEN and not self._client_is_local():
-            return _error(self, "仅允许本机访问", 403)
+        if not AUTH_TOKEN:
+            if not self._client_is_local():
+                return _error(self, "仅允许本机访问", 403)
+            # 本机 Nginx 连入面板时源地址也是回环地址。避免忘配令牌就开放面板。
+            if any(name in self.headers for name in (
+                "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP",
+            )):
+                return _error(self, "通过反向代理访问面板前，请先设置 PANEL_TOKEN 并重启面板", 403)
 
         if path == "/tools" or path.startswith("/tools/"):
             return self._proxy_tool(path if path != "/tools" else "/tools/", method)

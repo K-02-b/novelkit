@@ -164,6 +164,102 @@ def run(page, root, base, model):
         "PASS independent model lists, explicit switching, persistence and compact mobile layout"
     )
 
+    # A separate context has no desktop cookies, local storage or session storage.
+    # Both devices use the same panel, with no hard reload after the initial login.
+    phone_context = page.context.browser.new_context(
+        viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+    )
+    try:
+        phone = phone_context.new_page()
+        phone.set_default_timeout(8000)
+        phone.on("pageerror", lambda exc: errors.append(str(exc)))
+        phone.goto(base)
+        phone.locator("input[name=token]").fill(TOKEN)
+        phone.get_by_role("button", name="进入面板").click()
+        expect(phone.locator(".work")).to_have_count(2)
+        phone.goto(base + "/#/settings")
+        mobile_groups = phone.get_by_label("配置组", exact=True)
+        mobile_models = phone.get_by_label("当前模型", exact=True)
+        expect(mobile_groups).to_have_value(first)
+        expect(mobile_models).to_have_value("draft-long")
+
+        # Save a change to a standby group without switching every other device.
+        mobile_groups.select_option(second)
+        phone.locator(".model-config summary").click()
+        phone.get_by_label("配置组名称", exact=True).fill("备用校对")
+        phone.get_by_label("保存后立即在所有设备上启用").uncheck()
+        phone.get_by_role("button", name="仅保存配置组").click()
+        expect(mobile_groups).to_have_value(first)
+        expect(mobile_models).to_have_value("draft-long")
+        expect(mobile_groups.locator(f'option[value="{second}"]')).to_have_text(
+            "备用校对"
+        )
+        assert status()["active_id"] == first
+        expect(phone.locator("input[type=password]")).to_have_value("")
+        print("PASS saving a standby profile on mobile keeps the shared active group")
+
+        def activate_on_phone(profile_id):
+            mobile_groups.select_option(profile_id)
+            with phone.expect_response(
+                lambda r: r.url == api and r.request.method == "POST"
+            ) as event:
+                phone.get_by_role("button", name="启用此配置组").click()
+            response = event.value
+            no_keys(response.text())
+            assert response.ok and response.json()["status"]["active_id"] == profile_id
+            expect(phone.get_by_role("button", name="验证连接")).to_be_visible()
+            expect(phone.locator("input[type=password]")).to_have_value("")
+            no_keys(phone.evaluate("JSON.stringify([localStorage, sessionStorage])"))
+
+        activate_on_phone(second)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(groups).to_have_value(second)
+        expect(models).to_have_value("proof-quick")
+        expect(models.locator("option[value=proof-dialogue]")).to_have_count(1)
+        expect(models.locator("option[value=draft-long]")).to_have_count(0)
+        expect(password).to_have_value("")
+        no_keys(page.content())
+        print("PASS desktop refocus picks up the phone's active group and model list")
+
+        models.select_option("proof-dialogue")
+        expect(button("保存更改")).to_be_visible()
+        old_version = status()["version"]
+        activate_on_phone(first)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(button("重新加载")).to_be_visible()
+        expect(groups).to_have_value(second)
+        expect(models).to_have_value("proof-dialogue")
+        expect(button("保存更改")).not_to_be_visible()
+        # A request sent before the UI noticed the change must also fail.
+        stale = page.request.post(
+            api,
+            data={
+                "action": "activate_profile",
+                "id": second,
+                "version": old_version,
+                "model": "proof-dialogue",
+            },
+        )
+        no_keys(stale.text())
+        assert stale.status == 409
+        expect(models).to_have_value("proof-dialogue")
+        fresh = status()
+        assert fresh["active_id"] == first
+        assert (
+            next(p["model"] for p in fresh["profiles"] if p["id"] == second)
+            == "proof-quick"
+        )
+        button("重新加载").click()
+        expect(groups).to_have_value(first)
+        expect(models).to_have_value("draft-long")
+        expect(button("重新加载")).not_to_be_visible()
+        no_keys(page.evaluate("JSON.stringify([localStorage, sessionStorage])"))
+        print(
+            "PASS unsaved desktop edits survive refocus and stale writes are rejected"
+        )
+    finally:
+        phone_context.close()
+
     assert status()["keys"]["API_BASE_URL"]["value"] == model_url("draft")
     model.result = {
         "translated_content": [

@@ -144,6 +144,15 @@ def public(active, groups):
     }
 
 
+def retained_key(previous, base_url):
+    """Keep a saved key only when it will go to the same service."""
+    old = (previous["base_url"] or config.DEFAULT_BASE_URL).rstrip("/")
+    new = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
+    if previous["api_key"] and old != new:
+        raise ValueError("修改 API 地址时请重新输入该服务的密钥")
+    return previous["api_key"]
+
+
 def update(active, groups, payload):
     if payload.get("version") != public(active, groups)["version"]:
         raise storage.Conflict("配置组已更新，请刷新后再操作")
@@ -179,11 +188,7 @@ def update(active, groups, payload):
         ):
             raise ValueError("配置组名称已存在")
         if not secret and previous:
-            old = (previous["base_url"] or config.DEFAULT_BASE_URL).rstrip("/")
-            new = (group["base_url"] or config.DEFAULT_BASE_URL).rstrip("/")
-            if previous["api_key"] and old != new:
-                raise ValueError("修改 API 地址时请重新输入该服务的密钥")
-            group["api_key"] = previous["api_key"]
+            group["api_key"] = retained_key(previous, group["base_url"])
         if not group["api_key"]:
             raise ValueError("请填写本配置组的 API Key")
         rows[key] = group

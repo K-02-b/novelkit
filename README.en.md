@@ -83,6 +83,8 @@ Glossary updates guide future requests. They leave existing prose untouched. **�
 
 Under **设置 → 模型 API**, select **配置组 → ＋ 新建配置组** to save a provider URL, key, model list and selected model together. Switch the group and confirm activation to apply it across books. Expand **连接与模型列表** to edit the connection or list. Verification can discover additional model IDs for review. The server stores credentials in plaintext in `.env` and may retain the previous copy in `.env.bak`. Protect both files.
 
+Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配置组) from your phone and computer. All devices share the active profile. Clear **保存后立即在所有设备上启用** to save a standby profile without switching. The settings page checks for changes when you return and every 15 seconds while visible. If another device saves changes while you edit, your draft stays on screen until you confirm a reload.
+
 ## Long-form continuity
 
 Under **记忆与校对 → 剧情记忆**, estimate a range or a whole book locally before sending Chinese source text to the model. Review extracted facts against their citations, set reveal dates and viewpoint limits, or explore relationships. Changed evidence suspends affected facts and linked cards. Optional edit learning proposes preferences from repeated manual changes for review. See the [story memory guide](docs/story-memory.md) for limitations and handling spoilers.

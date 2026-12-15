@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { KeyRound, Save, Plug, Check } from '@lucide/vue'
 import { post, request, notify, useLoader } from '../api'
 import { modelList, mergeDiscovered } from '../profiles'
@@ -15,6 +15,8 @@ const form = reactive({ name: '', base_url: '', model: '', models: '', api_key: 
 const pending = ref('')
 const feedback = ref('')
 const conflict = ref(false)
+const syncError = ref(false)
+const activate = ref(true)
 const details = ref(null)
 const profile = computed(() => status.value?.profiles.find((group) => group.id === selected.value))
 const active = computed(() => selected.value === status.value?.active_id)
@@ -41,10 +43,12 @@ const changed = computed(() => {
 })
 const submitLabel = computed(() => {
   if (active.value) return configured.value ? '保存更改' : '保存模型配置'
-  return changed.value || !configured.value ? '保存并启用' : '启用此配置组'
+  if (!changed.value && configured.value) return '启用此配置组'
+  return activate.value ? '保存并启用' : '仅保存配置组'
 })
 function edit(id) {
   selected.value = id
+  activate.value = true
   const saved = profile.value
   form.name = saved?.name ?? ''
   form.base_url = saved?.base_url ?? ''
@@ -52,22 +56,66 @@ function edit(id) {
   form.models = (saved?.models ?? []).join('\n')
   form.api_key = ''
   feedback.value = ''
-}
-function apply(data) {
-  status.value = data
   conflict.value = false
-  edit(data.active_id)
+}
+function apply(data, id = data.active_id) {
+  status.value = data
+  syncError.value = false
+  edit(id)
 }
 function refresh() {
   if (status.value && !allow()) return
+  checking?.abort()
   load((signal) => request(endpoint, { signal }), apply)
 }
+// Check only while the form is visible. A slow read must never replace a
+// pending save, a newer response, or edits made while the request was in flight.
+let checking, timer
+async function sync() {
+  const current = status.value
+  if (!current || busy.value || error.value || pending.value || document.hidden || checking) return
+  if (conflict.value && changed.value) return
+  checking = new AbortController()
+  const { signal } = checking
+  const timeout = setTimeout(() => checking?.abort(), 10000)
+  try {
+    const data = await request(endpoint + '?version=' + current.version, { signal })
+    if (signal.aborted || status.value !== current || pending.value || busy.value) return
+    syncError.value = false
+    if (data.unchanged || data.version === current.version) return
+    if (changed.value) {
+      feedback.value = '其他设备已更新配置组。这里的修改尚未保存，重新加载会放弃这些修改。'
+      conflict.value = true
+      return
+    }
+    const keep = !active.value && (!selected.value || data.profiles.some((p) => p.id === selected.value))
+    apply(data, keep ? selected.value : data.active_id)
+    if (props.embedded && data.all_set) emit('saved')
+    else message('已同步服务器上的配置组')
+  } catch {
+    if (status.value === current && !busy.value && !pending.value) syncError.value = true
+  } finally {
+    clearTimeout(timeout)
+    checking = null
+  }
+}
+onMounted(() => {
+  window.addEventListener('focus', sync)
+  window.addEventListener('online', sync)
+  document.addEventListener('visibilitychange', sync)
+  timer = setInterval(sync, 15000)
+})
 refresh()
 function allow() {
   return !pending.value && (!changed.value || confirm('放弃未保存的模型配置吗？'))
 }
 defineExpose({ allow })
 onBeforeUnmount(() => {
+  clearInterval(timer)
+  window.removeEventListener('focus', sync)
+  window.removeEventListener('online', sync)
+  document.removeEventListener('visibilitychange', sync)
+  checking?.abort()
   form.api_key = ''
 })
 function choose(event) {
@@ -80,10 +128,11 @@ function message(text) {
 }
 function fail(e) {
   feedback.value = e.message
-  conflict.value = e.status === 409
+  // A running job also returns 409. Only require a reload if the version changed.
+  if (e.status === 409) queueMicrotask(sync)
 }
 async function write(change) {
-  if (pending.value) return
+  if (pending.value || conflict.value) return
   pending.value = change.action
   feedback.value = ''
   try {
@@ -94,6 +143,7 @@ async function write(change) {
     })
     apply(updated)
     if (change.action === 'delete_profile') message('已删除配置组')
+    else if (change.activate === false) message('已保存配置组，仍在使用「' + profile.value.name + '」')
     else {
       message('已启用「' + profile.value.name + '」')
       if (updated.all_set) emit('saved')
@@ -124,7 +174,7 @@ function save() {
     model: form.model,
     models: models.value,
     api_key: form.api_key.trim(),
-    activate: true,
+    activate: active.value || activate.value,
   })
 }
 function drop() {
@@ -175,7 +225,7 @@ async function verify() {
       <div class="group-pickers">
         <label
           >配置组
-          <select aria-label="配置组" :value="selected" @change="choose">
+          <select aria-label="配置组" :value="selected" :disabled="conflict" @change="choose">
             <option v-for="item in status.profiles" :key="item.id" :value="item.id">
               {{ item.name }}{{ item.id === status.active_id ? ' · 当前' : '' }}
             </option>
@@ -255,16 +305,20 @@ async function verify() {
           <p class="quiet">
             当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ defaultUrl }} 和 {{ defaultModel }}。
           </p>
-          <div v-if="profile && !active">
+          <div v-if="profile && !active && !changed && !conflict">
             <button type="button" class="ghost danger small" @click="drop">删除此配置组</button>
           </div>
         </div>
       </details>
+      <p v-if="syncError" class="warn" role="status">暂时无法同步配置组，连接恢复后会自动重试。</p>
       <p v-if="feedback" class="alert" role="status">
         {{ feedback }}
         <button v-if="conflict" type="button" class="small" @click="refresh">重新加载</button>
       </p>
-      <div class="row wrap">
+      <label v-if="!conflict && !active && changed && status.all_set" class="check">
+        <input type="checkbox" v-model="activate" />保存后立即在所有设备上启用
+      </label>
+      <div v-if="!conflict" class="row wrap">
         <button v-if="!active || changed || !configured" type="submit" class="primary">
           <Save />{{ pending && pending !== 'verify' ? '处理中…' : submitLabel }}
         </button>
@@ -276,7 +330,9 @@ async function verify() {
         </template>
       </div>
     </fieldset>
-    <p class="quiet">面板和命令行共用已启用的配置组。翻译与审校会向该服务发送相关正文。</p>
+    <p class="quiet">
+      配置组保存在服务器上。所有设备和命令行共用当前组，翻译与审校会向该服务发送相关正文。
+    </p>
   </form>
 </template>
 

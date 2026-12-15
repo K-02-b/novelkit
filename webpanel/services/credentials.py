@@ -196,6 +196,13 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
             "env_path": os.path.relpath(ENV_PATH, _PROJECT_ROOT),
         }
 
+    # 首次保存配置组前，旧版客户端也不能把原来的密钥带到另一个服务。
+    if API_BASE_URL in updates and API_KEY not in updates:
+        _, groups = _groups(original)
+        try:
+            profiles.retained_key(groups[0], updates[API_BASE_URL])
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
     return _write(original, updates)
 
 
