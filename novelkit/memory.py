@@ -1,7 +1,7 @@
 """Per-book, human-approved continuity. Narration and model guesses are not canon.
 
-Cards are dated snapshots. Approved bilingual rows are *references* to the two source
-files. Revalidate both spans before reuse, including at the commit boundary.
+Cards are dated snapshots, optionally anchored to the original. Approved bilingual
+rows reference both files. Revalidate before reuse, including at the commit boundary.
 """
 
 from __future__ import annotations
@@ -15,12 +15,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import align, signals, storage, styles, text
+from . import align, signals, storage, story, styles, text
 
 FILE = "memory.json"
 MAX_CARDS = 2000
 MAX_EXAMPLES = 5000
 MAX_BLOCK = 4200
+MAX_QUOTE = 360
 PRONOUNS = ("", "she/her", "he/him", "they/them", "it/its")
 
 
@@ -42,6 +43,50 @@ def _clean(value, name, limit, *, required=False):
     ):
         raise MemoryInputError(f"请检查{name}，最多 {limit} 字")
     return value.strip()
+
+
+def bind_source(work, chapter, quote, cache=None):
+    """Locate a unique quotation and pin the entire containing paragraph(s)."""
+    n = _number(chapter, "出处章")
+    quote = _clean(quote, "原文引句", MAX_QUOTE, required=True)
+    quote = "\n".join(align.split_paragraphs(quote))
+    if cache is None:
+        cache = {}
+    if n not in cache:
+        path = work / f"{n}_origin.txt"
+        if path.is_symlink() or not path.is_file():
+            raise MemoryInputError("找不到出处章节的原文")
+        parts = align.split_paragraphs(path.read_text(encoding="utf-8"))
+        if len(cache) >= 16:
+            cache.clear()
+        cache[n] = (parts, "\n".join(parts))
+    parts, original = cache[n]
+    offset = original.find(quote)
+    if offset < 0:
+        raise MemoryInputError("本章原文中找不到这段连续引句，请核对出处")
+    if original.find(quote, offset + 1) >= 0:
+        raise MemoryInputError("引句在本章出现多次，请补充前后文")
+    start = original.count("\n", 0, offset)
+    span = "\n".join(parts[start : start + quote.count("\n") + 1])
+    return {
+        "chapter": n,
+        "quote": quote,
+        "paragraph": start + 1,
+        "digest": hashlib.sha256(span.encode()).hexdigest(),
+    }
+
+
+def card_valid(work, card, cache):
+    """Cache only within one read. Never implicitly re-anchor moved evidence."""
+    source = card.get("source")
+    if not source:
+        return True
+    if work is None:
+        return False
+    try:
+        return source == bind_source(work, source["chapter"], source["quote"], cache)
+    except (ValueError, OSError):
+        return False
 
 
 def validate_card(raw):
@@ -71,7 +116,7 @@ def validate_card(raw):
         facts or voice or (pronouns and kind == "character") or len(set(names)) > 1
     ):
         raise MemoryInputError("请至少填写一项身份、关系、别名、代词或说话习惯")
-    return {
+    card = {
         "kind": kind,
         "name": name,
         "aliases": list(dict.fromkeys(names))[1:],
@@ -80,6 +125,26 @@ def validate_card(raw):
         "voice": voice,
         "pronouns": pronouns if kind == "character" else "",
     }
+    source = raw.get("source")
+    if source is not None:
+        if not isinstance(source, dict):
+            raise MemoryInputError("记忆卡出处格式错误")
+        n = _number(source.get("chapter"), "出处章")
+        if n > card["chapter"]:
+            raise MemoryInputError("记忆卡不能早于出处章生效")
+        quote = _clean(source.get("quote"), "原文引句", MAX_QUOTE, required=True)
+        if not any(name in quote for name in names):
+            raise MemoryInputError("原文引句须包含名称或已确认的别名")
+        digest = source.get("digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise MemoryInputError("出处校验信息缺失，请重新关联原文")
+        card["source"] = {
+            "chapter": n,
+            "quote": quote,
+            "paragraph": _number(source.get("paragraph"), "原文段号", minimum=1),
+            "digest": digest,
+        }
+    return card
 
 
 def _key():
@@ -195,6 +260,24 @@ def _remember(work, data, change):
     storage.check_version(work, n, change["chapter_version"])
 
 
+def _save_card(work, change, previous):
+    raw = change.get("card")
+    if not isinstance(raw, dict):
+        raise MemoryInputError("记忆卡格式错误")
+    # Older clients omit source on edit. Only an explicit null detaches an anchor.
+    source = raw.get("source", (previous or {}).get("source"))
+    if change.get("rebind") is True:
+        revision = change.get("chapter_version")
+        if not revision or not isinstance(source, dict):
+            raise MemoryInputError("请重新载入出处章节后关联原文")
+        source = bind_source(work, source.get("chapter"), source.get("quote"))
+        storage.check_version(work, source["chapter"], revision)
+    card = validate_card({**raw, "source": source})
+    if not card_valid(work, card, {}):
+        raise storage.Conflict("原文依据已变化，请核对信息并重新关联原文")
+    return card
+
+
 @storage.locked()
 def update(work: Path, change: dict) -> dict:
     data = load(work)
@@ -211,7 +294,7 @@ def update(work: Path, change: dict) -> dict:
         if previous:
             items.remove(previous)
         if action == "save":
-            card = validate_card(change.get("card"))
+            card = _save_card(work, change, previous)
             if any(
                 c["name"] == card["name"] and c["chapter"] == card["chapter"]
                 for c in items
@@ -231,7 +314,7 @@ def update(work: Path, change: dict) -> dict:
     return load(work)
 
 
-def current(data, chapter):
+def _latest(data, chapter, *, ambiguous=None):
     latest = {}
     for item in data["cards"]:
         if item["chapter"] <= chapter and (
@@ -241,10 +324,21 @@ def current(data, chapter):
             latest[item["name"]] = item
     # Keep ambiguous forms in the editor, not in either character's retrieval group.
     counts = Counter(alias for card in latest.values() for alias in names(card))
+    if ambiguous is not None:
+        ambiguous.update(name for name, count in counts.items() if count > 1)
     return [
         {**card, "aliases": [alias for alias in card["aliases"] if counts[alias] == 1]}
         for card in latest.values()
     ]
+
+
+def current(data, chapter, work=None, *, source=None):
+    """Validate after version and alias resolution so stale cards cannot revive older facts."""
+    cards = _latest(data, chapter)
+    if source is not None:
+        cards = matched(cards, source)
+    cache = {}
+    return [card for card in cards if card_valid(work, card, cache)]
 
 
 def names(card):
@@ -259,6 +353,7 @@ def matched(cards, source):
 class Selection:
     cards: list = field(default_factory=list)
     examples: list = field(default_factory=list)
+    facts: list = field(default_factory=list)
     block: str = ""
     tone_conflict: bool = False
 
@@ -268,10 +363,20 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
     if data is None:
         data = load(work)
     result = Selection()
-    active = current(data, number)
+    # Keep all other names for example exclusion, but only read evidence from
+    # referenced chapters. Avoid re-reading an entire novel for every paragraph.
+    ambiguous = set()
+    latest = _latest(data, number, ambiguous=ambiguous)
+    cache = {}
+    active = [
+        card
+        for card in matched(latest, source + "\n" + nearby)
+        if card_valid(work, card, cache)
+    ]
     focus = matched(active, source)
     others = [c for c in matched(active, nearby) if c not in focus] if nearby else []
-    if not focus and not others and not data["examples"]:
+    facts = story.select(work, number, source, nearby, active, ambiguous=ambiguous)
+    if not focus and not others and not data["examples"] and not facts:
         return result
     intro = "<book_memory>\n"
     ending = "\n</book_memory>"
@@ -306,11 +411,15 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
         if len(result.cards) == 10:
             break
 
+    for item in facts:
+        if add(story.prompt_record(item), 3800):
+            result.facts.append(item)
+
     terms = signals.phrases(source)
     cues = signals.speech_cues(source)
     other_people = {
         name
-        for card in active
+        for card in latest
         if card["kind"] == "character" and card not in result.cards
         for name in names(card)
     }

@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from novelkit import align, config, glossary, storage  # noqa: E402
+from novelkit import align, config, glossary, preferences, storage  # noqa: E402
 
 _SIDES = {
     "origin": ("{num}_origin.txt", "原文"),
@@ -70,7 +70,8 @@ def _backup(target: Path, work_dir: Path) -> str:
 
 @storage.locked()
 def save_text(work_dir: Path, num: int, side: str, text: str, *,
-              create: bool = False, expected: Optional[str] = None) -> Dict[str, Any]:
+              create: bool = False, expected: Optional[str] = None,
+              manual: bool = False) -> Dict[str, Any]:
     """保存一章的原文或译文。text 为空字符串时**不删除**文件，只写空内容。
 
     create=True 表示"新建章节"：目标文件已经存在时**拒绝覆盖**，
@@ -96,6 +97,8 @@ def save_text(work_dir: Path, num: int, side: str, text: str, *,
     except OSError as exc:
         raise EditorError(f"写入失败：{exc}") from exc
 
+    if manual and changed and existed and side == "translated":
+        preferences.record(work_dir, num, previous, text)
     return {
         "ok": True,
         "work": work_dir.name,
@@ -137,6 +140,8 @@ def save_translation_row(work_dir: Path, num: int, row: int, text: str,
         backup = storage.replace(target, updated) if updated != raw else ""
     except (ValueError, OSError) as exc:
         raise EditorError(f"无法保存段落：{exc}") from exc
+    if updated != raw:
+        preferences.record(work_dir, num, raw, updated)
     return {"ok": True, "changed": updated != raw, "backup": backup,
             "version": storage.version(work_dir, num)}
 

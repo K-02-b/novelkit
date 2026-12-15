@@ -17,6 +17,9 @@ nohup.out
 .pending/
 .review/
 memory.json
+story.sqlite3*
+.observer.json
+.preference-edits.json
 .semantic/
 /models/
 .styles/

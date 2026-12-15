@@ -23,6 +23,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from novelkit import config, observer, text
+
 from . import snippets
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -48,8 +50,20 @@ def active_job() -> Optional[Dict[str, Any]]:
     return None
 
 
+def _launch(argv, handle):
+    return subprocess.Popen(
+        argv,
+        cwd=str(_PROJECT_ROOT),
+        stdout=handle,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,  # 便于整组终止
+    )
+
+
 def start(kind: str, argv: List[str], *, label: str = "",
           work: str = "", chapter: Optional[int] = None,
+          after_success: Optional[List[str]] = None,
           expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """启动一个后台任务。若已有任务在跑则拒绝（返回 ok=False）。"""
     with _LOCK:
@@ -85,14 +99,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             handle.write(f"[面板] 命令: {' '.join(argv)}\n")
             handle.write(f"[面板] 工作目录: {_PROJECT_ROOT}\n")
             handle.write("-" * 60 + "\n")
-            process = subprocess.Popen(
-                argv,
-                cwd=str(_PROJECT_ROOT),
-                stdout=handle,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                start_new_session=True,  # 便于整组终止
-            )
+            process = _launch(argv, handle)
         except Exception as exc:  # noqa: BLE001
             handle.write(f"[面板] 启动失败: {type(exc).__name__}: {exc}\n")
             handle.close()
@@ -113,6 +120,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             "returncode": None,
             "log_path": str(log_path),
             "argv": argv,
+            "_after_success": after_success,
             "_instruction": instruction,
             "_manifest": manifest,
             "_process": process,
@@ -137,7 +145,32 @@ def _wait(job_id: str) -> None:
     if job is None:
         return
     code = job["_process"].wait()
+    # Keep the same job, log and cancellation boundary, even between processes.
+    # An optional extraction failure must never undo a completed translation.
+    incomplete = False
+    if code == 0 and job["_after_success"]:
+        try:
+            with _LOCK:
+                if not job.get("_cancel_requested"):
+                    handle = job["_handle"]
+                    handle.write("\n[面板] 翻译已保存，开始提取剧情记忆草稿\n")
+                    process = _launch(job["_after_success"], handle)
+                    job.update(_process=process, pid=process.pid)
+                else:
+                    process = None
+            if process and process.wait():
+                incomplete = True
+                handle.write("[面板] 记忆提取未完成，译文已保留，可重新估算后继续\n")
+        except (OSError, ValueError):
+            incomplete = True
+            try:
+                job["_handle"].write("[面板] 记忆提取启动失败，译文已保留\n")
+            except OSError:
+                pass
     with _LOCK:
+        if incomplete:
+            detail = "已取消" if job.get("_cancel_requested") else "未完成"
+            job["label"] = f"译文已保存，剧情提取{detail} · {job['work']}"
         job["returncode"] = code
         job["ended"] = _now()
         handle = job.get("_handle")
@@ -279,9 +312,21 @@ def _retrieval_args(rag, scope, ask, semantic=False):
     return result + (["--semantic"] if semantic else [])
 
 
+def observer_command(task, *, start=None, end=None, force=False, chapters=None):
+    argv = [sys.executable, "-u", "-m", "novelkit.observer",
+            f"--dir={task.work}", "--version", task.estimate["version"]]
+    for key, value in (("start", start), ("end", end), ("chapters", chapters)):
+        if value is not None:
+            argv.append(f"--{key}={value}")
+    if force:
+        argv.append("--force")
+    return argv
+
+
 def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = False,
                     rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
                     force: bool = False, rebuild_glossary: bool = False, refine: bool = False,
+                    observe: bool = False,
                     expected_version: str = "",
                     expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """翻译指定章节。命令与手工运行 scripts/translate.py 完全一致，便于对照排查。"""
@@ -301,7 +346,14 @@ def start_translate(work: str, chapter: str, *, model: str = "", rag: bool = Fal
     if expected_version:
         argv += ["--expected-version", expected_version]
     label = f"翻译 {work} 第 {chapter} 章" + ("（RAG）" if rag else "")
-    return start("translate", argv, work=work,
+    after_success = None
+    if observe is True:
+        # Freeze the confirmed original text, never a subsequent rewrite.
+        task = observer.plan(config.workspace_root() / work, chapters=text.parse_chapters(chapter))
+        if task.pending:
+            after_success = observer_command(task, chapters=chapter)
+            label += " · 译后提取剧情记忆"
+    return start("translate", argv, work=work, after_success=after_success,
                  expected_versions=expected_versions,
                  chapter=int(chapter) if str(chapter).isdecimal() else None, label=label)
 

@@ -54,8 +54,8 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
-from services import continuity, style_library  # noqa: E402
-from novelkit import memory, semantic, styles  # noqa: E402
+from services import continuity, observer, style_library  # noqa: E402
+from novelkit import memory, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -257,6 +257,17 @@ def api_chapter(handler, match, body, query) -> None:
     _json_response(handler, data)
 
 
+def api_story(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    if match.group("section") == "observer":
+        result = observer.request(work, body)
+        return _json_response(handler, result, 200 if result.get("ok") else 409)
+    result = story.book(work) if handler.command == "GET" else story.update(work, body)
+    _json_response(handler, {"ok": True, **result})
+
+
 def api_continuity(handler, match, body, query) -> None:
     work = _work_dir(match.group("work"))
     if work is None:
@@ -376,6 +387,7 @@ def api_translate(handler, match, body, query) -> None:
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
         refine=body.get("auto_refine") is True,
+        observe=body.get("observe") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
@@ -703,13 +715,15 @@ def api_credentials(handler, match, body, query) -> None:
 
 @storage.locked()
 def api_credentials_save(handler, match, body, query) -> None:
+    if jobs_service.active_job() and ("action" in body or not body.get("dry_run")):
+        raise storage.Conflict("有任务正在运行，请等任务结束后再修改模型配置")
     result = creds_service.save(body)
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
 def api_credentials_verify(handler, match, body, query) -> None:
     """用当前 API Key 与地址向模型服务发一次最小请求，验证配置可用。"""
-    result = creds_service.verify_model_api()
+    result = creds_service.verify_model_api(body.get("version"))
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
@@ -885,7 +899,7 @@ def api_chapter_save(handler, match, body, query) -> None:
         return _error(handler, "side 只能是 origin 或 translated")
     try:
         result = editor_service.save_text(work, number, side, body.get("text"),
-                                          create=bool(body.get("create")),
+                                          create=bool(body.get("create")), manual=True,
                                           expected=body.get("version"))
     except editor_service.EditorConflict as exc:
         return _error(handler, str(exc), 409)
@@ -896,6 +910,8 @@ def api_chapter_save(handler, match, body, query) -> None:
 
 _REVIEW = re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<num>\d{1,9})/(?P<token>[a-f0-9]{12})$")
 ROUTES: List[Route] = [
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story)$"), api_story),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),

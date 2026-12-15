@@ -104,7 +104,7 @@ def candidate(work, number, token, change=None):
 def _issues(work, number, rows, data, store):
     zh = "\n".join(row["zh"] or "" for row in rows)
     terms = store.filter_for_content(store.merged_up_to(number + 1), zh)
-    cards = memory.matched(memory.current(data, number), zh)
+    cards = memory.current(data, number, work, source=zh)
     return review.review_rows(rows, terms["fixed_terms"], cards)
 
 
@@ -121,7 +121,9 @@ def insights(work, number, chapter, revision):
         data = memory.load(work)
         result["memory_version"] = data["version"]
         selected = memory.select(work, number, zh, data=data)
-        result.update(cards=len(selected.cards), examples=len(selected.examples))
+        result.update(
+            cards=len(selected.cards), examples=len(selected.examples), facts=len(selected.facts)
+        )
         if chapter["has_translated"]:
             result["issues"] = _issues(work, number, rows, data, _store(work))
     except (ValueError, OSError) as exc:
@@ -194,9 +196,13 @@ def book(work, number):
                 "stale": not pair,
             }
         )
+    anchors = {}
     return {
         "version": data["version"],
-        "cards": data["cards"],
+        "cards": [
+            {**card, "stale": not memory.card_valid(work, card, anchors)}
+            for card in data["cards"]
+        ],
         "examples": examples,
         "selected": {"cards": chosen.cards, "examples": chosen.examples},
     }
@@ -311,6 +317,7 @@ def preview(work, number, body):
         "tones": signals.tones(source),
         "examples": selected.examples,
         "cards": selected.cards,
+        "facts": selected.facts,
         "rendered": rendered,
     }
 
@@ -410,7 +417,10 @@ def suggest(work, number, body):
         "response_format": {"type": "json_object"},
     }
     try:
-        client = llm.create_client()
+        # Take the endpoint, key and model from one group. Release before I/O.
+        with storage.locked():
+            params["model"] = config.get_model()
+            client = llm.create_client()
         try:
             try:
                 response = llm.call_chat(client, retries=0, **params)
@@ -432,7 +442,7 @@ def suggest(work, number, body):
     records = result.get("cards") if isinstance(result, dict) else None
     if not isinstance(records, list):
         raise Error("模型返回的记忆卡格式无效，请重试")
-    drafts = []
+    drafts, anchors = [], {}
     for raw in records[:12]:
         if not isinstance(raw, dict):
             continue
@@ -440,11 +450,11 @@ def suggest(work, number, body):
         if not quote:
             continue
         try:
-            card = memory.validate_card({**raw, "chapter": number})
+            anchor = memory.bind_source(work, number, quote, anchors)
+            card = memory.validate_card({**raw, "chapter": number, "source": anchor})
         except Error:
             continue
-        if all(a in source for a in memory.names(card)) and any(
-            a in quote for a in memory.names(card)
-        ):
-            drafts.append({"card": card, "evidence": quote})
+        if all(a in source for a in memory.names(card)):
+            drafts.append({"card": card, "evidence": anchor["quote"]})
+    storage.check_version(work, number, body["chapter_version"])
     return {"drafts": _group_drafts(drafts, source), "characters": len(source)}
