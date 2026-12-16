@@ -185,3 +185,13 @@ test('model hints distinguish known limits, explicit non-support and missing inf
   assert.equal(capabilitySummary(undefined, true), '')
   assert.match(capabilitySummary({ image_output: null }), /能力未知/)
 })
+
+test('switching subscriptions resets the model and never sends an API credential', () => {
+  const changed = protocolChange('agy', 'codex')
+  assert.equal(changed.model, 'gpt-5.4')
+  assert.equal(changed.models, '')
+  assert.equal(inspectEndpoint('', 'codex').normalized, '')
+  assert.deepEqual(connectionFields({ ...changed, api_key: 'old', base_url: 'https://old.invalid' }), {
+    protocol: 'codex',
+  })
+})

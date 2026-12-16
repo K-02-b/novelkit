@@ -253,9 +253,19 @@ async function fetchModels(mode = 'manual') {
       return
     }
     const ids = data.models || []
-    const { added, list } = mergeDiscovered(manual, current, ids)
+    // Prefer an account model over the starter ID when a new subscription
+    // does not actually list that ID. Never replace a saved or manual choice.
+    const useCatalog =
+      subscription.value &&
+      !verify &&
+      profile.value?.protocol !== form.protocol &&
+      current === subscription.value.defaultModel &&
+      !manual &&
+      ids.length &&
+      !ids.includes(current)
+    const { added, list } = mergeDiscovered(manual, useCatalog ? '' : current, ids)
     if (added) form.models = list
-    if (!verify && !current && ids.length) form.model = ids[0]
+    if (useCatalog || (!verify && !current && ids.length)) form.model = ids[0]
     discovery.value = {
       capabilities: data.capabilities,
       capabilities_source: data.capabilities_source,

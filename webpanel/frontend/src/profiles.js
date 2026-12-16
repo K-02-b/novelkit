@@ -33,6 +33,16 @@ export const PROTOCOLS = [
       maxReferences: 3,
     },
   },
+  {
+    id: 'codex',
+    label: 'Codex 订阅（ChatGPT 登录）',
+    hint: '请用官方 Codex CLI 登录 ChatGPT。可用模型和图片权限取决于账号，额外用量按账号设置结算。',
+    subscription: {
+      login: 'codex login',
+      defaultModel: 'gpt-5.4',
+      maxReferences: 7,
+    },
+  },
 ]
 
 export function protocolInfo(id) {

@@ -77,6 +77,30 @@ class SubscriptionProfiles(unittest.TestCase):
         self.assertTrue(status["keys"]["API_KEY"]["optional"])
         self.assertNotIn("secret", str(status))
 
+    def test_switch_between_subscriptions_replaces_model_and_rechecks_cli(self):
+        previous = self.save(
+            id="default", name="订阅", protocol="agy", models=["gemini-extra"]
+        )
+        active = self.save(id="default", name="订阅", protocol="codex")
+        self.reload()
+        self.assertEqual(config.get_protocol(), "codex")
+        self.assertEqual(config.get_model(), "gpt-5.4")
+        self.assertEqual(config.get_base_url(), "")
+        self.assertIsNone(config.get_api_key(required=False))
+        self.assertEqual(active["profiles"][0]["models"], ["gpt-5.4"])
+        self.assertNotEqual(
+            active["profiles"][0]["capabilities_source"],
+            previous["profiles"][0]["capabilities_source"],
+        )
+        self.catalog.return_value = [
+            {"id": "gpt-5.4", "input_modalities": ["text", "image"]}
+        ]
+        result = credentials.verify_model_api(active["version"])
+        self.catalog.assert_called_once_with("codex")
+        self.assertTrue(result["capabilities"]["gpt-5.4"]["image_input"])
+        self.assertIsNone(result["capabilities"]["gpt-5.4"]["image_output"])
+        self.assertNotIn("old-secret", self.path.read_text(encoding="utf-8"))
+
     def test_inactive_save_switch_reload_and_restore_api_group(self):
         status = self.save(name="本机订阅", protocol="agy", model="", models=["extra"])
         key = status["profiles"][1]["id"]

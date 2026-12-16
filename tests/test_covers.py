@@ -142,6 +142,23 @@ class CoverStudio(unittest.TestCase):
             covers.Error, self.update, "upload", kind="generated", data=""
         )
 
+    def test_subscription_tasks_only_send_protocol_and_use_the_native_image_tool(self):
+        for profile, protocol in zip(self.groups[1:], ("agy", "codex")):
+            profile.update(protocol=protocol, api_key="", base_url="")
+        self.groups[2]["capabilities"]["art"]["image_output"] = False
+        self.assertEqual(self.start("summarize")["client"], {"protocol": "agy"})
+        self.assertEqual(self.start()["client"], {"protocol": "codex"})
+        self.settings["image"]["mode"] = "chat"
+        self.assertRaises(covers.Error, self.start)
+        self.settings["image"] = {"profile_id": "story", "model": "story"}
+        ids = [self.upload("content")["id"] for _ in range(3)]
+        self.assertEqual(
+            self.start(source_id=ids[0], instruction="修改")["client"],
+            {"protocol": "agy"},
+        )
+        self.upload("genre")
+        self.assertRaisesRegex(covers.Error, "3 张", self.start)
+
     def test_known_incompatible_models_and_responses_tool(self):
         self.groups[1] = group("story", text_output=False)
         self.assertRaises(covers.Error, self.start, "summarize")

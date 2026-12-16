@@ -36,7 +36,7 @@ SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_PROTOCOL = "openai_chat"
-SUBSCRIPTION_MODELS = {"agy": "gemini-4-hydrogen-low"}
+SUBSCRIPTION_MODELS = {"agy": "gemini-4-hydrogen-low", "codex": "gpt-5.4"}
 VALID_PROTOCOLS = (
     "openai_chat",
     "openai_responses",

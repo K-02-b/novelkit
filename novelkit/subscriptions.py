@@ -83,6 +83,14 @@ def environment(protocol: str) -> dict[str, str]:
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
     }
+    if protocol == "codex" and os.environ.get("CODEX_HOME"):
+        if not Path(os.environ["CODEX_HOME"]).is_absolute():
+            raise Error("CODEX_HOME 应为运行面板的系统用户使用的绝对路径")
+        if not Path(os.environ["CODEX_HOME"]).is_dir():
+            raise Error(
+                "CODEX_HOME 目录不存在或无法访问，请检查路径和权限，并用运行面板的用户执行 codex login"
+            )
+        names.add("CODEX_HOME")
     env = {k: os.environ[k] for k in names if k in os.environ}
     env["PATH"] = os.pathsep.join(
         p for p in os.get_exec_path() if Path(p).is_absolute()
@@ -95,6 +103,10 @@ def _provider(protocol):
         from . import agy_subscription
 
         return agy_subscription
+    if protocol == "codex":
+        from . import codex_subscription
+
+        return codex_subscription
     raise Error("不支持的订阅类型")
 
 
@@ -121,7 +133,7 @@ def generate(*, protocol, model, prompt, references, timeout=300):
         from . import agy_images
 
         return agy_images.generate(**settings)
-    raise Error("该订阅不支持生成封面")
+    return _provider(protocol).generate(**settings)
 
 
 def _prompt(kwargs):

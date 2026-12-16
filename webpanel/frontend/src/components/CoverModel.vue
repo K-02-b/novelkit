@@ -56,7 +56,12 @@ function pick(id) {
     <small v-else>
       {{ group.recipient }}
       <span v-if="subscription && image">
-        · 实际生图模型由服务选择。参考图含底图最多 {{ subscription.maxReferences }} 张。</span
+        ·
+        {{
+          group.protocol === 'codex'
+            ? '主模型调用内置生图工具，最多 6 张参考图和 1 张修改底图。'
+            : '实际生图模型由服务选择。参考图含底图最多 ' + subscription.maxReferences + ' 张。'
+        }}</span
       >
       <span v-else-if="status.unknown">
         · 服务未确认{{ image ? '生图' : '文本输出' }}能力，可以尝试调用。</span

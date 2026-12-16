@@ -153,8 +153,10 @@ def _start(work, data, body):
         mode = choice["mode"]
         if protocol == "anthropic_messages":
             raise Error("该协议不支持生图，请更换配置组")
-        tool = mode == "responses" or (
-            mode == "auto" and protocol == "openai_responses"
+        tool = (
+            config.is_subscription(protocol)
+            or mode == "responses"
+            or (mode == "auto" and protocol == "openai_responses")
         )
         if not tool and cap.get("image_output") is False:
             raise Error("模型不支持直接输出图片，请检查生图方式")

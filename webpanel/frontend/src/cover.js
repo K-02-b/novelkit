@@ -18,6 +18,7 @@ export function coverGroups(credentials) {
 }
 
 export function usageNotice(group) {
+  if (group?.protocol === 'codex') return '本次调用会消耗 Codex 订阅额度，额外用量按账号设置结算。'
   return protocolInfo(group?.protocol).subscription ? '本次调用会消耗订阅额度。' : '服务方可能收取费用。'
 }
 
@@ -52,7 +53,12 @@ export function modelStatus(group, choice, kind, imageCount = 0) {
     return { error: choice.profile_id ? '配置组已移除，请重新选择。' : '请先在设置中保存配置组。' }
   if (!group.models.includes(choice.model)) return { error: '请选择该组中已保存的模型。' }
   const subscription = protocolInfo(group.protocol).subscription
+  const cap = group.capabilities?.[choice.model] || {}
+  if (kind === 'summary' && (cap.text_input === false || cap.text_output === false))
+    return { error: '总结需要支持文本输入和输出的模型。' }
   if (subscription) {
+    if (kind === 'image' && imageCount > 0 && cap.image_input === false)
+      return { error: '该模型不支持图片输入，请换用可识图的模型。' }
     const limit = subscription.maxReferences
     if (kind === 'image' && imageCount > limit)
       return {
@@ -65,10 +71,7 @@ export function modelStatus(group, choice, kind, imageCount = 0) {
       }
     return {}
   }
-  const cap = group.capabilities?.[choice.model] || {}
   if (kind === 'summary') {
-    if (cap.text_input === false) return { error: '该模型不支持文本输入，请换用文字模型。' }
-    if (cap.text_output === false) return { error: '该模型不支持文本输出，请换用文字模型。' }
     return { unknown: cap.text_input == null || cap.text_output == null }
   }
   if (group.protocol === 'anthropic_messages')

@@ -211,7 +211,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | `summarize` | `source_version` 填估算时的 `plan.version` | 启动 `cover-summary` 任务 |
 | `generate` | 修改时传底图 `source_id` 和要求 `instruction` | 启动 `cover-image` 任务并保留原版本 |
 
-两种模型任务都可带上 `save` 的字段。分别用 `settings.summary` 与 `settings.image` 指定 `profile_id` 和 `model`，生图另可传 `mode`，可选 `auto`、`images`、`chat` 或 `responses`。使用 `agy` 生图时，`mode` 只支持 `auto`，两类参考图和修改底图去重后合计最多 3 张。任务必须传入配置接口的版本 `profile_version`，并在用户核对服务、发送内容和费用后传 `consent: true`。请勿提交密钥。具体发送范围与限制见[总结与封面](covers.md)。
+两种模型任务都可带上 `save` 的字段。分别用 `settings.summary` 与 `settings.image` 指定 `profile_id` 和 `model`，生图另可传 `mode`，可选 `auto`、`images`、`chat` 或 `responses`。订阅组的 `mode` 只支持 `auto`。`agy` 两类参考图和修改底图按图片 ID 去重后合计最多 3 张。`codex` 最多 6 张参考图，另可加 1 张修改底图。任务必须传入配置接口的版本 `profile_version`，并在用户核对服务、发送内容和费用后传 `consent: true`。请勿提交密钥。具体发送范围与限制见[总结与封面](covers.md)。
 
 `GET /api/works/<work>/cover/assets/<id>` 返回原始图片，追加 `?thumb=1` 读取缩略图或 `?download=1` 下载原件。图片与作品 API 使用相同的登录会话。
 
@@ -228,6 +228,8 @@ for number, row in enumerate(chapter["rows"], 1):
 
 模型列表同时返回 ID 数组 `models`、按模型 ID 索引的 `capabilities` 和来源标识 `capabilities_source`。每个模型记录 `image_input`、`image_output`、`text_input`、`text_output`、`context_length`、`max_input_tokens` 和 `max_output_tokens`，未知为 `null`。通过 `action: "save_profile"` 保存配置组时一并提交上述三项和配置版本 `version`。切换服务地址或协议后应重新请求。
 
-[agy 订阅](subscriptions.md) 使用面板主机上的 CLI 登录。向 `/api/settings/credentials/models` 提交 `{"protocol":"agy"}` 即可发现模型。保存组时使用 `protocol: "agy"`，省略 `base_url` 和 `api_key`。CLI 路径由部署环境指定。`configured` 和 `all_set` 仅反映配置状态。发现模型及验证连接时会检查登录、五小时及每周额度并读取模型列表，无法据此确认生图权限。
+[agy 和 Codex 订阅](subscriptions.md) 使用面板主机上的官方 CLI 登录。向 `/api/settings/credentials/models` 提交 `{"protocol":"agy"}` 或 `{"protocol":"codex"}` 即可发现模型。保存组时沿用对应的 `protocol`，省略 `base_url` 和 `api_key`。CLI 路径由部署环境指定。`configured` 和 `all_set` 仅反映配置状态。
+
+发现模型和验证连接时，两种订阅都会检查账号并读取模型列表。`agy` 还会检查五小时和每周额度。`codex` 要求 ChatGPT 登录，在实际生成前检查 CLI 报告的用量限制。验证成功无法确认生图权限、剩余额度或是否会消耗额外 Credits。
 
 登录凭证属于面板。模型凭证保存在运行面板的机器上。不要在请求示例、工单或日志中公开它们。

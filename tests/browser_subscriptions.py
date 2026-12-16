@@ -13,9 +13,13 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 from browser_continuity import wait_for_job
-from browser_cover import BRIEF, SUMMARY, identify, png
+from browser_cover import BRIEF, CHANGE, SUMMARY, identify, png
 from browser_webpanel import BOOK, TOKEN, FakeModel, fixture
 from playwright.sync_api import expect, sync_playwright
+from test_codex_subscription import _SERVER
+from test_codex_subscription import MODEL as CODEX_MODEL
+
+from novelkit import cover_store
 
 KEY = "loopback-only-ordinary-model-key"
 TEXT_MODEL = "gemini-4-hydrogen-high"
@@ -80,6 +84,19 @@ else:
     return cli
 
 
+def install_codex(home):
+    # Reuse the app-server protocol fixture, including its no-API-keys assertions.
+    cli = home / "codex"
+    cli.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.argv.insert(1, 'cover')\n" + _SERVER,
+        encoding="utf-8",
+    )
+    cli.chmod(0o700)
+    (home / ".codex").mkdir()
+    (home / "fixture.png").write_bytes(png("revised"))
+    return cli
+
+
 class OrdinaryService(FakeModel):
     def do_GET(self):
         self.server.checks.append(
@@ -94,7 +111,13 @@ def installation():
     with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
         home = Path(folder)
         cli = install_cli(home)
-        environment = {"PATH": folder, "HOME": folder, "NOVELKIT_AGY_PATH": str(cli)}
+        environment = {
+            "PATH": folder,
+            "HOME": folder,
+            "NOVELKIT_AGY_PATH": str(cli),
+            "NOVELKIT_CODEX_PATH": str(install_codex(home)),
+            "CODEX_HOME": str(home / ".codex"),
+        }
         with patch.dict(os.environ, environment, clear=True):
             root, base, model = stack.enter_context(fixture())
         model.RequestHandlerClass = OrdinaryService
@@ -131,7 +154,9 @@ def run(page, home, root, base, model):
         expect(selector).to_have_value(value)
 
     def checked(response):
-        assert KEY not in response.text()
+        assert (
+            KEY not in response.text() and "private@example.test" not in response.text()
+        )
         assert response.ok and response.json()["ok"], response.text()[:240]
         return response.json()
 
@@ -290,6 +315,94 @@ def run(page, home, root, base, model):
     assert not errors, errors
     print(
         "PASS offline subscription summary and reference-based cover preserve the ordinary active profile"
+    )
+
+    # The image workflow uses the same book and its saved agy summary.
+    page.goto(base + "/#/settings")
+    expect(groups).to_have_value(ordinary)
+    groups.select_option("")
+    field("配置组名称").fill("Codex 订阅")
+    field("接口协议").select_option("codex")
+    expect(field("API 地址")).not_to_be_visible()
+    expect(field("API Key")).not_to_be_visible()
+    catalog = submit("刷新模型列表", "/models")
+    assert catalog["capabilities"][CODEX_MODEL]["image_input"] is True
+    assert catalog["capabilities"]["text-only"]["image_input"] is False
+    choose("当前模型", CODEX_MODEL)
+    layouts()
+    status = submit("保存并启用")["status"]
+    codex = status["active_id"]
+    assert len({ordinary, subscription, codex}) == 3
+    page.reload()
+    expect(groups).to_have_value(codex)
+    expect(field("当前模型")).to_have_value(CODEX_MODEL)
+    assert submit("验证连接", "/verify")["models"] == catalog["models"]
+    for group, expected in (
+        (subscription, TEXT_MODEL),
+        (codex, CODEX_MODEL),
+        (ordinary, "test-model"),
+    ):
+        groups.select_option(group)
+        status = submit("启用此配置组")["status"]
+        assert status["active_id"] == group
+        expect(field("当前模型")).to_have_value(expected)
+        if group != ordinary:
+            assert not status["keys"]["API_KEY"]["configured"]
+    assert status["keys"]["API_BASE_URL"]["value"] == url
+    assert status["profiles"] == current["profiles"] + [
+        next(row for row in status["profiles"] if row["id"] == codex)
+    ]
+    submit("验证连接", "/verify")
+    assert model.checks == [("/ordinary/v1/models", True)] * 2
+    assert "turn/start" not in (home / "requests").read_text()
+    print(
+        "PASS Codex model discovery, validation and switching among three isolated profiles"
+    )
+
+    page.goto(base + "/#/work/" + book + "/cover")
+    expect(field("全书总结")).to_have_value(SUMMARY)
+    button("封面设计").click()
+    field("生图配置组").select_option(codex)
+    choose("生图模型", "text-only")
+    expect(button("生成封面")).to_be_disabled()
+    choose("生图模型", CODEX_MODEL)
+    expect(field("生图方式")).not_to_be_visible()
+    extras = ["genre", "revised", "draft", "genre", "original"]
+    field("上传同品类封面").set_input_files(
+        [
+            {"name": f"extra-{i}.png", "mimeType": "image/png", "buffer": png(name)}
+            for i, name in enumerate(extras)
+        ]
+    )
+    expect(button("删除参考图 extra-4.png")).to_be_enabled()
+    # Fold the agy base, content original and five style references into one edit.
+    for i, color in enumerate(["draft", "original", *extras]):
+        reference = cover_store.inspect_image(png(color), outbound=True)[3]
+        (home / f"expected-{i}").write_bytes(reference)
+    button("选用与修改").click()
+    field("查看封面").select_option(candidate["id"])
+    page.locator(".cover-studio summary").filter(has_text="在此图上修改").click()
+    expect(field("生图模型")).to_have_value(CODEX_MODEL)
+    field("修改要求").fill(CHANGE)
+    layouts()
+    updated = generate("生成修改版", "generate", CODEX_MODEL)
+    assert updated["settings"]["summary"]["profile_id"] == subscription
+    assert updated["settings"]["image"]["profile_id"] == codex
+    assert updated["summary"] == SUMMARY
+    first, second = [item for item in updated["assets"] if item["kind"] == "generated"]
+    assert first == candidate and second["source_id"] == first["id"]
+    expect(field("查看封面")).to_have_value(second["id"])
+    assert identify(page.request.get(base + second["url"]).body()) == "revised"
+    requests = [
+        json.loads(line) for line in (home / "requests").read_text().splitlines()
+    ]
+    (turn,) = [r["params"] for r in requests if r.get("method") == "turn/start"]
+    assert len(turn["input"]) == 8
+    assert all(value in turn["input"][0]["text"] for value in (SUMMARY, BRIEF, CHANGE))
+    assert checked(page.request.get(endpoint)) == status
+    assert not model.calls and not errors, errors
+    print(
+        "PASS Codex revises an agy cover with seven ordered inputs and preserves the previous version"
     )
 
 

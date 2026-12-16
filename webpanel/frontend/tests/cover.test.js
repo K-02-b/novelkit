@@ -86,3 +86,18 @@ test('Responses can use an image tool, but references still require image input'
   group.protocol = 'anthropic_messages'
   assert.ok(status('responses').error)
 })
+
+test('Codex uses the native image tool and honors input modalities', () => {
+  const group = {
+    protocol: 'codex',
+    models: ['text', 'vision'],
+    capabilities: {
+      text: { image_input: false },
+      vision: { image_input: true, image_output: false },
+    },
+  }
+  assert.match(usageNotice(group), /Codex 订阅额度/)
+  assert.ok(modelStatus(group, { model: 'text' }, 'image', 1).error)
+  assert.equal(modelStatus(group, { model: 'vision' }, 'image', 7).error, undefined)
+  assert.ok(modelStatus(group, { model: 'vision' }, 'image', 8).error)
+})
