@@ -311,7 +311,7 @@ watch(finished, async (meta) => {
     if (meta.state === 'failed') {
       if (chapter.value?.insights?.pending?.length > earlier) {
         notify('已保留原稿。打开「核对候选稿」查看原因并比较译文。', 'error')
-      } else notify('任务失败，详情见页首任务日志。', 'error')
+      } else notify('任务失败，请点顶栏铃铛查看详情。', 'error')
     }
     if (meta.state === 'cancelled') notify('已取消任务')
   } else if (meta.work === props.work) refresh()

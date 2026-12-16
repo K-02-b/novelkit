@@ -743,6 +743,10 @@ def api_tool_update(handler, match, body, query) -> None:
 
 
 def api_jobs(handler, match, body, query) -> None:
+    if query.get("recent") == ["1"]:
+        recent = jobs_service.recent()
+        latest = {**recent[0], "log": jobs_service.log_tail(recent[0]["id"])} if recent else None
+        return _json_response(handler, {"ok": True, "latest": latest, "recent": recent})
     _json_response(handler, {"ok": True, "latest": jobs_service.latest()})
 
 

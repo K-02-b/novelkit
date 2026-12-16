@@ -77,6 +77,8 @@ On Windows, replace `python3` with `py -3`. If you use a custom workspace, copy 
 
 Glossary updates guide future requests. They leave existing prose untouched. **跨章检索 RAG** retrieves relevant passages from other chapters. It looks both backward and forward by default. Choose **只查前文** to limit retrieval to earlier chapters. Uncheck **模型提名关键词** to skip the extra model request per batch.
 
+Click the bell in the top bar to see the ten most recent tasks, inspect progress or stop a running task. For a failed task, use the ID in its details to find the full log on the panel host under `log/panel_jobs/<id>.log`.
+
 **Privacy and usage costs.** Model operations send selected text, context, terminology, and instructions to the configured provider. Its pricing and data policies apply. For remote access, use HTTPS with a panel access token or an SSH tunnel. The panel token and model API key serve different purposes.
 
 ### Model profiles

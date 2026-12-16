@@ -11,6 +11,36 @@ from webpanel.services import job_progress, jobs
 
 
 class JobProgressTests(unittest.TestCase):
+    def test_recent_is_bounded_newest_first_and_does_not_read_logs(self):
+        order = [str(i) for i in range(12)]
+        records = {
+            key: {
+                "id": key,
+                "kind": "observe",
+                "label": "全书分析",
+                "started": "10:30",
+                "ended": None if key == "11" else "10:31",
+                "state": "running" if key == "11" else "done",
+                "returncode": None if key == "11" else 0,
+                "log_path": "/private",
+                "_process": object(),
+            }
+            for key in order
+        }
+        with (
+            patch.object(jobs, "_ORDER", order),
+            patch.object(jobs, "_JOBS", records),
+            patch.object(jobs, "log_tail") as read,
+        ):
+            recent = jobs.recent()
+            self.assertEqual([item["id"] for item in recent], order[:1:-1])
+            self.assertEqual(recent[0]["state"], "running")
+            for item in recent:
+                self.assertTrue({"log", "log_path", "_process"}.isdisjoint(item))
+            read.assert_not_called()
+            order.clear()
+            self.assertEqual(jobs.recent(), [])
+
     def test_user_progress_and_recovery_without_stack_or_provider_payload(self):
         output = """[提示] 工作目录: /srv/novelkit/works/海
 == 第 2 章 [1/3] ==

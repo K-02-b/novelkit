@@ -103,7 +103,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft`。省略 `rows` 或传空数组会精修整章 |
 | GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
 | POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
-| GET | `/api/jobs` | `latest` 是最近的任务或 `null` |
+| GET | `/api/jobs` | `latest` 是最近的任务或 `null`。加 `?recent=1` 同时返回 `recent` 数组，按启动时间从新到旧列出最多 10 条任务，含最新一条。数组只含元数据，展开历史任务时按 ID 获取进度 |
 | GET | `/api/jobs/<id>` | `job` 包含状态、返回码和近期进度 `log` |
 | GET | `/api/jobs/<id>/stream` | 订阅实时进度 |
 | POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |

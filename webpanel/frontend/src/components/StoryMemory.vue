@@ -112,7 +112,7 @@ watch(finished, (meta) => {
   if (meta.kind === 'observe')
     message.value = {
       done: view.value === 'queue' ? '' : '分析完成，请到「待审核」核对草稿。',
-      failed: '分析未完成，请查看任务日志。',
+      failed: '分析未完成，请点顶栏铃铛查看详情。',
       cancelled: '已停止分析，已完成的章节保留。',
     }[meta.state]
 })

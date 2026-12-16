@@ -112,7 +112,6 @@ async function analyze() {
       })
     ) {
       estimate.value = null
-      job.expanded = true
       emit('started')
     }
   } catch (e) {

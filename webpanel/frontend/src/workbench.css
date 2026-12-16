@@ -496,31 +496,6 @@ button.term-row:hover:not(:disabled) {
 .mobile-only.icon {
   display: none;
 }
-.joblog {
-  margin: 16px clamp(20px, 3vw, 44px) 0;
-  padding: 9px;
-  border-color: var(--strong);
-}
-.joblog button.flex {
-  justify-content: flex-start;
-  padding-inline: 8px;
-}
-.joblog button.flex svg:last-child {
-  margin-left: auto;
-}
-.joblog .text-link {
-  margin: 6px 12px;
-}
-.joblog pre {
-  border-radius: 9px;
-  background: var(--field);
-  margin: 4px 0 0;
-  padding: 12px;
-  white-space: pre-wrap;
-  max-height: 36vh;
-  overflow: auto;
-  font-size: 12px;
-}
 .notices {
   position: fixed;
   bottom: 20px;
@@ -683,9 +658,6 @@ button.term-row:hover:not(:disabled) {
   }
   .notices {
     right: 16px;
-  }
-  .joblog {
-    margin: 12px 12px 0;
   }
   .tabs {
     gap: 4px;

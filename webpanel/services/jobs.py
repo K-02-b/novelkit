@@ -287,6 +287,16 @@ def get(job_id: str, *, include_log: bool = True) -> Optional[Dict[str, Any]]:
     return public(job, include_log=include_log) if job else None
 
 
+def recent() -> list[dict[str, Any]]:
+    """Take a consistent snapshot. Older task logs are requested on demand."""
+    with _LOCK:
+        return [
+            public(_JOBS[job_id], include_log=False)
+            for job_id in reversed(_ORDER[-10:])
+            if job_id in _JOBS
+        ]
+
+
 def latest() -> Optional[Dict[str, Any]]:
     for job_id in reversed(_ORDER):
         job = _JOBS.get(job_id)

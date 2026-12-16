@@ -3,8 +3,10 @@ import { notify, post, refreshWorks, report, request, workPath } from './api'
 
 export const job = reactive({
   current: null,
-  visible: false,
-  expanded: false,
+  open: false,
+  recent: [],
+  historyError: '',
+  loading: false,
   log: '',
   reconnecting: false,
   starting: false,
@@ -15,21 +17,6 @@ let stream
 let serial = 0
 let retry
 
-export function hideJob() {
-  job.visible = false
-  try {
-    sessionStorage.setItem('novelkit:dismissedJob', job.current.id)
-  } catch {
-    /* optional */
-  }
-}
-function wasDismissed(meta) {
-  try {
-    return meta.state !== 'running' && sessionStorage.getItem('novelkit:dismissedJob') === meta.id
-  } catch {
-    return false
-  }
-}
 function stopStream() {
   clearTimeout(retry)
   stream?.close()
@@ -39,12 +26,7 @@ function stopStream() {
 function complete(meta) {
   stopStream()
   job.current = meta
-  if (!meta) {
-    job.visible = false
-    return
-  }
-  if (meta.state === 'failed') job.expanded = true
-  if (finished.value?.id === meta.id) return
+  if (!meta || finished.value?.id === meta.id) return
   finished.value = meta
   refreshWorks()
 }
@@ -53,8 +35,6 @@ function follow(meta, started = false) {
   stopStream()
   job.current = meta
   job.log = meta.log || ''
-  job.visible = !wasDismissed(meta)
-  job.expanded = meta.state === 'failed'
   if (meta.state !== 'running') {
     if (started) complete(meta)
     return
@@ -84,17 +64,24 @@ function follow(meta, started = false) {
   }
 }
 export async function restoreJob() {
-  if (job.starting || stream) return
+  const history = job.open
+  const following = !!stream
+  if (job.starting || (following && !history)) return
   const version = ++serial
+  job.loading = true
+  job.historyError = ''
   try {
-    const { latest } = await request('/api/jobs')
+    const { latest, recent } = await request(history ? '/api/jobs?recent=1' : '/api/jobs')
     if (version !== serial) return
+    if (history && job.open) job.recent = recent || []
+    // Opening the bell must not restart the live stream or overwrite newer events.
+    if (following) return
     if (!latest) {
       stopStream()
       if (job.current?.state === 'running')
         notify('服务已重启，无法跟踪上次任务。请核对章节内容。', 'error')
       job.current = null
-      job.visible = false
+      job.recent = []
       return
     }
     const known = latest.id === job.current?.id
@@ -103,12 +90,16 @@ export async function restoreJob() {
   } catch (e) {
     if (version !== serial) return
     if (job.reconnecting) retry = setTimeout(restoreJob, 4000)
-    else report(e)
+    if (history) job.historyError = e.message
+    else if (!job.reconnecting) report(e)
+  } finally {
+    if (version === serial) job.loading = false
   }
 }
 export async function startJob(work, kind, body) {
   if (running.value) return false
   ++serial
+  job.loading = false
   job.starting = true
   try {
     const data = await post(workPath(work, '/' + kind), body)

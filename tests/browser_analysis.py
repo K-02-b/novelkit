@@ -106,6 +106,14 @@ def run(page, root, base, model):
         }
     assert page.request.get(creds).json() == state
     assert all(key not in json.dumps(job) for key in KEYS.values())
+    panel = page.get_by_role("dialog", name="最近任务")
+    expect(panel).not_to_be_visible()
+    button("任务通知").click()
+    expect(panel.get_by_role("link", name="查看逐章分析")).to_be_visible()
+    expect(panel).to_contain_text("待审草稿")
+    expect(panel).not_to_contain_text("--profile-stdin")
+    expect(panel).not_to_contain_text("[面板] 命令")
+    button("关闭任务通知").click()
     page.get_by_role("button", name="待审核").click()
     expect(button("确认使用")).to_have_count(3)
     assert not any("/chapter/" in url for url in requests)

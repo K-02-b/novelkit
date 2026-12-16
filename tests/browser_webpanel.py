@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -146,8 +147,20 @@ def run(page, root, base, model):
         page.goto(base + path)
         page.wait_for_selector(selector)
 
-    def expect_job(text):
-        expect(page.locator(".joblog [role=status]")).to_have_text(text, timeout=20000)
+    bell = button("任务通知")
+    notifications = page.get_by_role("dialog", name="最近任务")
+    entries = notifications.locator(".job-entry")
+
+    def expect_job(text, *, keep_open=False):
+        # Neither starting nor completing a job should cover or resize the page.
+        expect(bell).to_have_attribute("title", re.compile(text), timeout=20000)
+        expect(notifications).not_to_be_visible()
+        bell.click()
+        expect(entries.first.get_by_role("status")).to_have_text(text)
+        expect(entries.first.get_by_role("link", name="查看任务章节")).to_be_visible()
+        if not keep_open:
+            button("关闭任务通知").click()
+            expect(notifications).not_to_be_visible()
 
     assert page.request.get(base + "/api/works").status == 401
     go("/", "input[name=token]")
@@ -158,6 +171,11 @@ def run(page, root, base, model):
     button("进入面板").click()
     expect(page.locator(".work")).to_have_count(2)
     assert TOKEN not in page.url
+    expect(page.locator(".topbar .task-bell")).to_be_visible()
+    bell.press("Enter")
+    expect(notifications).to_contain_text("暂无任务")
+    page.keyboard.press("Escape")
+    expect(bell).to_be_focused()
     for action in ["refine", "retranslate"]:
         for invalid in [{"chapter": 1.2, "rows": [1]}, {"chapter": True, "rows": [1]},
                         {"chapter": 1, "rows": [0]}, {"chapter": 1, "rows": [True]}]:
@@ -297,6 +315,7 @@ def run(page, root, base, model):
     expect_job("进行中")
     model.release.set()
     expect_job("已完成")
+    expect(bell).to_have_attribute("title", "任务通知")
     expect(page.locator(".en p").first).to_have_text("A new chapter.")
     expect(button("选择段落")).to_be_visible()
     expect(button("重新翻译本章")).not_to_be_visible()
@@ -329,10 +348,11 @@ def run(page, root, base, model):
     model.release.clear()
     button("更多操作").click()
     button("重新翻译本章").click()
-    expect_job("进行中")
+    expect_job("进行中", keep_open=True)
     assert model.started.wait(12)
     button("停止").click()
-    expect_job("已取消")
+    expect(entries.first.get_by_role("status")).to_have_text("已取消", timeout=20000)
+    button("关闭任务通知").click()
     model.release.set()
     assert chapter.read_bytes() == saved_chapter
     assert not (root / "works/.pending").exists()
@@ -349,12 +369,21 @@ def run(page, root, base, model):
     assert page.request.post(base + api + "/text/1", data={
         "text": "Concurrent edit.", "side": "translated", "version": data["version"]}).ok
     model.release.set()
-    expect_job("任务失败")
-    expect(page.locator(".joblog pre")).to_contain_text(".pending")
+    expect_job("任务失败", keep_open=True)
+    expect(notifications.locator("pre")).to_contain_text(".pending")
     assert chapter.read_text() == "Concurrent edit."
     assert next((root / "works/.pending").glob("*.txt")).read_text() == "Late result."
-    button("关闭任务日志").click()
-    print("PASS concurrent model/editor writes leave an explicit merge candidate")
+    expect(entries).to_have_count(5)
+    expect(entries.nth(1).get_by_role("status")).to_have_text("已取消")
+    with page.expect_response(re.compile(r"/api/jobs/[0-9a-f]+$")) as historical:
+        entries.last.get_by_role("button").click()
+    assert historical.value.ok
+    expect(entries.last.locator("pre")).to_be_visible()
+    expect(entries.first.locator("pre")).not_to_be_visible()
+    entries.last.get_by_role("link", name="查看任务章节").click()
+    expect(notifications).not_to_be_visible()
+    expect(page.locator(".chapter-picker")).to_have_attribute("data-chapter", "2")
+    print("PASS concurrent model/editor writes, notification history and on-demand task details")
 
     go(route + "/edit/1", ".editor")
     text = page.locator("textarea.editor")
@@ -426,6 +455,12 @@ def run(page, root, base, model):
                                ("/#/global-glossary", ".term-list")]:
             go(path, selector)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, path)
+        bell.click()
+        expect(entries).to_have_count(5)
+        assert notifications.evaluate("""el => el.getBoundingClientRect().left >= 0 &&
+            el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth""")
+        page.mouse.click(4, 4)
+        expect(notifications).not_to_be_visible()
         if width == 390:
             button("打开导航").click()
             expect(page.locator("#sidebar")).to_be_visible()
@@ -434,8 +469,19 @@ def run(page, root, base, model):
             page.keyboard.press("Escape")
             expect(page.locator("#sidebar")).not_to_be_visible()
             expect(button("打开导航")).to_be_focused()
-    assert not errors, errors
     print("PASS EPUB import, seven views and four viewport sizes")
+
+    # The task outlives its original work name. Never link to a missing book.
+    assert page.request.post(base + api + "/rename", data={"name": "雾港新编"}).ok
+    page.reload()
+    go("/#/overview", ".work")
+    expect(page.locator(".book-title").filter(has_text="雾港新编")).to_be_visible()
+    bell.click()
+    expect(entries).to_have_count(5)
+    expect(entries.first.locator("pre")).to_contain_text(".pending")
+    expect(entries.first.get_by_role("link")).to_have_count(0)
+    assert not errors, errors
+    print("PASS task details survive a renamed book without a stale reader link")
 
 
 if __name__ == "__main__":
