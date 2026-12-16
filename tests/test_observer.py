@@ -309,6 +309,9 @@ class ObserverTests(unittest.TestCase):
         job = self.wait_job(jobs.start("translate", success, after_success=failed))
         self.assertEqual(job["state"], "done")
         self.assertIn("译文已保留", job["log"])
+        self.assertNotIn("SystemExit", job["log"])
+        log = jobs._JOB_DIR / (job["id"] + ".log")
+        self.assertIn("SystemExit", log.read_text(encoding="utf-8"))
 
     def test_followup_is_cancellable(self):
         follow = [

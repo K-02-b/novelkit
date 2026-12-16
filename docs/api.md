@@ -104,8 +104,8 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
 | POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
 | GET | `/api/jobs` | `latest` 是最近的任务或 `null` |
-| GET | `/api/jobs/<id>` | `job` 包含状态、返回码、日志路径和日志尾部 |
-| GET | `/api/jobs/<id>/stream` | 订阅实时日志 |
+| GET | `/api/jobs/<id>` | `job` 包含状态、返回码和近期进度 `log` |
+| GET | `/api/jobs/<id>/stream` | 订阅实时进度 |
 | POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |
 
 `rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`，服务会在排队时分别记录版本，在生成前复核。整章翻译可传 `auto_refine: true` 开启自动审校，默认关闭。
@@ -116,11 +116,13 @@ for number, row in enumerate(chapter["rows"], 1):
 
 启动成功返回 `job.id`。同一服务一次执行一个任务，状态依次从 `running` 进入 `done`、`failed` 或 `cancelled`。服务重启后原任务的实时状态不再保留。
 
-### SSE 日志事件
+### SSE 进度事件
+
+任务接口的 `log` 和 SSE 事件提供面向用户的进度、结果和错误提示。任务对象已移除 `command` 和 `log_path`。完整执行命令、工作路径及子进程输出保留在面板主机的 `log/panel_jobs/<id>.log` 文件中。请限制对这些文件的访问。
 
 | 事件 | 数据 | 客户端操作 |
 | --- | --- | --- |
-| `init` | `log` 和 `job` | 用服务端的日志尾部初始化显示，重连时也会收到 |
+| `init` | `log` 和 `job` | 用最近的进度初始化显示，重连时也会收到 |
 | `append` | `chunk` | 追加文本 |
 | `end` | `job` | 关闭连接，按最终状态更新页面。任务记录已不可用时可能为 `null` |
 
