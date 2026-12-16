@@ -67,7 +67,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
 | POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
 | POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
-| GET / POST | `/story` | 读取或审核本书的剧情记录，写入时带上最新的 `version` |
+| GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |

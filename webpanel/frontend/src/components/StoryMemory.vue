@@ -9,6 +9,7 @@ import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
 import StoryMap from './StoryMap.vue'
 import StoryRecord from './StoryRecord.vue'
+import StoryTree from './StoryTree.vue'
 
 const props = defineProps({ work: String, chapter: Object, memoryEnabled: Boolean })
 const emit = defineEmits(['saved', 'jump', 'top'])
@@ -38,6 +39,7 @@ const pending = computed(() => result.value?.items.filter((i) => i.status === 'p
 const sections = computed(() => ({
   analysis: '提取剧情记忆',
   queue: '待审核 · ' + pending.value,
+  tree: '记忆树',
   timeline: '时间线与关系图',
   audit: '整理记忆 · ' + issues.value.length,
   preferences: '校稿偏好',
@@ -199,13 +201,13 @@ function clearHistory() {
     <div v-if="!editing" class="row tight story-nav">
       <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
         <button
-          v-for="key in ['analysis', 'queue']"
+          v-for="key in ['analysis', 'queue', 'tree']"
           :key="key"
           :aria-pressed="view === key"
           :disabled="writing"
           @click="change(key)"
         >
-          {{ key === 'analysis' ? '逐章分析' : sections.queue }}
+          {{ key === 'analysis' ? '逐章分析' : sections[key] }}
         </button>
       </div>
       <label v-else class="row flex"
@@ -221,7 +223,7 @@ function clearHistory() {
         </select>
       </label>
       <button
-        v-if="chapter || view === 'queue'"
+        v-if="chapter || view !== 'analysis'"
         class="icon ghost"
         :disabled="busy"
         aria-label="刷新剧情记忆"
@@ -261,6 +263,15 @@ function clearHistory() {
           :work="work"
           :chapter="chapter?.num"
           @started="message = ''"
+        />
+        <StoryTree
+          v-else-if="view === 'tree'"
+          :tree="result.tree"
+          :by-id="byId"
+          :busy="busy"
+          @change="status"
+          @edit="edit"
+          @jump="$emit('jump', $event)"
         />
         <div v-else-if="view === 'audit'" class="stack tight">
           <strong>记忆整理 · {{ issues.length }} 条提示</strong>
@@ -470,6 +481,11 @@ function clearHistory() {
 .story-nav {
   border-bottom: 1px solid var(--line);
   padding-bottom: 12px;
+}
+.story-nav .continuity-tabs button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .story-nav label {
   white-space: nowrap;

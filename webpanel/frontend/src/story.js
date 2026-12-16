@@ -103,3 +103,40 @@ export function connections(items) {
   }
   return graph
 }
+
+// Keep references to facts, never clone a second copy of their source text.
+export function filterTree(tree, byId, query, status) {
+  const key = query.trim().toLowerCase()
+  if (!key && !status) return tree
+  const match = (value) =>
+    String(value ?? '')
+      .toLowerCase()
+      .includes(key)
+  const entries = []
+  for (const entry of tree) {
+    const branches = []
+    let count = 0
+    let pending = 0
+    const name = match(entry.name)
+    for (const branch of entry.branches) {
+      const nodes = []
+      const category = name || match(kindLabels[branch.kind])
+      for (const node of branch.nodes) {
+        const title = category || match(node.title)
+        const ids = node.ids.filter((id) => {
+          const item = byId.get(id)
+          if (!item || (status && item.status !== status)) return false
+          if (!title && ![item.subject, item.object, item.value, item.quote, item.chapter].some(match))
+            return false
+          count++
+          if (item.status === 'pending') pending++
+          return true
+        })
+        if (ids.length) nodes.push({ ...node, ids })
+      }
+      if (nodes.length) branches.push({ ...branch, nodes })
+    }
+    if (branches.length) entries.push({ ...entry, count, pending, branches })
+  }
+  return entries
+}

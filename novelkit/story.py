@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import align, memory, storage, text
+from . import align, memory, signals, storage, story_tree, text
 
 FILE = "story.sqlite3"
 KINDS = {
@@ -336,7 +336,12 @@ def _snapshot(work, db):
         for c in memory.load(work)["cards"]
     ]
     issues = audit(items, cards)
-    return {**_settings(db), "items": items, "issues": issues}
+    return {
+        **_settings(db),
+        "items": items,
+        "issues": issues,
+        "tree": story_tree.build(items),
+    }
 
 
 def book(work):
@@ -523,6 +528,8 @@ def select(work, number, source, nearby, active, *, ambiguous=()):
         "event": 1,
         "preference": 0,
     }
+
+    terms = signals.phrases(source)
     candidates = []
     for item in items:
         kind, subject, obj = item["kind"], item["subject"], item["object"]
@@ -534,19 +541,40 @@ def select(work, number, source, nearby, active, *, ambiguous=()):
         if kind == "preference" and (item["before"].casefold(), subject) in conflicts:
             continue
         hits = sum(n in source or n in direct for n in people)
-        rank = hits, priorities[kind], item["revealed"], item["paragraph"]
-        candidates.append((rank, item))
+        overlap = story_tree.relevance(item, terms) if people else 0
+        core = kind in ("identity", "alias")
+        rank = (
+            hits,
+            core,
+            overlap,
+            priorities[kind],
+            item["revealed"],
+            item["paragraph"],
+        )
+        matched = [name for name in people if name in names or name in related]
+        candidates.append((rank, item, matched))
 
     result, seen = [], set()
     num_preferences = 0
-    for _, item in sorted(candidates, key=lambda pair: pair[0], reverse=True):
+    per_name = defaultdict(int)
+    for rank, item, matched in sorted(
+        candidates, key=lambda pair: pair[0], reverse=True
+    ):
         key = item["kind"], item["subject"], item["object"], item["value"]
         pref = item["kind"] == "preference"
         if key in seen or (pref and num_preferences >= 3):
             continue
+        # Charge matches to the names actually present, including the object
+        # of a relationship. Extra slots need cues beyond a single name.
+        limit = 6 if rank[0] >= 2 or rank[2] else 3
+        if not pref and any(per_name[name] >= limit for name in matched):
+            continue
         if _fresh(work, item, cache):
             seen.add(key)
             result.append({**item, "viewpoint": viewpoint})
+            if not pref:
+                for name in matched:
+                    per_name[name] += 1
             num_preferences += int(pref)
             if len(result) >= 12:
                 break

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { initialChoice, modelStatus } from '../src/taskModels.js'
 import {
   chapterRange,
+  filterTree,
   analysisCost,
   paragraphRow,
   visibleAt,
@@ -112,4 +113,36 @@ test('duplicate cleanup only offers other pending exact matches with the same sc
   ]
   assert.deepEqual(duplicateDrafts(items, first), ['duplicate'])
   assert.deepEqual(duplicateDrafts(items, draft), [])
+})
+
+test('memory tree filters facts and cross-links without changing the original nodes', () => {
+  const relationship = {
+    ...first,
+    id: 'link',
+    subject: '九爷',
+    object: '小舟',
+    kind: 'relationship',
+    value: '亲属',
+    status: 'pending',
+    quote: '九爷是小舟的姐姐。',
+  }
+  const byId = new Map([first, next, relationship].map((item) => [item.id, item]))
+  const link = { kind: 'relationship', nodes: [{ id: 'a', title: '亲属', ids: ['link'] }] }
+  const tree = [
+    {
+      name: '九爷',
+      count: 3,
+      pending: 1,
+      branches: [link, { kind: 'identity', nodes: [{ id: 'b', title: '身份', ids: ['one', 'two'] }] }],
+    },
+    { name: '小舟', count: 1, pending: 1, branches: [link] },
+  ]
+  assert.equal(filterTree(tree, byId, ' ', ''), tree)
+  assert.equal(filterTree(tree, byId, '姐姐', 'pending').length, 2)
+  assert.equal(filterTree(tree, byId, '关系', 'approved').length, 0)
+  const [entry] = filterTree(tree, byId, '船长', 'approved')
+  assert.deepEqual(entry.branches[0].nodes[0].ids, ['two'])
+  assert.equal(entry.pending, 0)
+  assert.equal(entry.count, 1)
+  assert.equal(tree[0].branches[1].nodes[0].ids.length, 2)
 })
