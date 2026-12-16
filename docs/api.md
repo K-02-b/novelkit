@@ -72,6 +72,8 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
 
+`/observer` 返回基础请求 `calls`、含查询的 `max_calls`、包括协议兼容重试的 `max_attempts`，以及每批的 `tool_rounds`、`memory_chars`。工具 `search_memory`、`get_entity`、`list_children`、`get_memory`、`get_history`、`get_relations`、`get_evidence` 由工作进程按章限制范围，只能在模型对话内使用。
+
 逐章分析时，同步传入已保存配置组的 `profile_id`、该组的 `model` 和配置接口返回的 `profile_version`（即 `/api/settings/credentials` 的 `version`）。省略这三项沿用当前配置。可选 `start`、`end` 限定章号，省略时分析全书。`force: true` 会重查未改动的章节。启动时沿用估算参数，另传 `consent: true` 和 `version: estimate.version`。配置、原文或分析进度已变化时需重新估算。
 
 `/story` 的记录包含 `node_id`、`topic`、`operation`、`target_id` 和修改前快照 `revisions`。新增版本沿用 `action: "create"`，携带新出处的 `chapter_version`，在 `item` 中指定已确认的 `target_id` 和 `operation`（`update`、`append`、`archive` 或 `merge`）。系统验证来源顺序、主题、视角及原版本有效性，新记录确认后才参与翻译。

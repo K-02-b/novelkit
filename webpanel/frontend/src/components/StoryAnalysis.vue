@@ -97,7 +97,7 @@ async function analyze() {
   const recipient = `「${group.value.name}」的 ${plan.model}（${group.value.recipient}）`
   if (
     !confirm(
-      `将${summary}发送给${recipient}。预计调用 ${plan.calls} 次，可能产生费用。结果需审核后才能用于翻译。现在开始吗？`,
+      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。结果需审核后才能用于翻译。现在开始吗？`,
     )
   )
     return
@@ -203,9 +203,18 @@ async function analyze() {
           {{ estimate.calls }} 次请求
         </p>
         <p class="tip">
-          预计输入 {{ estimate.input_tokens.toLocaleString() }}、输出
-          {{ estimate.output_tokens.toLocaleString() }} 个 token。实际费用以模型服务商账单为准。
+          基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
+          {{ estimate.output_tokens.toLocaleString() }} 个 token。查阅记忆和重试会增加用量。
         </p>
+        <details>
+          <summary>前文检索与请求上限</summary>
+          <small
+            >每批可查询前文记忆、待审线索和原文引句，最多 {{ estimate.tool_rounds }} 轮，累计返回最多
+            {{ estimate.memory_chars.toLocaleString() }} 个字符。本次提取最多
+            {{ estimate.max_calls }} 次请求，计入协议兼容重试最多
+            {{ estimate.max_attempts }} 次。实际费用以服务商账单为准。</small
+          >
+        </details>
         <details>
           <summary>按供应商单价估算费用</summary>
           <div class="bounds">

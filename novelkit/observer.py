@@ -1,4 +1,4 @@
-"""Incremental, source-only extraction of reviewable story facts.
+"""Incremental, evidence-backed extraction of reviewable story facts.
 
 Run python -m novelkit.observer --dir NAME to preview, then repeat with the
 printed --version. Only completed chapters are checkpointed. Nothing here
@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import align, config, llm, memory, storage, text
+from . import align, config, llm, memory, storage, story_tools, text
 
 PROGRESS = ".observer.json"
 MAX_CHARS = 6000
@@ -29,7 +29,11 @@ kind 只取 identity 身份变化或揭露、setting 世界设定、event 重要
 voice 有明确依据的口癖或语气习惯、alias 化名。subject 为中文专名，relationship 和 alias 的 object 为另一专名，
 其他类型 object 留空。专名最多 32 字，必须都在 quote 中。paragraph 填输入中的整数段号，quote 逐字摘录
 该段连续原文，最多 240 字。value 用中文简述一条事实，最多 240 字，不含翻译建议或推测。
-不把临时情绪、戏言、传闻及猜测当成事实，不猜性别。最多 12 条，没有可靠内容时返回 {"facts":[]}。"""
+不把临时情绪、戏言、传闻及猜测当成事实，不猜性别。最多 12 条，没有可靠内容时返回 {"facts":[]}。
+每项可加 operation，默认为 create。新建时给出短主题 topic（最多32字，如“职业”“魔女契约”），避免将同人不同属性混为一条。
+仅旧状态有实际变化时用 update，补充用 append（写补充后完整内容），终止用 archive，重复事实有新出处用 merge。
+这四项须填 target_id，取前文 current=true 的 id，类别、主体和关联对象与目标完全一致。不得复制旧引文冒充本章证据。
+同一事实重复提及且无需新出处时直接略去或返回 {"operation":"skip"}。不能核实的传言、对白和条件不要推断成既成事实。"""
 
 
 def _hash(data: bytes) -> str:
@@ -170,6 +174,10 @@ def plan(
             "chapters": len(pending),
             "characters": characters,
             "calls": calls,
+            "max_calls": calls * story_tools.MAX_CALLS,
+            "max_attempts": calls * story_tools.MAX_ATTEMPTS,
+            "tool_rounds": story_tools.MAX_ROUNDS,
+            "memory_chars": story_tools.MAX_CHARS,
             # Rough estimates only. Tokenization and output density vary by model.
             "input_tokens": characters + rows * 5 + calls * (len(_SYSTEM) + 20),
             "output_tokens": calls * 900,
@@ -182,11 +190,11 @@ def _line(value, limit):
         isinstance(value, str)
         and 1 <= len(value.strip()) <= limit
         and len(value.splitlines()) == 1
-        and not re.search(r"[\x00\ud800-\udfff]", value)
+        and not re.search(r"[\x00-\x1f\ud800-\udfff]", value)
     )
 
 
-def _draft(item, chapter, batch):
+def _draft(item, chapter, batch, session):
     if not isinstance(item, dict):
         return None
     kind, n = item.get("kind"), item.get("paragraph")
@@ -232,8 +240,8 @@ def _draft(item, chapter, batch):
     names = [s.strip() for s in names]
     if len(set(names)) < len(names):
         return None
-    # No model-provided IDs, status, timing, source hash or approval flags.
-    return {
+    # Never trust model-provided status, timing, source hashes or approval flags.
+    draft = {
         "kind": kind,
         "subject": names[0],
         "object": names[1] if len(names) > 1 else "",
@@ -243,40 +251,53 @@ def _draft(item, chapter, batch):
         "quote": quote,
     }
 
+    op = item.get("operation", "create")
+    if op == "create":
+        if item.get("target_id"):
+            return None
+        topic = item.get("topic")
+        if topic:
+            if not _line(topic, 32):
+                return None
+            draft["topic"] = topic.strip()
+    elif op in ("update", "append", "archive", "merge"):
+        target = session.target(item.get("target_id"), draft)
+        if not target:
+            return None
+        draft.update(operation=op, target_id=target["id"])
+        if target["known_by"]:
+            draft["known_by"] = [session.index.viewpoint]
+    else:
+        return None
+    return draft
 
-def _extract(client, model, chapter, batch, usage):
-    params = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": _SYSTEM},
-            {"role": "user", "content": json.dumps(batch, ensure_ascii=False)},
-        ],
-        "response_format": {"type": "json_object"},
-    }
-    try:
-        response = llm.call_chat(client, retries=0, **params)
-    except Exception as exc:
-        if not llm.is_param_error(exc):
-            raise
-        params.pop("response_format")
-        response = llm.call_chat(client, retries=0, **params)
-    llm.record_usage(usage, response)
-    obj = llm.extract_json(llm.checked_message(response).content or "")
-    if (
-        not isinstance(obj, dict)
-        or obj.get("error")
-        or obj.get("refusal")
-        or obj.get("success") is False
-    ):
-        raise Error("模型未返回有效的事实列表")
+
+def _extract(client, model, chapter, batch, usage, index):
+    session = story_tools.Session(index)
+    obj = story_tools.invoke(
+        client,
+        model,
+        _SYSTEM,
+        json.dumps(batch, ensure_ascii=False),
+        work=index.work,
+        chapter=chapter,
+        usage=usage,
+        session=session,
+    )
     facts = obj.get("facts")
     if not isinstance(facts, list):
         raise Error("模型未返回 facts 数组")
-    drafts = [d for raw in facts[:MAX_FACTS] if (d := _draft(raw, chapter, batch))]
-    if facts and not drafts:
-        raise Error("所有草稿均缺少可核对的原文或格式不符")
-    if len(drafts) < len(facts):
-        print(f"忽略 {len(facts) - len(drafts)} 条超限或依据不足的草稿")
+    proposals = [
+        raw
+        for raw in facts[:MAX_FACTS]
+        if not (isinstance(raw, dict) and raw.get("operation") == "skip")
+    ]
+    drafts = [d for raw in proposals if (d := _draft(raw, chapter, batch, session))]
+    if proposals and not drafts:
+        raise Error("所有草稿均缺少可核对的原文、版本目标无效或格式不符")
+    dropped = len(proposals) - len(drafts) + max(0, len(facts) - MAX_FACTS)
+    if dropped:
+        print(f"忽略 {dropped} 条超限、版本不符或依据不足的草稿")
     return drafts
 
 
@@ -289,7 +310,7 @@ def _check_source(task, number):
     return source
 
 
-def run(task: Plan, client) -> int:
+def run(task: Plan, client, *, after_chapter=None) -> int:
     from . import story
 
     usage = {}
@@ -298,21 +319,29 @@ def run(task: Plan, client) -> int:
         for index, (number, digest) in enumerate(task.pending.items(), 1):
             print(f"[{index}/{len(task.pending)}] 分析第 {number} 章")
             source = _check_source(task, number)
+            index_tree = story_tools.Index(task.work, number)
             drafts = []
             for batch in chunks(source):
                 drafts.extend(
-                    _extract(client, task.estimate["model"], number, batch, usage)
+                    _extract(
+                        client, task.estimate["model"], number, batch, usage, index_tree
+                    )
                 )
+            inserted = []
             with storage.locked():
                 _check_source(task, number)
                 completed = _progress(task.work)
-                count = story.add_drafts(task.work, drafts) if drafts else 0
+                opts = {"inserted_ids": inserted} if after_chapter else {}
+                count = story.add_drafts(task.work, drafts, **opts) if drafts else 0
                 completed[str(number)] = digest
                 text.write_text_atomic(
                     str(task.work / PROGRESS), json.dumps(completed), mode=0o600
                 )
             added += count
             print(f"第 {number} 章完成，新增 {count} 条待审草稿")
+            if after_chapter and inserted:
+                # The checkpoint remains durable if the follow-up fails.
+                after_chapter(number, inserted)
     finally:
         if usage:
             print("模型报告的用量", usage)
@@ -346,7 +375,7 @@ def main():
             print(json.dumps(estimate, ensure_ascii=False, indent=2))
             if task.pending:
                 print(
-                    "确认将原文发送给当前模型并可能计费时，在原命令末尾添加 --version",
+                    "确认将原文及本书前文相关剧情记忆和引句发送给当前模型并可能计费时，在原命令末尾添加 --version",
                     estimate["version"],
                 )
             return 0

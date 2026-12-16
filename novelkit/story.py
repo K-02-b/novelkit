@@ -267,6 +267,10 @@ def _put(
         if item["kind"] == "preference"
         else item
     )
+    # A topic suggested during re-analysis is a filing hint. The same fact
+    # at the same source must still match its pre-tree review decision.
+    if item.get("topic") and not item.get("operation"):
+        fingerprint = {k: v for k, v in item.items() if k != "topic"}
     signature = _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
     payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
     if item.get("operation") == "merge":
@@ -332,18 +336,22 @@ def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
     return len(keys)
 
 
-def _items(db, *, through=None):
+def _items(db, *, through=None, include_pending=False):
     if db is None:
         return []
     sql = "SELECT id,status,payload FROM facts"
-    rows = (
-        db.execute(sql)
-        if through is None
-        else db.execute(
-            sql + " WHERE status='approved' AND revealed<=? ORDER BY revealed,rowid",
+    if through is None:
+        rows = db.execute(sql)
+    else:
+        condition = (
+            "status IN ('approved','pending')"
+            if include_pending
+            else "status='approved'"
+        )
+        rows = db.execute(
+            sql + f" WHERE {condition} AND revealed<=? ORDER BY revealed,rowid",
             (through,),
         )
-    )
     try:
         return [
             story_history.metadata({**json.loads(raw), "id": key, "status": status})
