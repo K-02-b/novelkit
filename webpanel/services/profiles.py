@@ -7,6 +7,7 @@ The public projection is an explicit allow-list. Never log a profile.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import re
@@ -15,9 +16,11 @@ from urllib.parse import urlsplit
 
 from novelkit import config, llm, storage
 
+from . import model_capabilities as caps
+
 PREFIX = "# NOVELKIT_PROFILES_V1="
 _VERSION_KEY = secrets.token_bytes(32)
-MAX_MODELS = 500
+MAX_MODELS = caps.MAX_MODELS
 
 
 def _field(value, limit, label, *, required=False):
@@ -83,16 +86,31 @@ def _protocol(value):
     return raw
 
 
+def capability_source(protocol, base_url):
+    """Stable across restarts. A changed endpoint or protocol drops stale hints."""
+    endpoint = llm.resolve_base_url(base_url, protocol)
+    return hashlib.sha256(f"{protocol}\n{endpoint}".encode()).hexdigest()
+
+
 def _profile(raw):
     key = _token(raw.get("api_key", ""), 4096, "API Key")
     model = _token(raw.get("model", ""), 256, "模型 ID")
+    models = _models(raw.get("models", []), model)
+    protocol = _protocol(raw.get("protocol"))
+    base_url = _url(raw.get("base_url", ""))
+    source = capability_source(protocol, base_url)
+    metadata = caps.validated(raw.get("capabilities", {}), models)
     return {
         "id": _field(raw["id"], 32, "配置组编号", required=True),
         "name": _field(raw["name"], 48, "配置组名称", required=True),
-        "protocol": _protocol(raw.get("protocol")),
-        "base_url": _url(raw.get("base_url", "")),
+        "protocol": protocol,
+        "base_url": base_url,
         "model": model,
-        "models": _models(raw.get("models", []), model),
+        "models": models,
+        "capabilities": metadata
+        if raw.get("capabilities_source", source) == source
+        else {},
+        "capabilities_source": source,
         "api_key": key,
     }
 
@@ -109,6 +127,10 @@ def read(text, current):
                 **current,
                 "protocol": _protocol(current.get("protocol")),
                 "models": [current["model"]] if current["model"] else [],
+                "capabilities": {},
+                "capabilities_source": capability_source(
+                    _protocol(current.get("protocol")), current["base_url"]
+                ),
             }
         ]
     try:
@@ -149,6 +171,8 @@ def public(active, groups):
                 "model": row["model"],
                 "base_url": row["base_url"],
                 "models": row["models"],
+                "capabilities": row.get("capabilities", {}),
+                "capabilities_source": row.get("capabilities_source", ""),
                 "configured": bool(row["api_key"]),
             }
             for row in groups
@@ -158,7 +182,9 @@ def public(active, groups):
 
 def retained_key(previous, base_url, protocol):
     """Keep a saved key only when it will go to the same service."""
-    old = llm.resolve_base_url(previous["base_url"], _protocol(previous.get("protocol")))
+    old = llm.resolve_base_url(
+        previous["base_url"], _protocol(previous.get("protocol"))
+    )
     new = llm.resolve_base_url(base_url, _protocol(protocol))
     if previous["api_key"] and old != new:
         raise ValueError("修改 API 地址时请重新输入该服务的密钥")
@@ -200,7 +226,9 @@ def update(active, groups, payload):
         ):
             raise ValueError("配置组名称已存在")
         if not secret and previous:
-            group["api_key"] = retained_key(previous, group["base_url"], group["protocol"])
+            group["api_key"] = retained_key(
+                previous, group["base_url"], group["protocol"]
+            )
         if not group["api_key"]:
             raise ValueError("请填写本配置组的 API Key")
         rows[key] = group
@@ -224,7 +252,12 @@ def update(active, groups, payload):
     current = rows[active]
     # Avoid a second, potentially stale copy of the live credentials.
     stored = [
-        {k: row[k] for k in ("id", "name", "models")} if k == active else row
+        {
+            k: row[k]
+            for k in ("id", "name", "models", "capabilities", "capabilities_source")
+        }
+        if k == active
+        else row
         for k, row in rows.items()
     ]
     comment = PREFIX + json.dumps(
@@ -233,22 +266,36 @@ def update(active, groups, payload):
     return current, comment
 
 
-def discovered(response, secret):
-    """Only import IDs, never provider metadata or exception bodies."""
-    data = (
-        response.get("data")
-        if isinstance(response, dict)
-        else getattr(response, "data", [])
-    )
-    models = {}
-    for row in data or []:
-        value = row.get("id") if isinstance(row, dict) else getattr(row, "id", None)
-        try:
-            model = _token(value, 256, "模型 ID")
-        except ValueError:
-            continue
-        if model and secret not in model:
-            models[model] = None
-        if len(models) == MAX_MODELS:
+def catalog(response, secret):
+    """Retain only validated IDs and allow-listed primitive capability fields."""
+    data = response
+    for _ in range(2):
+        if isinstance(data, (list, tuple)):
             break
-    return list(models)
+        data = next(
+            (
+                v
+                for key in ("data", "models", "list")
+                if (v := caps.field(data, key)) is not None
+            ),
+            None,
+        )
+    records = {}
+    if isinstance(data, (list, tuple)):
+        for row in data:
+            value = row if isinstance(row, str) else caps.field(row, "id")
+            try:
+                model = _token(value, 256, "模型 ID")
+            except ValueError:
+                continue
+            if not model or (secret and secret in model) or model in records:
+                continue
+            records[model] = caps.extract(row)
+            if len(records) == MAX_MODELS:
+                break
+    return list(records), records
+
+
+def discovered(response, secret):
+    """Keep the original ID-only interface for existing callers."""
+    return catalog(response, secret)[0]

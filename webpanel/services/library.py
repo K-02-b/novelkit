@@ -16,7 +16,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from novelkit import config as nkconfig  # noqa: E402  (项目根目录已在 sys.path 上)
+from novelkit import config as nkconfig, cover_store  # noqa: E402  (项目根目录已在 sys.path 上)
 
 # 本模块刻意只依赖标准库（面板的只读视图要在没有第三方依赖时也能跑），
 # 所以这里自带一个 CJK 判定，不引 novelkit。
@@ -133,6 +133,7 @@ def work_summary(work_dir: Path, root: Optional[Path] = None) -> Dict[str, Any]:
 
     return {
         "name": work_dir.name,
+        "cover_url": cover_store.thumbnail(work_dir),
         "path": str(work_dir),
         "chapters": len(origins),
         "translated": len(translated),

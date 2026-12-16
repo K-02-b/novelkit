@@ -45,6 +45,13 @@ if (location.pathname === '/login') {
         props: true,
         meta: { title: '作品术语库' },
       },
+      {
+        path: '/work/:work/cover',
+        name: 'cover',
+        component: () => import('./views/CoverStudio.vue'),
+        props: true,
+        meta: { title: '总结与封面' },
+      },
       { path: '/global-glossary', name: 'global', component: Glossary, meta: { title: '全局术语库' } },
       {
         path: '/styles',

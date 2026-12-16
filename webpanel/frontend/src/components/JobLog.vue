@@ -43,7 +43,13 @@ onUnmounted(() => window.removeEventListener('focus', restoreJob))
     </div>
     <template v-if="job.expanded">
       <RouterLink
-        v-if="job.current.work && job.current.chapter != null"
+        v-if="job.current.work && ['cover-summary', 'cover-image'].includes(job.current.kind)"
+        class="text-link"
+        :to="bookRoute(job.current.work, 'cover')"
+        >查看总结与封面</RouterLink
+      >
+      <RouterLink
+        v-else-if="job.current.work && job.current.chapter != null"
         class="text-link"
         :to="bookRoute(job.current.work, 'reader', job.current.chapter)"
         >查看任务章节</RouterLink

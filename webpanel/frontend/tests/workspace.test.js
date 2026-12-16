@@ -25,6 +25,9 @@ test('opening a book honours an explicit chapter, then memory, then the introduc
   assert.equal(initialChapter([9, 10], null, 0), 9)
   assert.equal(initialChapter([], null, null), undefined)
   assert.equal(bookRoute('书', 'edit', 0).params.num, 0)
+  for (const name of ['glossary', 'cover']) {
+    assert.deepEqual(bookRoute('雾 #1%', name, 3), { name, params: { work: '雾 #1%' } })
+  }
 })
 test('store progress by book and preserve false preferences including RAG', () => {
   const data = new Map()

@@ -264,6 +264,17 @@ def _write(original, updates, comment=None):
     }
 
 
+def _model_catalog(client, api_key):
+    # Some compatible gateways return a bare array, which OpenAI's pagination
+    # decoder rejects. Read the same SDK request as JSON without a second call.
+    models = client.models
+    if hasattr(type(models), "with_raw_response"):
+        response = models.with_raw_response.list().http_response.json()
+    else:
+        response = models.list()
+    return profiles.catalog(response, api_key)
+
+
 def verify_model_api(version=None) -> dict[str, Any]:
     """用当前配置向模型服务发一次最小请求，判断 API Key / 地址是否可用。"""
     from novelkit import config as nkconfig
@@ -288,7 +299,7 @@ def verify_model_api(version=None) -> dict[str, Any]:
 
     try:
         # 只发一个最小请求：能列出模型信息就说明地址与 Key 都能用。
-        models = profiles.discovered(client.models.list(), api_key)
+        models, capabilities = _model_catalog(client, api_key)
     except Exception as exc:  # noqa: BLE001 — 网络/鉴权/额度错误都归一成一句提示
         code = getattr(exc, "status_code", None)
         if code in (404, 405):
@@ -311,6 +322,8 @@ def verify_model_api(version=None) -> dict[str, Any]:
         "base_url": base_url,
         "protocol": protocol,
         "models": models,
+        "capabilities": capabilities,
+        "capabilities_source": profiles.capability_source(protocol, base_url),
     }
 
 
@@ -358,7 +371,7 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
     try:
-        models = profiles.discovered(client.models.list(), secret)
+        models, capabilities = _model_catalog(client, secret)
     except Exception as exc:  # noqa: BLE001 — 不泄露密钥或原始响应体
         code = getattr(exc, "status_code", None)
         if code in (404, 405):
@@ -377,6 +390,8 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "ok": True,
         "models": models,
+        "capabilities": capabilities,
+        "capabilities_source": profiles.capability_source(protocol, effective_base),
         "protocol": protocol,
         "base_url": effective_base,
         "count": len(models),

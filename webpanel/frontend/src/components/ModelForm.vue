@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { KeyRound, Save, Plug, Check, RefreshCw } from '@lucide/vue'
 import { post, request, notify, useLoader } from '../api'
 import {
@@ -8,6 +8,9 @@ import {
   inspectEndpoint,
   modelList,
   mergeDiscovered,
+  capabilityRecords,
+  capabilitiesChanged,
+  capabilitySummary,
 } from '../profiles'
 import LoadingState from './LoadingState.vue'
 import ModelCombobox from './ModelCombobox.vue'
@@ -35,7 +38,8 @@ const syncError = ref(false)
 const activate = ref(true)
 const details = ref(null)
 let autoFetchTimer = null
-let lastAutoFetchKey = ''
+let probe = null
+const discovery = shallowRef(null)
 
 const profile = computed(() => status.value?.profiles.find((group) => group.id === selected.value))
 const active = computed(() => selected.value === status.value?.active_id)
@@ -43,9 +47,7 @@ const configured = computed(() => !!profile.value?.configured)
 const defaultModel = computed(() => status.value?.keys.API_MODEL.default || '')
 const defaultUrl = computed(() => status.value?.keys.API_BASE_URL.default || '')
 const activeProtocol = computed(() => protocolInfo(form.protocol))
-const endpointPreview = computed(() =>
-  inspectEndpoint(form.base_url, form.protocol, defaultUrl.value),
-)
+const endpointPreview = computed(() => inspectEndpoint(form.base_url, form.protocol, defaultUrl.value))
 const newAddress = computed(
   () =>
     configured.value &&
@@ -58,6 +60,21 @@ const canDiscover = computed(
     (Boolean(form.api_key.trim()) || (configured.value && !newAddress.value)),
 )
 const models = computed(() => modelList(form.models, form.model))
+const metadata = computed(() => {
+  if (discovery.value) return discovery.value
+  if (
+    form.protocol !== profile.value?.protocol ||
+    form.base_url !== profile.value?.base_url ||
+    form.api_key.trim()
+  ) {
+    return null
+  }
+  return profile.value
+})
+const capabilities = computed(() => capabilityRecords(metadata.value?.capabilities, models.value))
+const capabilitiesDirty = computed(() =>
+  capabilitiesChanged(profile.value?.capabilities, capabilities.value, models.value),
+)
 const choices = computed(() => models.value.filter((id) => form.model || id !== defaultModel.value))
 const comboboxOptions = computed(() => {
   if (!form.model && defaultModel.value && !choices.value.includes(defaultModel.value)) {
@@ -73,7 +90,8 @@ const changed = computed(() => {
     form.protocol !== (saved?.protocol ?? 'openai_chat') ||
     form.base_url !== (saved?.base_url ?? '') ||
     form.model !== (saved?.model ?? '') ||
-    form.models !== (saved?.models ?? []).join('\n')
+    form.models !== (saved?.models ?? []).join('\n') ||
+    capabilitiesDirty.value
   )
 })
 const submitLabel = computed(() => {
@@ -85,8 +103,21 @@ function cancelAutoFetch() {
   clearTimeout(autoFetchTimer)
   autoFetchTimer = null
 }
-function edit(id) {
+function cancelProbe() {
   cancelAutoFetch()
+  probe?.abort()
+  probe = null
+  if (pending.value === 'verify') pending.value = ''
+  discovering.value = false
+  discoverNote.value = ''
+}
+function resetDiscovery() {
+  cancelProbe()
+  discovery.value = null
+  if (!conflict.value) feedback.value = ''
+}
+function edit(id) {
+  resetDiscovery()
   selected.value = id
   activate.value = true
   const saved = profile.value
@@ -97,8 +128,6 @@ function edit(id) {
   form.models = (saved?.models ?? []).join('\n')
   form.api_key = ''
   feedback.value = ''
-  discoverNote.value = ''
-  lastAutoFetchKey = ''
   conflict.value = false
 }
 function apply(data, id = data.active_id) {
@@ -108,6 +137,7 @@ function apply(data, id = data.active_id) {
 }
 function refresh() {
   if (status.value && !allow()) return
+  cancelProbe()
   checking?.abort()
   load((signal) => request(endpoint, { signal }), apply)
 }
@@ -127,6 +157,7 @@ async function sync() {
     syncError.value = false
     if (data.unchanged || data.version === current.version) return
     if (changed.value) {
+      cancelProbe()
       feedback.value = '其他设备已更新配置组。这里的修改尚未保存，重新加载会放弃这些修改。'
       conflict.value = true
       return
@@ -154,7 +185,7 @@ function allow() {
 }
 defineExpose({ allow })
 onBeforeUnmount(() => {
-  cancelAutoFetch()
+  cancelProbe()
   clearInterval(timer)
   window.removeEventListener('focus', sync)
   window.removeEventListener('online', sync)
@@ -180,52 +211,89 @@ function applySuggestion() {
   if (suggestion) form.base_url = suggestion
   if (suggestedProtocol) form.protocol = suggestedProtocol
 }
-async function fetchModels(auto = false) {
-  if (discovering.value || pending.value || !canDiscover.value) return
-  discovering.value = true
-  discoverNote.value = auto ? '正在自动获取可用模型列表…' : '正在刷新模型列表…'
-  try {
-    const data = await post(endpoint + '/models', {
+// All discovery paths have the same provenance and update semantics. A
+// cancelled request must not write into a different group, even at the same URL.
+async function fetchModels(mode = 'manual') {
+  if (pending.value || conflict.value || !canDiscover.value) return
+  const verify = mode === 'verify'
+  if (verify && (changed.value || !active.value || !configured.value)) return
+  cancelProbe()
+  feedback.value = ''
+  const controller = new AbortController()
+  probe = controller
+  const current = form.model
+  const manual = form.models
+  const body = { version: status.value.version }
+  if (verify) {
+    pending.value = 'verify'
+  } else {
+    discovering.value = true
+    discoverNote.value = mode === 'auto' ? '正在自动获取可用模型列表…' : '正在刷新模型列表…'
+    Object.assign(body, {
       id: selected.value,
-      version: status.value?.version,
       protocol: form.protocol,
       base_url: form.base_url,
       api_key: form.api_key.trim(),
     })
-    const discoveredList = data.models || []
-    const { added, list } = mergeDiscovered(form.models, form.model, discoveredList)
+  }
+  try {
+    const data = await request(endpoint + (verify ? '/verify' : '/models'), {
+      method: 'POST',
+      body,
+      signal: controller.signal,
+    })
+    if (controller.signal.aborted) return
+    if (form.model !== current || form.models !== manual) {
+      discoverNote.value = '模型选择或列表有变动，请重新刷新。'
+      return
+    }
+    const ids = data.models || []
+    const { added, list } = mergeDiscovered(manual, current, ids)
     if (added) form.models = list
-    if (!form.model && discoveredList.length) form.model = discoveredList[0]
-    discoverNote.value = discoveredList.length
-      ? `已获取 ${discoveredList.length} 个模型（新增 ${added} 个），可在下拉框或输入框选择。`
-      : '接口返回空模型列表，请手动输入模型 ID。'
+    if (!verify && !current && ids.length) form.model = ids[0]
+    discovery.value = {
+      capabilities: data.capabilities,
+      capabilities_source: data.capabilities_source,
+    }
+    if (verify) {
+      message(data.message)
+      if (added || capabilitiesDirty.value) {
+        const note = added ? '发现 ' + added + ' 个新模型。' : '模型能力信息已更新。'
+        feedback.value = note + '保存更改后才会写入配置组。'
+      }
+    } else {
+      discoverNote.value = ids.length
+        ? `已获取 ${ids.length} 个模型（新增 ${added} 个）。` +
+          (capabilitiesDirty.value ? '保存后将更新模型能力。' : '')
+        : '接口返回空模型列表，请手动输入模型 ID。'
+    }
   } catch (e) {
-    discoverNote.value = e.message || '获取模型列表失败，请手动输入模型 ID。'
+    if (controller.signal.aborted) return
+    if (verify || e.status === 409) {
+      discoverNote.value = ''
+      fail(e)
+    } else discoverNote.value = e.message || '获取模型列表失败，请手动输入模型 ID。'
   } finally {
-    discovering.value = false
+    if (probe === controller) {
+      probe = null
+      discovering.value = false
+      if (verify) pending.value = ''
+    }
   }
 }
-watch(
-  [() => form.base_url, () => form.api_key, () => form.protocol],
-  () => {
-    cancelAutoFetch()
-    if (pending.value || discovering.value) return
-    if (form.model.trim() || form.models.trim()) return
-    if (!form.base_url.trim() || !endpointPreview.value.valid) return
-    const hasSecret = form.api_key.trim().length >= 6 || (configured.value && !newAddress.value)
-    if (!hasSecret) return
-    const key = `${selected.value}|${form.protocol}|${form.base_url.trim()}|${form.api_key.trim().length}`
-    if (key === lastAutoFetchKey) return
-    autoFetchTimer = setTimeout(() => {
-      if (pending.value || discovering.value || form.model.trim() || form.models.trim()) return
-      lastAutoFetchKey = key
-      fetchModels(true)
-    }, 750)
-  },
-)
+const connection = [() => form.base_url, () => form.api_key, () => form.protocol]
+watch(connection, resetDiscovery, { flush: 'sync' })
+watch(connection, () => {
+  if (pending.value || form.model.trim() || form.models.trim()) return
+  if (!form.base_url.trim() || !endpointPreview.value.valid) return
+  if (form.api_key.trim().length < 6 && (!configured.value || newAddress.value)) return
+  autoFetchTimer = setTimeout(() => {
+    if (!form.model.trim() && !form.models.trim()) fetchModels('auto')
+  }, 750)
+})
 async function write(change) {
-  cancelAutoFetch()
   if (pending.value || conflict.value) return
+  cancelProbe()
   pending.value = change.action
   feedback.value = ''
   try {
@@ -273,6 +341,8 @@ function save() {
     base_url: form.base_url,
     model: form.model,
     models: models.value,
+    capabilities: capabilities.value,
+    capabilities_source: metadata.value?.capabilities_source || '',
     api_key: form.api_key.trim(),
     activate: active.value || activate.value,
   })
@@ -280,29 +350,6 @@ function save() {
 function drop() {
   if (!confirm('删除配置组「' + profile.value.name + '」及其密钥和模型列表？')) return
   write({ action: 'delete_profile' })
-}
-async function verify() {
-  cancelAutoFetch()
-  if (pending.value || changed.value || !active.value || !configured.value) return
-  pending.value = 'verify'
-  feedback.value = ''
-  try {
-    const data = await post(endpoint + '/verify', { version: status.value.version })
-    const { added, list } = mergeDiscovered(
-      form.models,
-      form.model || defaultModel.value,
-      data.models || [],
-    )
-    if (added) {
-      form.models = list
-      feedback.value = '发现 ' + added + ' 个新模型，可在列表中取舍。保存更改后才会写入配置组。'
-    }
-    message(data.message)
-  } catch (e) {
-    fail(e)
-  } finally {
-    pending.value = ''
-  }
 }
 </script>
 
@@ -338,12 +385,17 @@ async function verify() {
           <ModelCombobox
             aria-label="当前模型"
             v-model="form.model"
+            :key="selected"
             :options="comboboxOptions"
+            :capabilities="capabilities"
             :placeholder="defaultModel || '输入关键字搜索或填写模型 ID'"
             :disabled="!!pending"
           />
         </label>
       </div>
+      <p v-if="configured || models.length" class="model-capabilities quiet">
+        {{ capabilitySummary(capabilities[form.model || defaultModel]) }}
+      </p>
       <p v-if="configured" class="quiet">
         {{ active && !newAddress ? '服务地址' : '启用后将使用' }} · {{ activeProtocol.label }} ·
         {{ endpointPreview.normalized || form.base_url || defaultUrl }}
@@ -382,8 +434,12 @@ async function verify() {
             />
           </label>
           <div v-if="endpointPreview.chatUrl" class="endpoint-preview quiet">
-            <div>实际对话接口：<code>POST {{ endpointPreview.chatUrl }}</code></div>
-            <div>模型列表接口：<code>GET {{ endpointPreview.modelsUrl }}</code></div>
+            <div>
+              实际对话接口：<code>POST {{ endpointPreview.chatUrl }}</code>
+            </div>
+            <div>
+              模型列表接口：<code>GET {{ endpointPreview.modelsUrl }}</code>
+            </div>
           </div>
           <p v-if="endpointPreview.warning" class="warn">
             {{ endpointPreview.warning }}
@@ -414,6 +470,7 @@ async function verify() {
               aria-label="模型 ID"
               v-model="form.model"
               :options="models"
+              :capabilities="capabilities"
               :placeholder="defaultModel"
               :disabled="!!pending"
               commit-on-input
@@ -424,7 +481,7 @@ async function verify() {
               type="button"
               class="small"
               :disabled="discovering || !canDiscover"
-              @click="fetchModels(false)"
+              @click="fetchModels()"
             >
               <RefreshCw :class="{ spin: discovering }" />{{
                 discovering ? '获取模型列表中…' : '刷新模型列表'
@@ -444,7 +501,8 @@ async function verify() {
             />
           </label>
           <p class="quiet">
-            当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ activeProtocol.placeholder }} 和 {{ defaultModel }}。
+            当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ activeProtocol.placeholder }} 和
+            {{ defaultModel }}。
           </p>
           <div v-if="profile && !active && !changed && !conflict">
             <button type="button" class="ghost danger small" @click="drop">删除此配置组</button>
@@ -464,7 +522,7 @@ async function verify() {
           <Save />{{ pending && pending !== 'verify' ? '处理中…' : submitLabel }}
         </button>
         <template v-if="active && configured && !changed">
-          <button type="button" @click="verify">
+          <button type="button" @click="fetchModels('verify')">
             <Plug />{{ pending === 'verify' ? '验证中…' : '验证连接' }}
           </button>
           <span class="quiet">向当前服务请求模型列表</span>
@@ -489,6 +547,11 @@ async function verify() {
 .group-pickers label {
   flex: 1 1 200px;
   min-width: 0;
+}
+.model-capabilities {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
 }
 .endpoint-preview {
   padding: 8px 10px;

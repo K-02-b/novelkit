@@ -1,6 +1,6 @@
 # NovelKit 面板使用指南
 
-[返回项目首页](../README.md) · [准备书稿](#准备书稿) · [对照校稿](#对照校稿) · [文风参考库](../docs/styles.md) · [找回修改](#找回修改) · [开发与测试](#开发与测试) · [HTTP 接口](../docs/api.md)
+[返回项目首页](../README.md) · [准备书稿](#准备书稿) · [总结与封面](../docs/covers.md) · [对照校稿](#对照校稿) · [文风参考库](../docs/styles.md) · [找回修改](#找回修改) · [开发与测试](#开发与测试) · [HTTP 接口](../docs/api.md)
 
 面板把原文、译文、术语和批注放在同一个阅读视图里。下面用 [《云海来信》](../README.md#试读示例) 作例子。若刚下载项目，请先完成[本地安装](../README.md#本地启动)。
 
@@ -49,6 +49,7 @@
 
 ![每张书卡右上角都有作品管理入口](../docs/images/overview.jpg)
 
+- **[总结与封面](../docs/covers.md)** 可为全书总结和封面生成分别指定配置组与模型。上传同品类封面作为版式参考，或用同内容原图和生成结果对比。选中任一候选图可下载、修改或设为正式封面。
 - **重命名作品**会同时修改作品目录名。输入新书名后点「保存名称」。如有同名作品，面板会提示换名。当前浏览器保留阅读进度。
 - **移至回收站**会先显示书名和影响范围。核对后点「确认移至回收站」，整部作品会移到工作区的 `.trash/` 目录。误操作时参见[找回修改](#找回修改)。
 
@@ -96,7 +97,7 @@
 
 1. **第一组。** 旧版配置自动显示为「默认配置」。展开「连接与模型列表」可改名。填 API 地址、密钥和当前模型 ID，在「更多可选模型」每行填一个备用 ID。地址和模型 ID 留空分别使用内置默认值。
 2. **添加与切换。** 在「配置组」选「＋ 新建配置组」，输入另一套信息并保存启用。如果只想准备备用组，取消勾选「保存后立即在所有设备上启用」，点「仅保存配置组」。每组独立保留密钥，修改同组时留空保留密钥，更改地址时需重新输入。最多 50 组，每组最多 500 个模型。已保存的模型可直接在「当前模型」中切换。
-3. **验证与发现模型。** 「验证连接」会向已启用的服务请求模型列表，发现的新 ID 会合并进待保存列表，核对后点「保存更改」。服务不支持列举模型时，可手工填写。验证成功仍需确认生成权限、余额和接口兼容性。
+3. **验证与发现模型。** 展开「连接与模型列表」点「刷新模型列表」，或对已启用的组点「验证连接」。保存时会一并记录服务提供的图像输入、图像输出、上下文长度等信息。服务不支持列举模型时，可手工填写。能力显示为「未知」时，请查看服务商说明。验证成功仍需确认生成权限、余额和接口兼容性。
 4. **删除。** 先启用另一组，再选中要删除的组，展开「连接与模型列表」并确认删除。
 
 **跨设备使用。** 手机、电脑登录[同一台服务器](../deploy/cloud.md#在手机和电脑上管理配置组)即可。切回设置页或网络恢复时会检查更新，页面可见期间每 15 秒也会检查。另一台设备改动配置后，未编辑的表单自动同步。有未保存的改动时，页面会保留草稿并提示冲突，服务器也会拒绝过期提交。点「重新加载」并确认后才会放弃草稿。
@@ -179,6 +180,8 @@ npm run build
 .venv/bin/python tests/test_preferences.py
 .venv/bin/python tests/test_observer.py
 .venv/bin/python tests/test_profiles.py
+.venv/bin/python tests/test_model_capabilities.py
+.venv/bin/python -m unittest discover -s tests -p "test_cover*.py"
 .venv/bin/python tests/test_styles.py
 .venv/bin/python tests/test_local_api.py
 .venv/bin/python tests/test_webpanel.py
@@ -196,6 +199,7 @@ npm run build
 .venv/bin/python tests/browser_continuity.py
 .venv/bin/python tests/browser_story.py
 .venv/bin/python tests/browser_profiles.py
+.venv/bin/python tests/browser_cover.py
 .venv/bin/python tests/browser_work_management.py
 ```
 

@@ -26,6 +26,9 @@ import JobLog from './components/JobLog.vue'
 
 const route = useRoute()
 const work = computed(() => route.params.work)
+const readerCover = computed(() =>
+  route.name === 'reader' ? workspace.works.find((item) => item.name === work.value)?.cover_url : null,
+)
 const drawer = ref(false)
 const openNav = ref(null)
 const closeNav = ref(null)
@@ -149,6 +152,14 @@ const tabs = [
         <RouterLink class="breadcrumb" to="/overview">{{
           work ? '作品概览' : '工作台'
         }}</RouterLink><ChevronRight class="breadcrumb" :size="15" />
+        <RouterLink
+          v-if="readerCover"
+          class="reader-cover"
+          :to="bookRoute(work, 'cover')"
+          title="总结与封面"
+        >
+          <img :src="readerCover" :alt="'《' + work + '》封面'" />
+        </RouterLink>
         <strong class="truncate">{{ work || route.meta.title }}</strong>
       </div>
       <nav v-if="work" class="work-tabs" aria-label="作品功能">
@@ -185,3 +196,16 @@ const tabs = [
     </button>
   </div>
 </template>
+
+<style scoped>
+.reader-cover {
+  flex: none;
+}
+.reader-cover img {
+  display: block;
+  width: 26px;
+  height: 39px;
+  object-fit: cover;
+  border-radius: 2px 4px 4px 2px;
+}
+</style>

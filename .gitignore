@@ -76,3 +76,6 @@ webpanel/prompt_snippets.json
 # ---------------------------------------------------------------------------
 tools/tomato/
 node_modules/
+
+# 作品封面草稿与参考图
+.covers/
