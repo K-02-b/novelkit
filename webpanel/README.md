@@ -43,7 +43,18 @@
 
 点击「刷新作品列表」。点击书名会回到上次读过的章节，第一次打开时优先显示简介。点击「待译」会跳到章号最小、尚无译文文件的条目，可能是简介或正文。书架按**文件是否存在**统计进度，译文质量仍需校对。
 
-![书架上的作品进度和待译章节](../docs/images/overview.jpg)
+### 管理整本书
+
+在「作品概览」找到这本书，点书名右侧的**作品管理**。手机上可以从左上角的导航进入「作品概览」。书卡底部的「编辑」用于修改章节正文。
+
+![每张书卡右上角都有作品管理入口](../docs/images/overview.jpg)
+
+- **重命名作品**会同时修改作品目录名。输入新书名后点「保存名称」。如有同名作品，面板会提示换名。当前浏览器保留阅读进度。
+- **移至回收站**会先显示书名和影响范围。核对后点「确认移至回收站」，整部作品会移到工作区的 `.trash/` 目录。误操作时参见[找回修改](#找回修改)。
+
+这部作品有任务正在运行时，需要等任务结束才能改名或移至回收站。跨设备操作前，请先保存其他设备上的修改。
+
+<img src="../docs/images/work-manager-mobile.jpg" width="280" alt="手机上的作品管理对话框，显示书名、重命名作品和移至回收站">
 
 ## 对照校稿
 
@@ -185,6 +196,7 @@ npm run build
 .venv/bin/python tests/browser_continuity.py
 .venv/bin/python tests/browser_story.py
 .venv/bin/python tests/browser_profiles.py
+.venv/bin/python tests/browser_work_management.py
 ```
 
 已有 Chromium 时可跳过浏览器下载。测试优先使用 `CHROMIUM` 指定的路径，其次是系统 `chromium`，最后使用 Playwright 安装的版本。

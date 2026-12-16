@@ -1,21 +1,10 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import {
-  ArrowUpRight,
-  Plus,
-  Save,
-  Trash2,
-  Pencil,
-  RefreshCw,
-  Undo2,
-  FileText,
-  Check,
-  Download,
-} from '@lucide/vue'
-import { workPath, request, post, remove, useLoader, refreshWorks, notify, report } from '../api'
-import { bookRoute, initialChapter, chapterTitle, lastChapter, remember } from '../book'
-import { finished, running, job } from '../jobs'
+import { ArrowUpRight, Plus, Save, RefreshCw, Undo2, FileText, Check, Download } from '@lucide/vue'
+import { workPath, request, post, useLoader, refreshWorks, notify, report } from '../api'
+import { bookRoute, draftPrefix, initialChapter, chapterTitle, lastChapter, remember } from '../book'
+import { finished } from '../jobs'
 import LoadingState from '../components/LoadingState.vue'
 
 const props = defineProps({ work: { type: String, required: true }, num: String })
@@ -34,18 +23,12 @@ const revision = ref('')
 const ready = ref(false)
 const stale = ref(false)
 const saving = ref(false)
-const managing = ref(false)
 const recovered = ref(null)
 const recoveryError = ref(false)
-const draftKey = computed(
-  () => `novelkit:draft:${encodeURIComponent(props.work)}:${side}:${number.value}`,
-)
+const draftKey = computed(() => draftPrefix(props.work) + side + ':' + number.value)
 const dirty = computed(() => value.value !== saved.value)
 const title = computed(() => (side === 'origin' ? '原文' : '译文'))
 const counts = computed(() => [value.value.length, value.value ? value.value.split('\n').length : 0])
-const blocked = computed(
-  () => saving.value || managing.value || (running.value && job.current?.work === props.work),
-)
 const duplicate = computed(() => creating.value && meta.value?.numbers.includes(number.value))
 const missing = computed(() => meta.value?.['missing_' + side].includes(number.value))
 const valid = computed(() => Number.isSafeInteger(number.value) && number.value >= 0)
@@ -232,44 +215,6 @@ watch(finished, (meta) => {
     else refresh()
   }
 })
-async function rename() {
-  const next = window.prompt('新作品名', props.work)?.trim()
-  if (!next || next === props.work || blocked.value || dirty.value) return
-  managing.value = true
-  try {
-    const result = await post(path + '/rename', { name: next })
-    remember(result.work, lastChapter(props.work))
-    remember(props.work, null)
-    await refreshWorks()
-    await router.replace({ ...bookRoute(result.work, 'edit', number.value), query: { side } })
-    notify('已改名为 ' + result.work)
-  } catch (e) {
-    report(e)
-  } finally {
-    managing.value = false
-  }
-}
-async function trash() {
-  if (
-    blocked.value ||
-    dirty.value ||
-    !confirm(`将《${props.work}》和所有章节移入工作区的 .trash 目录？`)
-  )
-    return
-  managing.value = true
-  try {
-    const data = await remove(path)
-    remember(props.work, null)
-    await refreshWorks()
-    await router.replace('/overview')
-    notify('作品已移至 ' + data.trash_path)
-  } catch (e) {
-    report(e)
-  } finally {
-    managing.value = false
-  }
-}
-
 function changeChapter(event) {
   go(Number(event.target.value))
   // Route guards can decline the navigation. Keep this view's chapter selected.
@@ -388,13 +333,5 @@ function changeChapter(event) {
         </div>
       </template>
     </section>
-    <details class="card section">
-      <summary>作品管理</summary>
-      <p class="muted">改名会移动作品目录。移入回收站后，可从工作区 .trash 目录手动恢复。</p>
-      <div class="row wrap">
-        <button :disabled="blocked || dirty" @click="rename"><Pencil />重命名作品</button>
-        <button :disabled="blocked || dirty" class="danger" @click="trash"><Trash2 />移至回收站</button>
-      </div>
-    </details>
   </template>
 </template>

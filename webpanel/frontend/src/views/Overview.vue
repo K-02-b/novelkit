@@ -13,11 +13,13 @@ import {
   RefreshCw,
   BookA,
   PenLine,
+  FolderCog,
 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 import { workspace, refreshWorks, post, notify, report } from '../api'
 import { bookRoute, chapterTitle, percent, lastChapter, recentWork } from '../book'
 import LoadingState from '../components/LoadingState.vue'
+import WorkManager from '../components/WorkManager.vue'
 const router = useRouter()
 const importing = ref(false)
 async function importSample() {
@@ -37,9 +39,10 @@ async function importSample() {
 }
 const query = ref('')
 const filter = ref('all')
-const recent = recentWork()
+const managed = ref(null)
 const works = computed(() => {
   const search = query.value.trim().toLowerCase()
+  const recent = recentWork()
   return workspace.works
     .map((w, i) => ({ ...w, last: lastChapter(w.name), cover: i % 4 }))
     .filter(
@@ -59,6 +62,10 @@ function openStyle(w) {
 function clearFilters() {
   query.value = ''
   filter.value = 'all'
+}
+function afterChange(name) {
+  if (name && !name.toLowerCase().includes(query.value.trim().toLowerCase())) query.value = ''
+  if (!name && !works.value.length) clearFilters()
 }
 const totals = computed(() =>
   workspace.works.reduce((t, w) => ({ all: t.all + w.chapters, pending: t.pending + w.pending }), {
@@ -136,24 +143,32 @@ const stats = computed(() => [
       </div>
     </div>
     <div v-if="works.length" class="shelf">
-      <article class="card work" v-for="w in works" :key="w.name">
+      <article class="card work" v-for="w in works" :key="w.name" :aria-label="w.name">
         <div class="row">
           <div class="book" :class="'cover-' + w.cover" aria-hidden="true"><BookOpen :size="21" /></div>
           <div class="flex">
             <RouterLink class="book-title" :to="bookRoute(w.name)">{{ w.name }}</RouterLink>
-            <p class="muted">
+            <RouterLink
+              v-if="w.last != null"
+              class="resume"
+              :to="bookRoute(w.name, 'reader', w.last)"
+              :title="'继续上次打开的' + chapterTitle(w.last)"
+            >
+              <Bookmark :size="14" />继续 · {{ chapterTitle(w.last) }}
+            </RouterLink>
+            <p v-else class="muted">
               {{ w.chapters }} 章 ·
               {{ w.pending ? '还剩 ' + w.pending + ' 章待译' : w.chapters ? '全书已译' : '暂无原文' }}
             </p>
           </div>
-          <RouterLink
-            v-if="w.last != null"
-            class="button small resume"
-            :to="bookRoute(w.name, 'reader', w.last)"
-            :title="'继续上次打开的' + chapterTitle(w.last)"
+          <button
+            class="small manage-work"
+            aria-haspopup="dialog"
+            :title="'管理《' + w.name + '》'"
+            @click="managed = w"
           >
-            <Bookmark :size="15" />继续 · {{ chapterTitle(w.last) }}
-          </RouterLink>
+            <FolderCog :size="16" />作品管理
+          </button>
         </div>
         <div>
           <div class="row between">
@@ -179,15 +194,16 @@ const stats = computed(() => [
           <RouterLink v-else class="text-link" :to="bookRoute(w.name, w.chapters ? 'reader' : 'edit')"
             >{{ w.chapters ? '对照校稿' : '添加章节' }}<ArrowRight
           /></RouterLink>
-          <span class="flex" />
-          <RouterLink class="ghost small button" :to="openStyle(w)"><NotebookPen />文风</RouterLink>
-          <RouterLink class="ghost small button" :to="bookRoute(w.name, 'glossary')"
-            ><BookA />术语库
-            <small v-if="w.conflicts" class="warn">{{ w.conflicts }} 条记录</small></RouterLink
-          >
-          <RouterLink class="ghost small button" :to="bookRoute(w.name, 'edit')"
-            ><PenLine />编辑</RouterLink
-          >
+          <div class="row shortcuts">
+            <RouterLink class="ghost small button" :to="openStyle(w)"><NotebookPen />文风</RouterLink>
+            <RouterLink class="ghost small button" :to="bookRoute(w.name, 'glossary')"
+              ><BookA />术语库
+              <small v-if="w.conflicts" class="warn">{{ w.conflicts }} 条记录</small></RouterLink
+            >
+            <RouterLink class="ghost small button" :to="bookRoute(w.name, 'edit')"
+              ><PenLine />编辑</RouterLink
+            >
+          </div>
         </div>
       </article>
     </div>
@@ -216,4 +232,5 @@ const stats = computed(() => [
     <code>1_origin.txt</code>、<code>1_translated.txt</code> 存放原文和译文，然后
     <button class="inline" @click="refreshWorks">刷新作品列表</button>。
   </p>
+  <WorkManager v-if="managed" :work="managed" @close="managed = null" @changed="afterChange" />
 </template>
