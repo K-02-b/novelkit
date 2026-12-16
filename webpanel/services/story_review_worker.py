@@ -5,7 +5,7 @@ import sys
 import uuid
 from contextlib import ExitStack, closing
 
-from novelkit import config, llm, observer, storage, story_review
+from novelkit import config, llm, observer, storage, story_recheck, story_review
 
 
 def run(packet):
@@ -29,6 +29,8 @@ def run(packet):
                 batch_id=batch_id,
                 **scope,
             )
+            if totals.get("human_skipped"):
+                print(f"已保留人工处理结果，跳过 {totals['human_skipped']} 条")
             print(
                 f"审核完成，确认 {totals['approved']} 条，合并 {totals['merged']} 条，"
                 f"修正 {totals['corrected']} 条，更新 {totals['updated']} 条，"
@@ -40,17 +42,37 @@ def run(packet):
             review(version=packet["version"], **packet["options"])
             return
         profile = packet["analysis"]
-        task = observer.plan(work, selection=profile["selection"], **packet["options"])
+        task = observer.plan(
+            work,
+            selection=profile["selection"],
+            linked=reviewer is not None,
+            **packet["options"],
+        )
+        budget = packet.get("recheck_budget", 0)
+        story_recheck.estimate(task, budget)
         if task.estimate["version"] != packet["version"]:
             raise storage.Conflict("作品或进度已变化，请重新估算")
-        analyst = stack.enter_context(closing(llm.create_client(**profile["client"])))
+        analyst = None
+        if task.pending or budget:
+            analyst = stack.enter_context(
+                closing(llm.create_client(**profile["client"]))
+            )
+        if task.resume:
+            print(
+                f"继续审核 {task.estimate['resume_drafts']} 条未完成的草稿，已完成的批次不会重复"
+            )
 
         def after_chapter(number, ids):
             # Never sweep in pre-existing drafts, including from the same chapter.
             review(start=number, end=number, ids=ids)
 
-        added = observer.run(task, analyst, after_chapter=after_chapter)
-        print(f"分析完成，新增 {added} 条记录")
+        if task.pending or task.resume:
+            added = observer.run(
+                task, analyst, after_chapter=after_chapter if reviewer else None
+            )
+            print(f"分析完成，新增 {added} 条记录")
+        if budget:
+            story_recheck.run(task, analyst)
 
 
 def main():
@@ -62,7 +84,9 @@ def main():
     except Exception as exc:  # noqa: BLE001
         # Provider errors can contain private configuration and source passages.
         print(f"任务中止（{type(exc).__name__}），请检查模型配置和原文")
-    print("已完成的章节和审核批次均已保存。请在待审核列表继续审核剩余草稿。")
+    print(
+        "已完成的章节和审核批次均已保存。请按原范围重新估算并继续，或在待审核列表补审。"
+    )
     return 1
 
 

@@ -59,14 +59,11 @@ const explanations = computed(() =>
     ? props.story.items.filter((i) => i.review?.batch_id === current.value.id)
     : [],
 )
-watch(current, () => {
-  showReasons.value = false
-  limit.value = 20
-})
 watch(
-  () => batches.value[0]?.id,
+  () => current.value?.id,
   () => {
-    batchId.value = ''
+    showReasons.value = false
+    limit.value = 20
   },
 )
 const settings = computed(() => ({

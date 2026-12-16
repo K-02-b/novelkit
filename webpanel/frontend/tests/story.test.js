@@ -10,7 +10,30 @@ import {
   versionDraft,
   connections,
   duplicateDrafts,
+  expectedRevisions,
+  keepSelection,
 } from '../src/story.js'
+
+test('refresh preserves only unchanged, valid, on-page selections', () => {
+  const rows = ['same', 'edited', 'stale', 'moved'].map((id) => ({ id, revision: id + '1' }))
+  const previous = new Map(rows.map((row) => [row.id, row]))
+  const page = [rows[0], { ...rows[1], revision: 'edited2' }, { ...rows[2], stale: true }]
+  assert.deepEqual(keepSelection([...previous.keys()], page, previous), ['same'])
+})
+
+test('manual writes bind all selected revisions or the original editor revision', () => {
+  const before = { id: 'a', revision: 'before' }
+  const byId = new Map([
+    ['a', { id: 'a', revision: 'after' }],
+    ['b', { id: 'b', revision: 'other' }],
+  ])
+  assert.deepEqual(expectedRevisions({ action: 'edit', id: 'a' }, byId, before), { a: 'before' })
+  for (const action of ['approve', 'reject', 'restore'])
+    assert.deepEqual(expectedRevisions({ action, ids: ['a', 'b'] }, byId), { a: 'after', b: 'other' })
+  for (const action of ['create', 'settings', 'undo_review'])
+    assert.equal(expectedRevisions({ action }, byId, before), undefined)
+  assert.equal(expectedRevisions({ action: 'approve', ids: ['a', 'legacy'] }, byId), undefined)
+})
 
 test('analysis uses text models and never silently replaces a removed profile', () => {
   const group = {

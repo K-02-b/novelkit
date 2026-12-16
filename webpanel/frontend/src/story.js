@@ -11,6 +11,24 @@ export function analysisCost(estimate, input, output) {
   return (estimate.input_tokens * input + estimate.output_tokens * output) / 1e6
 }
 
+// A background review may have moved, corrected or resolved a selected draft.
+export function keepSelection(selected, page, previous) {
+  const valid = new Set(
+    page
+      .filter(
+        (item) => !item.stale && item.revision && previous.get(item.id)?.revision === item.revision,
+      )
+      .map((item) => item.id),
+  )
+  return selected.filter((id) => valid.has(id))
+}
+
+export function expectedRevisions(change, byId, editing) {
+  const rows = change.action === 'edit' ? [editing] : change.ids?.map((id) => byId.get(id))
+  if (!rows?.length || rows.some((item) => !item?.revision)) return undefined
+  return Object.fromEntries(rows.map((item) => [item.id, item.revision]))
+}
+
 export function paragraphRow(rows, paragraph, side) {
   if (!Number.isInteger(paragraph) || paragraph < 1) return null
   const field = side === 'en' ? 'en_parts' : 'zh_parts'

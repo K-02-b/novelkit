@@ -113,7 +113,11 @@ class ObserverTests(unittest.TestCase):
         client = FakeClient([FakeHTTPError("response_format unsupported", 400), result])
         with patch.object(story, "add_drafts", return_value=1) as persist:
             self.assertEqual(observer.run(observer.plan(self.work), client), 1)
-            persist.assert_called_once_with(self.work, [dict(FACT, chapter=2)])
+            persist.assert_called_once()
+            self.assertEqual(
+                persist.call_args.args, (self.work, [dict(FACT, chapter=2)])
+            )
+            self.assertTrue(callable(persist.call_args.kwargs["on_insert"]))
         calls = client.chat.completions.calls
         self.assertNotIn("response_format", calls[1])
         self.assertEqual(
@@ -237,6 +241,65 @@ class ObserverTests(unittest.TestCase):
                     )
             queue.assert_not_called()
 
+    def test_recheck_budget_is_independently_bound_to_authorized_range(self):
+        from novelkit import story_recheck
+
+        profile = self.saved_selection(api_key="private-key")
+        for n in (3, 4):
+            (self.work / f"{n}_origin.txt").write_text(
+                "林舟和阿九在船头相遇。", encoding="utf-8"
+            )
+        observer.run(
+            observer.plan(self.work), FakeClient([reply(FACT), reply(), reply()])
+        )
+        first = story.book(self.work)
+        story.update(
+            self.work,
+            {
+                "version": first["version"],
+                "action": "approve",
+                "ids": [first["items"][0]["id"]],
+            },
+        )
+        params = dict(profile, action="estimate", recheck_budget=1)
+        estimate = service.request(self.work, params)["estimate"]
+        self.assertEqual(estimate["recheck"]["chapters"], [3, 4])
+        self.assertEqual(estimate["recheck"]["max_calls"], 1)
+        self.assertEqual(estimate["calls"], 0)
+        for bad in (True, -1, 101, 1.5, "1", None):
+            with self.subTest(bad=bad), self.assertRaises(observer.Error):
+                service.request(self.work, dict(params, recheck_budget=bad))
+        with self.assertRaises(observer.Error):
+            service.request(self.work, {"action": "estimate", "recheck_budget": 1})
+        start = dict(params, action="start", version=estimate["version"], consent=True)
+        with patch.object(jobs, "start") as queue:
+            for change in ({"end": 3}, {"recheck_budget": 2}, {"recheck_budget": 0}):
+                with self.assertRaises(storage.Conflict):
+                    service.request(self.work, {**start, **change})
+            queue.assert_not_called()
+
+        def run(budget, client, **scope):
+            task = observer.plan(self.work, selection=profile, **scope)
+            story_recheck.estimate(task, budget)
+            return story_recheck.run(task, client)
+
+        client = FakeClient([reply()])
+        run(0, client)
+        self.assertFalse(client.chat.completions.calls)
+        run(1, client)
+        self.assertEqual(len(client.chat.completions.calls), 1)
+        self.assertEqual(story.book(self.work)["recheck_chapters"], [4])
+        run(10, client, end=3)
+        self.assertEqual(len(client.chat.completions.calls), 1)
+        failed = FakeClient([FakeHTTPError("private-key", 503)])
+        with self.assertRaises(observer.Error) as result:
+            run(1, failed)
+        self.assertNotIn("private-key", str(result.exception))
+        self.assertEqual(len(failed.chat.completions.calls), 1)
+        self.assertEqual(story.book(self.work)["recheck_chapters"], [4])
+        run(1, FakeClient([reply()]))
+        self.assertFalse(story.book(self.work)["recheck_chapters"])
+
     def test_automatic_review_requires_separate_unchanged_consent(self):
         profile = self.saved_selection(api_key="review-secret")
         review = {
@@ -350,6 +413,71 @@ class ObserverTests(unittest.TestCase):
             set(run.call_args.kwargs["ids"]), {i["id"] for i in records} - set(ids)
         )
         self.assertTrue(all(i["status"] == "pending" for i in records))
+        # Only the linked batch should resume. There are no extraction requests,
+        # and the older draft in this very same chapter is outside the scope.
+        remaining = service.request(self.work, params)["estimate"]
+        self.assertEqual(remaining["calls"], 0)
+        self.assertEqual(remaining["resume_drafts"], 1)
+        self.assertEqual(
+            remaining["review"]["max_calls"], worker.story_review.MAX_CALLS
+        )
+        with patch.object(jobs, "start") as queue:
+            service.request(
+                self.work,
+                dict(
+                    params, action="start", consent=True, version=remaining["version"]
+                ),
+            )
+        key = run.call_args.kwargs["ids"][0]
+        with (
+            patch.object(
+                worker.llm, "create_client", return_value=MagicMock()
+            ) as clients,
+            patch.object(
+                observer.story_tools,
+                "invoke",
+                return_value={
+                    "reviews": [
+                        {
+                            "id": key,
+                            "decision": "approve",
+                            "basis": "direct",
+                            "reason": "原文确证",
+                        }
+                    ]
+                },
+            ) as calls,
+        ):
+            worker.run(json.loads(queue.call_args.kwargs["private_input"]))
+        self.assertEqual((clients.call_count, calls.call_count), (1, 1))
+        self.assertEqual(
+            service.request(self.work, params)["estimate"]["resume_calls"], 0
+        )
+        self.assertEqual(story.book(self.work)["items"][0]["status"], "pending")
+
+    def test_card_revisions_allow_unrelated_progress_but_protect_same_record(self):
+        story.add_drafts(self.work, [dict(FACT, chapter=2)])
+        first = story.book(self.work)
+        card = first["items"][0]
+        action = {
+            "action": "approve",
+            "ids": [card["id"]],
+            "version": first["version"],
+        }
+        story.add_drafts(self.work, [dict(FACT, chapter=2, value="兄妹")])
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, action)
+        action["expected"] = {card["id"]: card["revision"]}
+        updated = story.update(self.work, action)
+        self.assertEqual(updated["items"][0]["status"], "approved")
+        latest = story.update(
+            self.work,
+            {"action": "restore", "ids": action["ids"], "version": updated["version"]},
+        )
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, {**action, "version": latest["version"]})
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, {**action, "expected": {}})
 
     def test_incomplete_unknown_or_image_only_selection_never_falls_back(self):
         selection = self.saved_selection(

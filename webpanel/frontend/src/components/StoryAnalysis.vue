@@ -2,9 +2,18 @@
 import { computed, ref, watch } from 'vue'
 import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
 import { request, workPath } from '../api'
+import { chapterTitle } from '../book'
 import { cancelJob, job, running, startJob } from '../jobs'
 import { analysisCost, chapterRange } from '../story'
-import { matchesReview, reviewOptions, reviewConsent, reviewModes } from '../storyReview'
+import {
+  analysisConsent,
+  hasAnalysisWork,
+  matchesRecheck,
+  matchesReview,
+  reviewOptions,
+  reviewModes,
+  validRecheckBudget,
+} from '../storyReview'
 import { useStoryModels } from '../useStoryModels'
 import ReviewOptions from './ReviewOptions.vue'
 import TaskModel from './TaskModel.vue'
@@ -15,6 +24,8 @@ const scope = ref('all')
 const start = ref(props.chapter ?? 1)
 const end = ref(props.chapter ?? 1)
 const force = ref(false)
+const recheck = ref(false)
+const budget = ref(5)
 const estimate = ref(null)
 const inputPrice = ref('')
 const outputPrice = ref('')
@@ -33,14 +44,35 @@ const {
   loadProfiles,
   refreshModels,
 } = useStoryModels(props.work)
-const invalid = computed(() => analysis.error || (mode.value !== 'manual' && review.error))
+const invalidBudget = computed(() => recheck.value && !validRecheckBudget(budget.value))
+const invalid = computed(
+  () => analysis.error || (mode.value !== 'manual' && review.error) || invalidBudget.value,
+)
+const affected = computed(() => estimate.value?.recheck)
+const startLabel = computed(() => {
+  const plan = estimate.value
+  if (plan?.calls) return '开始分析 ' + plan.chapters + ' 章'
+  if (plan?.resume_drafts) return '继续审核 ' + plan.resume_drafts + ' 条'
+  return '开始增量复核'
+})
 const cost = computed(() => analysisCost(estimate.value, inputPrice.value, outputPrice.value))
 const range = computed(() => chapterRange(scope.value, props.chapter, start.value, end.value))
 const analyzing = computed(
   () => running.value && job.current?.work === props.work && job.current?.kind === 'observe',
 )
 watch(
-  [range, force, () => analysis.choice, mode, () => review.choice, credentials, refreshing, running],
+  [
+    range,
+    force,
+    recheck,
+    budget,
+    () => analysis.choice,
+    mode,
+    () => review.choice,
+    credentials,
+    refreshing,
+    running,
+  ],
   () => {
     estimate.value = null
   },
@@ -54,6 +86,7 @@ function options() {
       ...analysis.choice,
       profile_version: credentials.value.version,
       ...reviewOptions(mode.value, review.choice),
+      ...(recheck.value && { recheck_budget: budget.value }),
     }),
   }
 }
@@ -66,7 +99,14 @@ function preview() {
     (signal) => request(workPath(props.work, '/observer'), { method: 'POST', body, signal }),
     (data) => {
       const plan = data.estimate
-      if (plan.calls && !matchesReview(mode.value, review.choice, plan.review)) {
+      if (!matchesRecheck(body.recheck_budget ?? 0, analysis.choice, plan.recheck)) {
+        error.value = '未能核对增量复核模型和请求上限，请重新估算。'
+        return
+      }
+      if (
+        (plan.resume_drafts && !plan.review) ||
+        (hasAnalysisWork(plan) && !matchesReview(mode.value, review.choice, plan.review))
+      ) {
         error.value = '未能核对审核模型和调用上限，请重新估算。'
         return
       }
@@ -76,16 +116,9 @@ function preview() {
 }
 async function analyze() {
   const plan = estimate.value
-  if (!plan?.calls || !range.value || locked.value || invalid.value) return
-  const summary = `《${props.work}》的 ${plan.chapters} 章中文原文，共 ${plan.characters.toLocaleString()} 字`
-  const recipient = `「${analysis.group.name}」的 ${plan.model}（${analysis.group.recipient}）`
-  const notice = plan.review ? reviewConsent(plan.review, review.group) : '结果需审核后才能用于翻译。'
-  if (
-    !confirm(
-      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。\n${notice}\n现在开始吗？`,
-    )
-  )
-    return
+  if (!hasAnalysisWork(plan) || !range.value || locked.value || invalid.value) return
+  const notice = analysisConsent(props.work, plan, analysis.group, review.group)
+  if (!confirm(`${notice}\n现在开始吗？`)) return
   error.value = ''
   try {
     if (
@@ -157,7 +190,29 @@ async function analyze() {
         </div>
         <p v-if="!range" class="warn">请填写有效的章号，结束章不能早于起始章。</p>
         <label class="check"><input v-model="force" type="checkbox" />重新分析未改动的章节</label>
-        <div class="row wrap tight" v-if="!estimate || !estimate.calls">
+        <template v-if="groups.length">
+          <label class="check"><input v-model="recheck" type="checkbox" />复核受影响章节</label>
+          <template v-if="recheck">
+            <label class="row tight"
+              >复核请求上限
+              <input
+                class="flex"
+                v-model.number="budget"
+                type="number"
+                min="1"
+                max="100"
+                required
+                aria-label="复核请求上限"
+              />
+              次
+            </label>
+            <small v-if="invalidBudget" class="warn">请填写 1 到 100 之间的整数。</small>
+            <small
+              >分析模型将在任务最后复核受前文记忆变动影响的章节。新建议只保存为待审草稿，保留原有记忆和译文。到达上限后，下次可继续。</small
+            >
+          </template>
+        </template>
+        <div class="row wrap tight" v-if="!hasAnalysisWork(estimate)">
           <button
             type="submit"
             :class="{ primary: !estimate }"
@@ -200,10 +255,8 @@ async function analyze() {
           基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
           {{ estimate.output_tokens.toLocaleString() }} 个 token。查阅记忆和重试会增加用量。
         </p>
-        <p v-if="estimate.review" class="tip">
-          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 额外最多
-          {{ estimate.review.max_calls }} 次请求，未计入提取用量和费用估算。
-          只审核本次新增的草稿。旧草稿可到「待审核 → AI 审核」重新审核。
+        <p v-if="estimate.cached_calls" class="tip">
+          已保存 {{ estimate.cached_calls }} 段提取结果，前文未变时可跳过，以上按全部提取估算。
         </p>
         <details>
           <summary>前文检索与请求上限</summary>
@@ -242,11 +295,35 @@ async function analyze() {
                 '，币种同单价'
           }}</small>
         </details>
+      </template>
+      <p v-if="affected?.pending">
+        待复核 {{ affected.pending }} 章<span v-if="affected.chapters?.length"
+          >（{{ affected.chapters.map(chapterTitle).join('、')
+          }}{{ affected.pending > affected.chapters.length ? '等' : '' }}）</span
+        >。
+        <small v-if="!affected.budget">如需复核，请勾选「复核受影响章节」后重新估算。</small>
+      </p>
+      <template v-if="hasAnalysisWork(estimate)">
+        <p v-if="estimate.resume_drafts">
+          继续审核 {{ estimate.resume_chapters }} 章的 {{ estimate.resume_drafts }} 条草稿（{{
+            estimate.resume_calls
+          }}
+          批），无需重新提取。
+        </p>
+        <p v-if="estimate.review?.max_calls" class="tip">
+          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 最多
+          {{ estimate.review.max_calls }} 次审核请求，未计入提取用量和费用估算。 其他旧草稿可到「待审核 →
+          AI 审核」单独审核。
+        </p>
+        <p v-if="affected?.max_calls" class="tip">
+          增量复核 · {{ affected.model }} · 独立上限
+          {{ affected.max_calls }} 次请求，包含所选范围内运行期间新增的受影响章节，费用另计。
+        </p>
         <button v-if="!invalid" class="primary" :disabled="locked" @click="analyze">
-          <Sparkles />开始分析 {{ estimate.chapters }} 章
+          <Sparkles />{{ startLabel }}
         </button>
       </template>
-      <p class="tip" v-else>
+      <p class="tip" v-else-if="!affected?.pending">
         {{
           estimate.total
             ? '选中的章节都已分析，可以到「待审核」核对草稿。'

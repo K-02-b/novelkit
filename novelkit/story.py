@@ -341,8 +341,11 @@ def _check_size(db):
 
 
 @storage.locked()
-def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
-    if not drafts:
+def add_drafts(
+    work: Path, drafts: list[dict], *, inserted_ids=None, on_insert=None
+) -> int:
+    """Publish facts and their optional completion marker in the same transaction."""
+    if not drafts and on_insert is None:
         return 0
     with _database(work, write=True) as db:
         cache = {}
@@ -362,6 +365,8 @@ def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
         if keys:
             _check_size(db)
             _changed(db)
+        if on_insert is not None:
+            on_insert(db, keys)
     if inserted_ids is not None:
         inserted_ids.extend(keys)
     return len(keys)
@@ -393,7 +398,7 @@ def _items(db, *, through=None, include_pending=False):
 
 
 def _snapshot(work, db):
-    from . import story_review
+    from . import story_clues, story_dependencies, story_progress, story_review
     from .story_audit import audit
 
     items = _items(db)
@@ -405,14 +410,29 @@ def _snapshot(work, db):
         {**c, "stale": not memory.card_valid(work, c, anchors)}
         for c in memory.load(work)["cards"]
     ]
-    issues = audit(items, cards)
+    story_clues.attach(work, db, items)
+    listed = [item for item in items if not item.get("resolved_by")]
+    issues = audit(listed, cards)
     story_history.attach(db, items)
+    reviews = story_review.snapshot(db, items)
+    suggestions = (
+        {row[0] for row in db.execute("SELECT fact_id FROM recheck_drafts")}
+        if story_progress._exists(db, "recheck_drafts")
+        else set()
+    )
+    for item in items:
+        if item["id"] in suggestions:
+            item["recheck_draft"] = True
+        # Bind an action to the exact card the reader saw, including its
+        # provenance and any intervening approve / restore cycles.
+        item["revision"] = _digest(json.dumps(item, sort_keys=True, ensure_ascii=False))
     return {
         **_settings(db),
+        "recheck_chapters": sorted(story_dependencies.pending(db)),
         "items": items,
         "issues": issues,
-        "tree": story_tree.build(items),
-        **story_review.snapshot(db, items),
+        "tree": story_tree.build(listed),
+        **reviews,
     }
 
 
@@ -421,7 +441,7 @@ def book(work):
         return _snapshot(work, db)
 
 
-def _change_status(work, db, action, ids, *, actor="human"):
+def _validate_ids(ids):
     if (
         not isinstance(ids, list)
         or not 1 <= len(ids) <= 500
@@ -429,6 +449,10 @@ def _change_status(work, db, action, ids, *, actor="human"):
         or len(set(ids)) != len(ids)
     ):
         raise memory.MemoryInputError("请选择 1 至 500 条不同的记录")
+
+
+def _change_status(work, db, action, ids, *, actor="human"):
+    _validate_ids(ids)
     target = {"approve": "approved", "reject": "rejected", "restore": "pending"}[action]
     cache = {}
     for key in ids:
@@ -589,21 +613,60 @@ def _check_source(work, item, body):
     storage.check_version(work, item["chapter"], revision)
 
 
+def _check_revisions(work, db, body, version):
+    action = body.get("action")
+    expected = body.get("expected")
+    if expected is None or action not in ("approve", "reject", "restore", "edit"):
+        if version != body.get("version"):
+            raise storage.Conflict("剧情记忆已更新，请刷新后重试")
+        return
+    ids = [body.get("id")] if action == "edit" else body.get("ids")
+    if not (
+        isinstance(expected, dict)
+        and isinstance(ids, list)
+        and 1 <= len(ids) <= 500
+        and all(isinstance(k, str) for k in ids)
+        and set(ids) == expected.keys()
+        and body.get("version")
+    ):
+        raise storage.Conflict("记忆版本无效，请刷新后重试")
+    current = {
+        item["id"]: item["revision"]
+        for item in _snapshot(work, db)["items"]
+        if item["id"] in expected
+    }
+    if current != expected:
+        raise storage.Conflict("所选记录已变更，请核对最新内容后重试")
+
+
 @storage.locked()
 def update(work, body):
+    from . import story_dependencies
+
     with _database(work, write=True) as db:
         current = _settings(db)
-        if current["version"] != body.get("version"):
-            raise storage.Conflict("剧情记忆已更新，请刷新后重试")
+        _check_revisions(work, db, body, current["version"])
         action = body.get("action")
         if action in ("approve", "reject", "restore"):
-            _change_status(work, db, action, body.get("ids"))
+            ids = body.get("ids")
+            _validate_ids(ids)
+            before = story_dependencies.items(db, ids)
+            _change_status(work, db, action, ids)
+            story_dependencies.changed(
+                work, db, before, story_dependencies.items(db, ids)
+            )
         elif action == "undo_review":
             from . import story_review
 
             story_review.undo(work, db, body.get("batch_id"))
         elif action == "edit":
+            if not isinstance(body.get("id"), str):
+                raise memory.MemoryInputError("请检查修改内容")
+            before = story_dependencies.items(db, [body["id"]])
             _edit(work, db, body)
+            story_dependencies.changed(
+                work, db, before, story_dependencies.items(db, before)
+            )
         elif action == "create":
             raw = body.get("item")
             if not isinstance(raw, dict) or raw.get("kind") == "preference":
@@ -615,6 +678,7 @@ def update(work, body):
                 raise memory.MemoryInputError("此条记忆已存在，请在列表中核对")
             story_history.record(db, keys[0], "create")
             _check_size(db)
+            story_dependencies.changed(work, db, {}, story_dependencies.items(db, keys))
         elif action == "settings":
             learning = body.get("learning", current["learning"])
             if type(learning) is not bool:

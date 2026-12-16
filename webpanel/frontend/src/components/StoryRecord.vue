@@ -20,6 +20,7 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
       <div class="row tight wrap">
         <slot />
         <span class="badge">{{ kindLabels[item.kind] }}</span>
+        <span v-if="item.recheck_draft && item.status === 'pending'" class="badge">增量复核</span>
         <span v-if="item.operation && item.operation !== 'create'" class="badge">{{
           operations[item.operation]
         }}</span>
@@ -77,6 +78,21 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
         </button>
       </div>
     </div>
+    <details v-if="item.corroborates" class="pair">
+      <summary>
+        前文线索 · {{ chapterTitle(item.corroborates.chapter) }} 提及，{{ chapterTitle(item.chapter) }}
+        证实
+      </summary>
+      <p>{{ item.corroborates.quote }}</p>
+      <button
+        class="inline"
+        @click="
+          $emit('jump', { number: item.corroborates.chapter, paragraph: item.corroborates.paragraph })
+        "
+      >
+        {{ chapterTitle(item.corroborates.chapter) }} · 原文第 {{ item.corroborates.paragraph }} 段
+      </button>
+    </details>
     <StoryHistory
       v-if="!bounded && (versions?.length > 1 || item.revisions?.length)"
       :item="item"

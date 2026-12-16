@@ -1,8 +1,8 @@
 """Incremental, evidence-backed extraction of reviewable story facts.
 
 Run python -m novelkit.observer --dir NAME to preview, then repeat with the
-printed --version. Only completed chapters are checkpointed. Nothing here
-can approve a fact, overwrite a translation or read future chapter context.
+printed --version. Only complete chapters publish drafts. Staged parts and
+linked review IDs are book-local, and only the reviewer can approve facts.
 """
 
 from __future__ import annotations
@@ -10,12 +10,24 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import align, config, llm, memory, storage, story_tools, text
+from . import (
+    align,
+    config,
+    llm,
+    memory,
+    storage,
+    story,
+    story_dependencies,
+    story_progress,
+    story_tools,
+    text,
+)
 
 PROGRESS = ".observer.json"
 MAX_CHARS = 6000
@@ -33,7 +45,9 @@ voice 有明确依据的口癖或语气习惯、alias 化名。subject 为中文
 每项可加 operation，默认为 create。新建时给出短主题 topic（最多32字，如“职业”“魔女契约”），避免将同人不同属性混为一条。
 仅旧状态有实际变化时用 update，补充用 append（写补充后完整内容），终止用 archive，重复事实有新出处用 merge。
 这四项须填 target_id，取前文 current=true 的 id，类别、主体和关联对象与目标完全一致。不得复制旧引文冒充本章证据。
-同一事实重复提及且无需新出处时直接略去或返回 {"operation":"skip"}。不能核实的传言、对白和条件不要推断成既成事实。"""
+同一事实重复提及且无需新出处时直接略去或返回 {"operation":"skip"}。不能核实的传言、对白和条件不要推断成既成事实。
+若本章明确证实了前文 pending 线索，请依本章原句独立 create，沿用准确的类别、名称与主题，交给审核员比对。
+待审线索仅提示核对方向，不能用它补写本章事实，也不能作为 target_id。"""
 
 
 def _hash(data: bytes) -> str:
@@ -96,18 +110,46 @@ def _book_id(work):
     return info.st_dev, info.st_ino
 
 
+def _database_id(work):
+    path = work / story.FILE
+    if path.is_symlink():
+        raise storage.Conflict("剧情记忆文件已变动，已停止分析")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino
+
+
 @dataclass
 class Plan:
     work: Path
     book_id: tuple
     pending: dict[int, str]
     estimate: dict
+    resume: dict[int, list[str]]
+    digests: dict[int, str]
+    policy: str
+    database_id: tuple | None
+
+
+def _part_token(policy, digest, revision):
+    return _hash(json.dumps([policy, digest, revision]).encode())
 
 
 def plan(
-    work: Path, *, start=None, end=None, force=False, chapters=None, selection=None
+    work: Path,
+    *,
+    start=None,
+    end=None,
+    force=False,
+    chapters=None,
+    selection=None,
+    linked=False,
 ) -> Plan:
     """Freeze the source, destination and cost scope before the first request."""
+    from .story_review import BATCH_SIZE
+
     for bound in (start, end):
         if bound is not None and (
             type(bound) is not int or not 0 <= bound <= 999999999
@@ -115,18 +157,44 @@ def plan(
             raise Error("起止章号应为非负整数")
     if start is not None and end is not None and start > end:
         raise Error("起始章号不能大于结束章号")
-    if type(force) is not bool:
+    if type(force) is not bool or type(linked) is not bool:
         raise Error("重新分析选项无效")
     book_id = _book_id(work)
+    database_id = _database_id(work)
     completed = _progress(work)
+    saved, waiting, parts, revision = story_progress.snapshot(work, linked)
+    if selection is None:
+        # Keep CLI and automatic post-translation extraction on the active model.
+        destination = [config.get_protocol(), config.get_base_url()]
+        model = config.get_model()
+    else:
+        # The panel version also identifies a change of key or endpoint. No
+        # credentials are kept in the estimate, chapter checkpoints, or plan.
+        destination = ["profile", selection["profile_id"], selection["profile_version"]]
+        model = selection["model"]
+    policy = _hash(
+        json.dumps(
+            [
+                book_id,
+                *destination,
+                model,
+                _SYSTEM,
+                MAX_ROWS,
+                MAX_CHARS,
+                MAX_FACTS,
+                force,
+                linked,
+            ]
+        ).encode()
+    )
     numbers = sorted(
         int(m[1])
         for path in work.glob("*_origin.txt")
         if (m := re.fullmatch(r"(0|[1-9][0-9]{0,8})_origin\.txt", path.name))
     )
     scope = set(chapters) if chapters is not None else None
-    pending = {}
-    total = calls = characters = rows = 0
+    pending, resume, digests = {}, {}, {}
+    total = calls = characters = rows = cached = 0
     for number in numbers:
         if (
             start is not None
@@ -141,25 +209,28 @@ def plan(
         if not source.strip():
             continue
         total += 1
-        if not force and completed.get(str(number)) == digest:
+        digests[number] = digest
+        if saved.get(number) == digest and waiting.get(number):
+            resume[number] = waiting[number]
+        if not force and digest in (completed.get(str(number)), saved.get(number)):
             continue
         pending[number] = digest
+        cached += parts.get((number, _part_token(policy, digest, revision)), 0)
         for batch in chunks(source):
             calls += 1
             rows += len(batch)
             characters += sum(map(len, batch.values()))
-    if selection is None:
-        # Keep CLI and automatic post-translation extraction on the active model.
-        destination = [config.get_protocol(), config.get_base_url()]
-        model = config.get_model()
-    else:
-        # The panel version also identifies a change of key or endpoint. No
-        # credentials are kept in the estimate, chapter checkpoints, or plan.
-        destination = ["profile", selection["profile_id"], selection["profile_version"]]
-        model = selection["model"]
     version = _hash(
         json.dumps(
-            [book_id, *destination, model, _SYSTEM, force, pending, calls]
+            [
+                policy,
+                database_id,
+                digests,
+                pending,
+                resume,
+                calls,
+                [start, end] if linked else None,
+            ]
         ).encode()
     )
     return Plan(
@@ -172,6 +243,14 @@ def plan(
             "total": total,
             "skipped": total - len(pending),
             "chapters": len(pending),
+            "resume_chapters": len(resume),
+            "resume_drafts": sum(map(len, resume.values())),
+            "resume_calls": sum(
+                math.ceil(len(ids) / BATCH_SIZE) for ids in resume.values()
+            ),
+            # Prior context may change before a chapter starts. Keep the upper
+            # bound for the full chapter, even if some parts can be reused.
+            "cached_calls": cached,
             "characters": characters,
             "calls": calls,
             "max_calls": calls * story_tools.MAX_CALLS,
@@ -182,6 +261,10 @@ def plan(
             "input_tokens": characters + rows * 5 + calls * (len(_SYSTEM) + 20),
             "output_tokens": calls * 900,
         },
+        resume,
+        digests,
+        policy,
+        database_id,
     )
 
 
@@ -272,7 +355,7 @@ def _draft(item, chapter, batch, session):
     return draft
 
 
-def _extract(client, model, chapter, batch, usage, index):
+def _extract(client, model, chapter, batch, usage, index, *, shown=None):
     session = story_tools.Session(index)
     obj = story_tools.invoke(
         client,
@@ -284,6 +367,13 @@ def _extract(client, model, chapter, batch, usage, index):
         usage=usage,
         session=session,
     )
+    drafts = _drafts(obj, chapter, batch, session)
+    if shown is not None:
+        shown.update(session.shown)
+    return drafts
+
+
+def _drafts(obj, chapter, batch, session):
     facts = obj.get("facts")
     if not isinstance(facts, list):
         raise Error("模型未返回 facts 数组")
@@ -301,50 +391,172 @@ def _extract(client, model, chapter, batch, usage, index):
     return drafts
 
 
+class _Paused(storage.Conflict):
+    """The rest of the consented scope can still run."""
+
+
 def _check_source(task, number):
     if _book_id(task.work) != task.book_id:
         raise storage.Conflict("作品目录已变动，已停止分析")
-    digest, source = _source(task.work, number)
-    if digest != task.pending[number]:
-        raise storage.Conflict(f"第 {number} 章原文已修改，未写入该章草稿，请重新估算")
+    current = _database_id(task.work)
+    if task.database_id is not None and current != task.database_id:
+        raise storage.Conflict("剧情记忆文件已变动，已停止分析")
+    task.database_id = current
+    try:
+        digest, source = _source(task.work, number)
+    except (Error, OSError) as exc:
+        raise _Paused(f"第 {number} 章原文不可用") from exc
+    if digest != task.digests[number]:
+        raise _Paused(f"第 {number} 章原文已修改")
     return source
 
 
-def run(task: Plan, client, *, after_chapter=None) -> int:
-    from . import story
+def _cached_parts(work, number, token, index, batches):
+    parts = story_progress.load_parts(work, number, token)
+    if not parts:
+        return {}
+    available = {r["id"]: r for r in index.rows}
+    for history in index.history.values():
+        available.update((r["id"], r) for r in history)
+    # The SQLite revision alone cannot detect edits to prior source files.
+    validated = {}
+    for i, part in parts.items():
+        if not 0 <= i < len(batches) or not isinstance(part, dict):
+            continue
+        shown, drafts = part.get("shown"), part.get("drafts")
+        if (
+            not isinstance(shown, list)
+            or not isinstance(drafts, list)
+            or len(drafts) > MAX_FACTS
+        ):
+            continue
+        if not all(
+            isinstance(key, str)
+            and key in available
+            and story._fresh(work, available[key], index.cache)
+            for key in shown
+        ):
+            continue
+        session = story_tools.Session(index)
+        session.shown = {key: available[key] for key in shown}
+        if all(
+            isinstance(raw, dict) and _draft(raw, number, batches[i], session) == raw
+            for raw in drafts
+        ):
+            validated[i] = (drafts, session.shown)
+    return validated
 
-    usage = {}
-    added = 0
+
+def _analyze(task, number, source, client, usage, linked):
+    work, digest = task.work, task.pending[number]
+    parts = list(chunks(source))
+    with storage.locked():
+        _check_source(task, number)
+        with story._database(work) as db:
+            revision = story._settings(db)["version"]
+        index = story_tools.Index(work, number)
+        token = _part_token(task.policy, digest, revision)
+        cached = (
+            _cached_parts(work, number, token, index, parts) if len(parts) > 1 else {}
+        )
+    if cached:
+        print(f"第 {number} 章沿用 {len(cached)} 个已完成分段")
+    drafts, evidence = [], {}
+    for i, batch in enumerate(parts):
+        if i in cached:
+            result, shown = cached[i]
+        else:
+            shown = {}
+            index.cache.clear()
+            result = _extract(
+                client, task.estimate["model"], number, batch, usage, index, shown=shown
+            )
+            if i + 1 < len(parts):
+                with storage.locked():
+                    _check_source(task, number)
+                    story_progress.save_part(work, number, token, i, result, shown)
+                    task.database_id = _database_id(work)
+        drafts.extend(result)
+        evidence.update(shown)
+
+    def checkpoint(db, keys):
+        story_progress.complete(db, number, digest, keys if linked else [])
+        story_dependencies.record(work, db, number, digest, evidence, source)
+
+    inserted = []
+    with storage.locked():
+        _check_source(task, number)
+        completed = _progress(work)
+        cache = {}
+        if any(not story._fresh(work, row, cache) for row in evidence.values()):
+            raise _Paused(f"第 {number} 章引用的前文已修改")
+        targets = {raw["target_id"] for raw in drafts if raw.get("target_id")}
+        if targets:
+            current = story_tools.Index(work, number).current
+            if any(
+                current.get(key) != index.current.get(key) or key not in current
+                for key in targets
+            ):
+                raise _Paused(f"第 {number} 章关联的原记忆已变动")
+        count = story.add_drafts(
+            work, drafts, inserted_ids=inserted, on_insert=checkpoint
+        )
+        task.database_id = _database_id(work)
+        completed[str(number)] = digest
+        text.write_text_atomic(str(work / PROGRESS), json.dumps(completed), mode=0o600)
+    print(f"第 {number} 章完成，新增 {count} 条待审草稿")
+    return count, inserted
+
+
+def _follow_up(task, number, inserted, after_chapter):
+    with storage.locked():
+        _check_source(task, number)
+        allowed = set(task.resume.get(number, [])) | set(inserted)
+        ids = story_progress.remaining(task.work, number, allowed)
+    if not ids:
+        return
+    if number in task.resume:
+        print(f"继续审核第 {number} 章，剩余 {len(ids)} 条")
     try:
-        for index, (number, digest) in enumerate(task.pending.items(), 1):
-            print(f"[{index}/{len(task.pending)}] 分析第 {number} 章")
-            source = _check_source(task, number)
-            index_tree = story_tools.Index(task.work, number)
-            drafts = []
-            for batch in chunks(source):
-                drafts.extend(
-                    _extract(
-                        client, task.estimate["model"], number, batch, usage, index_tree
+        after_chapter(number, ids)
+    except storage.Conflict:
+        # Distinguish a changed chapter from an unrelated hard failure.
+        _check_source(task, number)
+        raise
+    with storage.locked():
+        _check_source(task, number)
+        story_progress.reviewed(task.work, ids)
+
+
+def run(task: Plan, client, *, after_chapter=None) -> int:
+    usage, paused = {}, []
+    added = 0
+    numbers = sorted(task.pending.keys() | task.resume.keys())
+    try:
+        for index, number in enumerate(numbers, 1):
+            try:
+                source = _check_source(task, number)
+                inserted = []
+                if number in task.pending:
+                    print(f"[{index}/{len(numbers)}] 分析第 {number} 章")
+                    count, inserted = _analyze(
+                        task, number, source, client, usage, after_chapter is not None
                     )
-                )
-            inserted = []
-            with storage.locked():
-                _check_source(task, number)
-                completed = _progress(task.work)
-                opts = {"inserted_ids": inserted} if after_chapter else {}
-                count = story.add_drafts(task.work, drafts, **opts) if drafts else 0
-                completed[str(number)] = digest
-                text.write_text_atomic(
-                    str(task.work / PROGRESS), json.dumps(completed), mode=0o600
-                )
-            added += count
-            print(f"第 {number} 章完成，新增 {count} 条待审草稿")
-            if after_chapter and inserted:
-                # The checkpoint remains durable if the follow-up fails.
-                after_chapter(number, inserted)
+                    added += count
+                if after_chapter and (inserted or number in task.resume):
+                    _follow_up(task, number, inserted, after_chapter)
+            except _Paused as exc:
+                print(f"{exc}，已暂停此章，继续处理其余章节")
+                paused.append(number)
     finally:
         if usage:
             print("模型报告的用量", usage)
+    if paused:
+        suffix = " 等" if len(paused) > 12 else ""
+        chapters = "、".join(map(str, paused[:12]))
+        raise storage.Conflict(
+            f"第 {chapters}{suffix} 章因原文或关联记忆变化暂停，其余进度已保留，请重新估算"
+        )
     return added
 
 
