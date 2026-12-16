@@ -3,7 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ArrowRight, WandSparkles } from '@lucide/vue'
 import { fileData, notify, post, refreshWorks, request, useLoader, workPath } from '../api'
-import { coverGroups, initialChoice, modelStatus } from '../cover'
+import { coverGroups, initialChoice, inputCount, modelStatus, usageNotice } from '../cover'
+import { protocolInfo } from '../profiles'
 import { finished, job, running, startJob } from '../jobs'
 import CoverArt from '../components/CoverArt.vue'
 import CoverGallery from '../components/CoverGallery.vue'
@@ -45,8 +46,8 @@ const canGenerate = computed(() => hasDescription.value && !status('image').erro
 function group(kind) {
   return groups.value.find((g) => g.id === form.value.settings[kind].profile_id)
 }
-function status(kind) {
-  return modelStatus(group(kind), form.value.settings[kind], kind, references.value.length > 0)
+function status(kind, source) {
+  return modelStatus(group(kind), form.value.settings[kind], kind, inputCount(references.value, source))
 }
 const unsaved = computed(() => dirty.value || Object.values(notes.value).some((v) => v.trim()))
 function beforeExit(event) {
@@ -205,6 +206,8 @@ function launch(action, source) {
   write(async () => {
     const summary = action === 'summarize'
     const kind = summary ? 'summary' : 'image'
+    const validation = status(kind, source)
+    if (validation.error) throw new Error(validation.error)
     const choice = form.value.settings[kind]
     const service = group(kind)
     let sourceVersion, message
@@ -238,8 +241,13 @@ function launch(action, source) {
         ' 张和同内容原图 ' +
         (references.value.length - genres) +
         ' 张' +
-        (source ? '，以及所选底图和修改要求' : '') +
+        (source?.kind === 'content'
+          ? '（含所选底图），以及修改要求'
+          : source
+            ? '，以及所选底图和修改要求'
+            : '') +
         '。新图会保留在历史中，正式封面不变。'
+      if (protocolInfo(service.protocol).subscription) message += '实际生图模型由服务选择。'
     }
     if (
       !window.confirm(
@@ -250,7 +258,9 @@ function launch(action, source) {
           service.recipient +
           '\n\n' +
           message +
-          '\n\n服务方可能收取费用。确定发送并生成吗？',
+          '\n\n' +
+          usageNotice(service) +
+          '确定发送并生成吗？',
       )
     )
       return
@@ -340,7 +350,9 @@ function launch(action, source) {
             />
           </label>
           <small
-            >生成时会把整本原文发送给所选服务，可能产生费用。新结果会替换本书的总结和美术描述。</small
+            >生成时会把整本原文发送给所选服务。{{
+              usageNotice(group('summary'))
+            }}新结果会替换本书的总结和美术描述。</small
           >
           <div class="row wrap between actions">
             <button
@@ -373,7 +385,7 @@ function launch(action, source) {
             v-model="form.settings.image"
             kind="image"
             :groups="groups"
-            :has-images="!!references.length"
+            :image-count="references.length"
             :disabled="locked"
           />
           <label>
@@ -390,7 +402,7 @@ function launch(action, source) {
             />
           </label>
           <small v-if="!hasDescription" class="warn">请填写美术描述，或在第一步填写全书总结。</small>
-          <small v-else>将发送书名、总结、美术描述和全部参考图，服务方可能收取费用。</small>
+          <small v-else>将发送书名、总结、美术描述和全部参考图。{{ usageNotice(group('image')) }}</small>
           <div class="row">
             <button
               class="primary"
@@ -405,6 +417,7 @@ function launch(action, source) {
       <CoverGallery
         v-else
         :items="candidates"
+        :references="references"
         :groups="groups"
         :selected-id="record.selected_id"
         :busy="locked || running"

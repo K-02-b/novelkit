@@ -403,8 +403,8 @@ def suggest(work, number, body):
     if body.get("consent") is not True:
         raise Error("请确认将选中的中文原文发送给当前模型")
     source = _sample(work, number, body)[:SAMPLE_LIMIT]
-    if not config.get_api_key(required=False):
-        raise Error("请先在设置中配置模型 API Key")
+    if not config.model_configured():
+        raise Error("请先在设置中配置模型订阅或 API Key")
     params = {
         "model": config.get_model(),
         "messages": [

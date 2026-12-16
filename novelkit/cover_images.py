@@ -17,7 +17,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from . import llm
+from . import config, llm, subscriptions
 
 MAX_IMAGE = 20 * 1024 * 1024
 _EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
@@ -276,8 +276,8 @@ def _decode(data, api_key):
 
 def generate(
     *,
-    api_key: str,
-    base_url: str,
+    api_key: str = "",
+    base_url: str = "",
     protocol: str,
     model: str,
     prompt: str,
@@ -285,6 +285,15 @@ def generate(
     mode: str = "auto",
 ) -> bytes:
     """Request one image. Explicit modes: images, chat or responses."""
+    if config.is_subscription(protocol):
+        if mode != "auto":
+            raise Error("订阅配置组仅支持自动生图方式")
+        try:
+            return subscriptions.generate(
+                protocol=protocol, model=model, prompt=prompt, references=references
+            )
+        except subscriptions.Error as exc:
+            raise Error(str(exc)) from exc
     if not api_key or not model or not prompt:
         raise Error("请检查生图配置组的密钥、模型和提示词。")
     try:

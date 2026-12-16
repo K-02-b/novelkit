@@ -5,6 +5,8 @@ import { post, request, notify, useLoader } from '../api'
 import {
   PROTOCOLS,
   protocolInfo,
+  protocolChange,
+  connectionFields,
   inspectEndpoint,
   modelList,
   mergeDiscovered,
@@ -44,9 +46,12 @@ const discovery = shallowRef(null)
 const profile = computed(() => status.value?.profiles.find((group) => group.id === selected.value))
 const active = computed(() => selected.value === status.value?.active_id)
 const configured = computed(() => !!profile.value?.configured)
-const defaultModel = computed(() => status.value?.keys.API_MODEL.default || '')
-const defaultUrl = computed(() => status.value?.keys.API_BASE_URL.default || '')
 const activeProtocol = computed(() => protocolInfo(form.protocol))
+const subscription = computed(() => activeProtocol.value.subscription)
+const defaultModel = computed(
+  () => subscription.value?.defaultModel || status.value?.keys.API_MODEL.default || '',
+)
+const defaultUrl = computed(() => status.value?.keys.API_BASE_URL.default || '')
 const endpointPreview = computed(() => inspectEndpoint(form.base_url, form.protocol, defaultUrl.value))
 const newAddress = computed(
   () =>
@@ -56,10 +61,12 @@ const newAddress = computed(
 )
 const canDiscover = computed(
   () =>
-    endpointPreview.value.valid &&
-    (Boolean(form.api_key.trim()) || (configured.value && !newAddress.value)),
+    !!subscription.value ||
+    (endpointPreview.value.valid &&
+      (Boolean(form.api_key.trim()) || (configured.value && !newAddress.value))),
 )
-const models = computed(() => modelList(form.models, form.model))
+const selectedModel = computed(() => form.model || subscription.value?.defaultModel || '')
+const models = computed(() => modelList(form.models, selectedModel.value))
 const metadata = computed(() => {
   if (discovery.value) return discovery.value
   if (
@@ -197,6 +204,9 @@ function choose(event) {
   if (allow()) edit(event.target.value)
   else event.target.value = selected.value
 }
+function switchProtocol(protocol) {
+  Object.assign(form, protocolChange(form.protocol, protocol))
+}
 function message(text) {
   if (props.embedded) feedback.value = text
   else notify(text)
@@ -229,12 +239,7 @@ async function fetchModels(mode = 'manual') {
   } else {
     discovering.value = true
     discoverNote.value = mode === 'auto' ? '正在自动获取可用模型列表…' : '正在刷新模型列表…'
-    Object.assign(body, {
-      id: selected.value,
-      protocol: form.protocol,
-      base_url: form.base_url,
-      api_key: form.api_key.trim(),
-    })
+    Object.assign(body, { id: selected.value, ...connectionFields(form) })
   }
   try {
     const data = await request(endpoint + (verify ? '/verify' : '/models'), {
@@ -248,9 +253,19 @@ async function fetchModels(mode = 'manual') {
       return
     }
     const ids = data.models || []
-    const { added, list } = mergeDiscovered(manual, current, ids)
+    // Prefer an account model over the starter ID when a new subscription
+    // does not actually list that ID. Never replace a saved or manual choice.
+    const useCatalog =
+      subscription.value &&
+      !verify &&
+      profile.value?.protocol !== form.protocol &&
+      current === subscription.value.defaultModel &&
+      !manual &&
+      ids.length &&
+      !ids.includes(current)
+    const { added, list } = mergeDiscovered(manual, useCatalog ? '' : current, ids)
     if (added) form.models = list
-    if (!verify && !current && ids.length) form.model = ids[0]
+    if (useCatalog || (!verify && !current && ids.length)) form.model = ids[0]
     discovery.value = {
       capabilities: data.capabilities,
       capabilities_source: data.capabilities_source,
@@ -265,7 +280,7 @@ async function fetchModels(mode = 'manual') {
       discoverNote.value = ids.length
         ? `已获取 ${ids.length} 个模型（新增 ${added} 个）。` +
           (capabilitiesDirty.value ? '保存后将更新模型能力。' : '')
-        : '接口返回空模型列表，请手动输入模型 ID。'
+        : data.message || '未获取到可用模型，请手动输入模型 ID。'
     }
   } catch (e) {
     if (controller.signal.aborted) return
@@ -284,7 +299,7 @@ async function fetchModels(mode = 'manual') {
 const connection = [() => form.base_url, () => form.api_key, () => form.protocol]
 watch(connection, resetDiscovery, { flush: 'sync' })
 watch(connection, () => {
-  if (pending.value || form.model.trim() || form.models.trim()) return
+  if (subscription.value || pending.value || form.model.trim() || form.models.trim()) return
   if (!form.base_url.trim() || !endpointPreview.value.valid) return
   if (form.api_key.trim().length < 6 && (!configured.value || newAddress.value)) return
   autoFetchTimer = setTimeout(() => {
@@ -324,7 +339,7 @@ function save() {
     feedback.value = endpointPreview.value.warning
     return
   }
-  if ((!configured.value || newAddress.value) && !form.api_key.trim()) {
+  if (!subscription.value && (!configured.value || newAddress.value) && !form.api_key.trim()) {
     details.value.open = true
     feedback.value = '请填写这个服务的 API Key。'
     return
@@ -337,18 +352,17 @@ function save() {
   write({
     action: 'save_profile',
     name: form.name,
-    protocol: form.protocol,
-    base_url: form.base_url,
-    model: form.model,
+    ...connectionFields(form),
+    model: selectedModel.value,
     models: models.value,
     capabilities: capabilities.value,
     capabilities_source: metadata.value?.capabilities_source || '',
-    api_key: form.api_key.trim(),
     activate: active.value || activate.value,
   })
 }
 function drop() {
-  if (!confirm('删除配置组「' + profile.value.name + '」及其密钥和模型列表？')) return
+  const removal = subscription.value ? '及其模型列表？不会退出订阅账号。' : '及其密钥和模型列表？'
+  if (!confirm('删除配置组「' + profile.value.name + '」' + removal)) return
   write({ action: 'delete_profile' })
 }
 </script>
@@ -362,8 +376,11 @@ function drop() {
     autocomplete="off"
   >
     <div v-if="!embedded" class="row between wrap">
-      <h2 class="row"><KeyRound />模型 API</h2>
-      <span class="badge" :class="{ positive: configured && !newAddress }">
+      <h2 class="row"><KeyRound />模型服务</h2>
+      <span v-if="subscription" class="badge">{{
+        profile?.protocol === form.protocol ? '已保存订阅组' : '使用订阅'
+      }}</span>
+      <span v-else class="badge" :class="{ positive: configured && !newAddress }">
         <Check v-if="configured && !newAddress" />{{
           configured && !newAddress ? '已配置密钥' : '待填写密钥'
         }}
@@ -393,10 +410,14 @@ function drop() {
           />
         </label>
       </div>
-      <p v-if="configured || models.length" class="model-capabilities quiet">
+      <p v-if="!subscription && (configured || models.length)" class="model-capabilities quiet">
         {{ capabilitySummary(capabilities[form.model || defaultModel]) }}
       </p>
-      <p v-if="configured" class="quiet">
+      <p v-if="subscription" class="quiet">
+        {{ activeProtocol.label }} 使用面板所在机器的登录状态。请用运行面板的同一用户执行
+        <code>{{ subscription.login }}</code>。
+      </p>
+      <p v-else-if="configured && !protocolInfo(profile.protocol).subscription" class="quiet">
         {{ active && !newAddress ? '服务地址' : '启用后将使用' }} · {{ activeProtocol.label }} ·
         {{ endpointPreview.normalized || form.base_url || defaultUrl }}
       </p>
@@ -415,14 +436,24 @@ function drop() {
           </label>
           <label
             >接口协议 / 请求方式
-            <select aria-label="接口协议" v-model="form.protocol">
+            <select
+              aria-label="接口协议"
+              :value="form.protocol"
+              @change="switchProtocol($event.target.value)"
+            >
               <option v-for="p in PROTOCOLS" :key="p.id" :value="p.id">
                 {{ p.label }}
               </option>
             </select>
           </label>
-          <p class="quiet">{{ activeProtocol.hint }}</p>
-          <label
+          <p
+            v-if="subscription && configured && !protocolInfo(profile.protocol).subscription"
+            class="warn"
+          >
+            保存后将移除此组原有的服务地址和密钥。如需保留，请新建配置组。
+          </p>
+          <p v-if="activeProtocol.hint" class="quiet">{{ activeProtocol.hint }}</p>
+          <label v-if="!subscription"
             >API 地址
             <input
               type="text"
@@ -451,7 +482,7 @@ function drop() {
               >一键修正为 {{ endpointPreview.suggestion }}</a
             >
           </p>
-          <label
+          <label v-if="!subscription"
             >API Key
             <input
               type="password"
@@ -463,7 +494,7 @@ function drop() {
               :placeholder="configured && !newAddress ? '留空保留此组密钥' : '请输入该服务的 API Key'"
             />
           </label>
-          <p v-if="newAddress" class="warn">服务地址已更改，请重新填写对应的密钥。</p>
+          <p v-if="newAddress && !subscription" class="warn">服务地址已更改，请重新填写对应的密钥。</p>
           <label
             >模型 ID
             <ModelCombobox
@@ -476,7 +507,7 @@ function drop() {
               commit-on-input
             />
           </label>
-          <div v-if="active || changed || !configured" class="row wrap tight">
+          <div v-if="subscription || active || changed || !configured" class="row wrap tight">
             <button
               type="button"
               class="small"
@@ -487,7 +518,8 @@ function drop() {
                 discovering ? '获取模型列表中…' : '刷新模型列表'
               }}
             </button>
-            <span class="quiet">填写地址与 Key 后将自动拉取，也可随时手动刷新</span>
+            <span v-if="subscription" class="quiet">刷新会检查登录状态，不消耗订阅额度。</span>
+            <span v-else class="quiet">填写地址与 Key 后将自动拉取，也可随时手动刷新</span>
           </div>
           <p v-if="discoverNote" class="quiet" role="status">{{ discoverNote }}</p>
           <label
@@ -500,7 +532,8 @@ function drop() {
               placeholder="每行一个模型 ID，可自动拉取或手动补充"
             />
           </label>
-          <p class="quiet">
+          <p v-if="subscription" class="quiet">可手动填写模型 ID，留空时使用 {{ defaultModel }}。</p>
+          <p v-else class="quiet">
             当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ activeProtocol.placeholder }} 和
             {{ defaultModel }}。
           </p>
@@ -525,12 +558,17 @@ function drop() {
           <button type="button" @click="fetchModels('verify')">
             <Plug />{{ pending === 'verify' ? '验证中…' : '验证连接' }}
           </button>
-          <span class="quiet">向当前服务请求模型列表</span>
+          <span class="quiet">{{
+            subscription ? '检查订阅登录状态，不消耗订阅额度。' : '向当前服务请求模型列表'
+          }}</span>
         </template>
       </div>
     </fieldset>
     <p class="quiet">
-      配置组保存在服务器上。所有设备和命令行共用当前组，翻译与审校会向该服务发送相关正文。
+      配置组保存在服务器上。所有设备和命令行共用当前组，翻译与审校会向该服务发送相关正文。<template
+        v-if="subscription"
+        >调用模型会消耗订阅额度。</template
+      >
     </p>
   </form>
 </template>

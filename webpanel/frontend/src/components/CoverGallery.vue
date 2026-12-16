@@ -2,11 +2,12 @@
 import { computed, ref } from 'vue'
 import { Download, Check, Image, WandSparkles } from '@lucide/vue'
 import CoverModel from './CoverModel.vue'
-import { modelStatus } from '../cover'
+import { inputCount, modelStatus, usageNotice } from '../cover'
 
 const props = defineProps({
   items: Array,
   groups: Array,
+  references: Array,
   selectedId: String,
   busy: Boolean,
   locked: Boolean,
@@ -24,14 +25,9 @@ const compare = ref('')
 const original = computed(
   () => originals.value.find((a) => a.id === compare.value) || originals.value[0],
 )
-const status = computed(() =>
-  modelStatus(
-    props.groups.find((g) => g.id === choice.value.profile_id),
-    choice.value,
-    'image',
-    true,
-  ),
-)
+const group = computed(() => props.groups.find((g) => g.id === choice.value.profile_id))
+const count = computed(() => inputCount(props.references, candidate.value))
+const status = computed(() => modelStatus(group.value, choice.value, 'image', count.value))
 const base = computed(() => props.items.find((a) => a.id === candidate.value?.source_id))
 function name(asset) {
   if (asset.kind === 'content') return '原图 · ' + asset.name
@@ -117,7 +113,13 @@ function name(asset) {
             name(candidate)
           }}」为底图，连同总结、美术描述和所有参考图一起发送。新图单独保存。</small
         >
-        <CoverModel v-model="choice" kind="image" :groups="groups" has-images :disabled="busy" />
+        <CoverModel
+          v-model="choice"
+          kind="image"
+          :groups="groups"
+          :image-count="count"
+          :disabled="busy"
+        />
         <label
           >修改要求
           <textarea
@@ -130,7 +132,7 @@ function name(asset) {
           />
         </label>
         <div class="row wrap between tight">
-          <small>生图服务可能收取费用。</small>
+          <small>{{ usageNotice(group) }}</small>
           <button
             class="primary"
             :disabled="busy || !!status.error || !notes[current]?.trim()"

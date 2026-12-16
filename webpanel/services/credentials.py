@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from novelkit import storage
+from novelkit import config, storage, subscriptions
 from novelkit import text as nktext
 
 from . import profiles
@@ -46,13 +46,11 @@ PLAINTEXT_KEYS = {API_BASE_URL, API_MODEL, API_PROTOCOL}
 
 
 def _optional_default(key: str) -> str:
-    from novelkit import config as nkconfig
-
     if key == API_BASE_URL:
-        return nkconfig.DEFAULT_BASE_URL
+        return config.DEFAULT_BASE_URL
     if key == API_PROTOCOL:
-        return nkconfig.DEFAULT_PROTOCOL
-    return nkconfig.DEFAULT_MODEL
+        return config.DEFAULT_PROTOCOL
+    return config.DEFAULT_MODEL
 
 
 def _read_env() -> str:
@@ -65,7 +63,9 @@ def _read_env() -> str:
 def _env_value(text: str, key: str) -> str:
     # 注意用 [ \t] 而不是 \s：\s 会匹配换行，导致**值为空时把下一行吞进来**
     # （`API_BASE_URL=` 后面若紧跟 `API_MODEL=`，旧正则会把 "API_MODEL=" 当成前者的值）。
-    pattern = re.compile(rf"^[ \t]*{re.escape(key)}[ \t]*=[ \t]*(.*)$", re.MULTILINE)
+    pattern = re.compile(
+        rf"^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=[ \t]*(.*)$", re.MULTILINE
+    )
     match = pattern.search(text)
     if not match:
         return ""
@@ -89,6 +89,16 @@ def _groups(text):
 
 
 @storage.locked()
+def _snapshot(version, group_id=None):
+    """Capture one consistent target, releasing the lock before any I/O to a provider."""
+    active, groups = _groups(_read_env())
+    if version is not None and profiles.public(active, groups)["version"] != version:
+        raise storage.Conflict("配置组已更新，请刷新后再试")
+    key = str(group_id or "").strip() or active
+    return next((row for row in groups if row["id"] == key), None)
+
+
+@storage.locked()
 def status() -> dict[str, Any]:
     """只返回"有没有配置"，绝不返回值本身（可公开项除外）。"""
     text = _read_env()
@@ -96,18 +106,26 @@ def status() -> dict[str, Any]:
         active, groups = _groups(text)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
+    current = next(row for row in groups if row["id"] == active)
+    subscription = config.is_subscription(current["protocol"])
     info: dict[str, Any] = {}
     for key, description in REQUIRED_KEYS.items():
-        raw = os.environ.get(key, _env_value(text, key))
+        raw = current["api_key"]
         info[key] = {
             "configured": bool(raw),
             "length": len(raw),
             "description": description,
         }
+        if subscription:
+            info[key]["optional"] = True
 
     # 可选项：base_url / model 不是密钥，直接把当前值回显，方便在面板里改。
     for key, description in OPTIONAL_KEYS.items():
         raw = (os.environ.get(key, _env_value(text, key)) or "").strip()
+        if subscription and key == API_BASE_URL:
+            raw = ""
+        if subscription and key == API_MODEL:
+            raw = current["model"]
         info[key] = {
             "configured": bool(raw),
             "length": len(raw),
@@ -136,7 +154,8 @@ def status() -> dict[str, Any]:
         **profiles.public(active, groups),
         # 只统计**必填**项：新增的可选项（地址/模型）留空时用内置默认，
         # 不应该把"全部已配置"拖成 false。
-        "all_set": all(info[key]["configured"] for key in REQUIRED_KEYS),
+        "all_set": subscription
+        or all(info[key]["configured"] for key in REQUIRED_KEYS),
     }
 
 
@@ -193,6 +212,34 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
     if any(any(c in value for c in "\r\n\x00") for value in updates.values()):
         return {"ok": False, "error": "配置项必须是单行文本"}
 
+    # 旧版单组写入也必须清除不再适用的凭据，避免切回 API 时复用残留值。
+    try:
+        _, groups = _groups(original)
+        current = groups[0]
+        protocol = profiles._protocol(updates.get(API_PROTOCOL, current["protocol"]))
+        if config.is_subscription(protocol):
+            profiles.reject_api_fields(payload)
+            model = updates.get(
+                API_MODEL, current["model"] if current["protocol"] == protocol else ""
+            )
+            updates.update(
+                {
+                    API_KEY: "",
+                    API_BASE_URL: "",
+                    API_PROTOCOL: protocol,
+                    API_MODEL: subscriptions.validate_model(
+                        model or config.default_model(protocol)
+                    ),
+                }
+            )
+        elif config.is_subscription(current["protocol"]):
+            if not updates.get(API_KEY):
+                raise ValueError("切换到 API 接口时请提供新密钥")
+            updates.setdefault(API_BASE_URL, "")
+            updates.setdefault(API_MODEL, "")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
     # dry-run：只解析并报告会改动哪些键，绝不碰磁盘。
     # 这样测试/预览凭据解析时不会意外覆盖真实 .env。
     if payload.get("dry_run"):
@@ -206,12 +253,11 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
 
     # 首次保存配置组前，旧版客户端也不能把原来的密钥带到另一个服务。
     if API_KEY not in updates and (API_BASE_URL in updates or API_PROTOCOL in updates):
-        _, groups = _groups(original)
         try:
             profiles.retained_key(
-                groups[0],
-                updates.get(API_BASE_URL, groups[0]["base_url"]),
-                updates.get(API_PROTOCOL, groups[0]["protocol"]),
+                current,
+                updates.get(API_BASE_URL, current["base_url"]),
+                protocol,
             )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
@@ -226,7 +272,7 @@ def _write(original, updates, comment=None):
         lines.append(comment)
     for index, line in enumerate(lines):
         for key, value in updates.items():
-            if re.match(rf"^[ \t]*{re.escape(key)}[ \t]*=", line):
+            if re.match(rf"^[ \t]*(?:export[ \t]+)?{re.escape(key)}[ \t]*=", line):
                 lines[index] = f"{key}={value}"
                 written.append(key)
                 break
@@ -275,20 +321,45 @@ def _model_catalog(client, api_key):
     return profiles.catalog(response, api_key)
 
 
+def _subscription_catalog(protocol, model=None):
+    """Discover or verify with the local CLI, outside the configuration lock."""
+    try:
+        models, capabilities = profiles.catalog(subscriptions.catalog(protocol), "")
+    except subscriptions.Error as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception:  # noqa: BLE001 — CLI diagnostics can contain private details
+        return {"ok": False, "error": "获取订阅模型失败，请检查本机客户端和登录状态"}
+    result = {
+        "ok": True,
+        "models": models,
+        "count": len(models),
+        "capabilities": capabilities,
+        "capabilities_source": profiles.capability_source(protocol, ""),
+        "protocol": protocol,
+        "base_url": "",
+    }
+    if model:
+        result.update(model=model, message="已读取本机订阅模型列表")
+    return result
+
+
 def verify_model_api(version=None) -> dict[str, Any]:
-    """用当前配置向模型服务发一次最小请求，判断 API Key / 地址是否可用。"""
-    from novelkit import config as nkconfig
+    """用当前配置读取模型列表；本机订阅不使用 HTTP 客户端。"""
     from novelkit import llm as nkllm
 
-    with storage.locked():
-        if version is not None and status().get("version") != version:
-            raise storage.Conflict("配置组已切换，请刷新后再验证")
-        api_key = nkconfig.get_api_key(required=False)
-        if not api_key:
-            return {"ok": False, "error": ".env 里还没有配置 API_KEY"}
-        base_url = nkconfig.get_base_url()
-        model = nkconfig.get_model()
-        protocol = nkconfig.get_protocol()
+    try:
+        group = _snapshot(version)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    protocol = group["protocol"]
+    model = group["model"] or config.default_model(protocol)
+    if config.is_subscription(protocol):
+        return _subscription_catalog(protocol, model)
+    api_key = group["api_key"]
+    if not api_key:
+        return {"ok": False, "error": ".env 里还没有配置 API_KEY"}
+    base_url = group["base_url"] or config.default_base_url(protocol)
 
     try:
         client = nkllm.create_client(
@@ -333,7 +404,13 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
 
     payload = payload or {}
     try:
-        protocol = profiles._protocol(payload.get("protocol"))
+        target = _snapshot(payload.get("version"), payload.get("id"))
+        protocol = profiles._protocol(
+            payload.get("protocol") or (target or {}).get("protocol")
+        )
+        if config.is_subscription(protocol):
+            profiles.reject_api_fields(payload)
+            return _subscription_catalog(protocol)
         raw_url = profiles._url(payload.get("base_url", ""))
         secret = (
             profiles._field(payload.get("api_key", ""), 4096, "API Key")
@@ -342,24 +419,12 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
         )
         if secret:
             secret = profiles._token(secret, 4096, "API Key")
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-
-    if not secret:
-        group_id = str(payload.get("id") or "").strip()
-        with storage.locked():
-            if payload.get("version") is not None and status().get("version") != payload.get(
-                "version"
-            ):
-                raise storage.Conflict("配置组已更新，请刷新后再试")
-            active, groups = _groups(_read_env())
-            target = next((g for g in groups if g["id"] == (group_id or active)), None)
+        else:
             if not target or not target.get("api_key"):
                 return {"ok": False, "error": "请先填写 API Key 再获取模型列表"}
-            try:
-                secret = profiles.retained_key(target, raw_url, protocol)
-            except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+            secret = profiles.retained_key(target, raw_url, protocol)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
 
     effective_base = nkllm.resolve_base_url(raw_url, protocol)
 

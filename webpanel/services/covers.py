@@ -22,11 +22,11 @@ def _profile(choice, *, version=None):
         raise storage.Conflict("模型配置已变更，请刷新页面核对配置组后再试")
     group = next((g for g in groups if g["id"] == choice.get("profile_id")), None)
     model = choice.get("model")
-    if not group or not group["api_key"]:
-        raise Error("请先选择带有密钥的配置组")
+    if not group or not (config.is_subscription(group["protocol"]) or group["api_key"]):
+        raise Error("请先选择已配置的模型服务")
     if not model or model not in [
         *group["models"],
-        group["model"] or config.DEFAULT_MODEL,
+        group["model"] or config.default_model(group["protocol"]),
     ]:
         raise Error("请选择该配置组中已保存的模型")
     return group, group.get("capabilities", {}).get(model, {})
@@ -126,6 +126,8 @@ def _start(work, data, body):
             "base_url": llm.resolve_base_url(group["base_url"], protocol),
         },
     }
+    if config.is_subscription(protocol):
+        task["client"] = {"protocol": protocol}
     if summary:
         if cap.get("text_input") is False or cap.get("text_output") is False:
             raise Error("总结模型需要支持文本输入和输出")
@@ -151,14 +153,20 @@ def _start(work, data, body):
         mode = choice["mode"]
         if protocol == "anthropic_messages":
             raise Error("该协议不支持生图，请更换配置组")
-        tool = mode == "responses" or (
-            mode == "auto" and protocol == "openai_responses"
+        tool = (
+            config.is_subscription(protocol)
+            or mode == "responses"
+            or (mode == "auto" and protocol == "openai_responses")
         )
         if not tool and cap.get("image_output") is False:
             raise Error("模型不支持直接输出图片，请检查生图方式")
         refs = {a["id"] for a in data["assets"] if a["kind"] != "generated"}
         if source:
             refs.add(source)
+        if config.is_subscription(protocol) and mode != "auto":
+            raise Error("订阅配置组仅支持自动生图方式")
+        if protocol == "agy" and len(refs) > 3:
+            raise Error("agy 的参考图与修改底图合计不能超过 3 张")
         if refs and cap.get("image_input") is False:
             raise Error("该模型不支持图片输入，请更换模型或移除参考图")
         task.update(mode=mode, instruction=notes, source_id=source)

@@ -36,7 +36,7 @@ defineExpose({ ensure })
         <h2 id="model-title">先配置模型，再使用 AI</h2>
         <button class="ghost icon" aria-label="关闭模型配置" @click="close()"><X /></button>
       </div>
-      <p class="quiet">还没有配置 API Key。保存后将返回当前页面，保留你的选择，不会自动调用模型。</p>
+      <p class="quiet">可使用订阅或 API 服务。保存后会回到当前页面，保留你的选择，不会自动调用模型。</p>
       <ModelForm ref="form" embedded @saved="close(true)" />
     </div>
   </dialog>

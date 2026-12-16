@@ -36,11 +36,13 @@ SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_PROTOCOL = "openai_chat"
+SUBSCRIPTION_MODELS = {"agy": "gemini-4-hydrogen-low", "codex": "gpt-5.4"}
 VALID_PROTOCOLS = (
     "openai_chat",
     "openai_responses",
     "anthropic_messages",
     "dashscope",
+    *SUBSCRIPTION_MODELS,
 )
 
 # .env 里的键名：面板「模型配置」写这些键，命令行与面板都读同一份配置
@@ -116,8 +118,23 @@ def get_api_key(required: bool = True) -> Optional[str]:
     return None
 
 
+def is_subscription(protocol: str) -> bool:
+    return protocol in SUBSCRIPTION_MODELS
+
+
+def default_model(protocol: str) -> str:
+    return SUBSCRIPTION_MODELS.get(protocol, DEFAULT_MODEL)
+
+
+def model_configured() -> bool:
+    """Login is checked by the CLI at request time, never by reading a token."""
+    return is_subscription(get_protocol()) or bool(get_api_key(required=False))
+
+
 def default_base_url(protocol: str) -> str:
     """Protocol defaults never inherit the address of another active profile."""
+    if is_subscription(protocol):
+        return ""
     return {
         "anthropic_messages": "https://api.anthropic.com/v1",
         "dashscope": "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -127,12 +144,15 @@ def default_base_url(protocol: str) -> str:
 
 def get_base_url(default: Optional[str] = None) -> str:
     """API 地址：.env 的 API_BASE_URL 优先，其次内置默认。"""
-    return (get_env(ENV_BASE_URL) or "").strip() or (default or default_base_url(get_protocol()))
+    protocol = get_protocol()
+    if is_subscription(protocol):
+        return ""
+    return (get_env(ENV_BASE_URL) or "").strip() or (default or default_base_url(protocol))
 
 
 def get_model(default: Optional[str] = None) -> str:
     """模型 ID：.env 的 API_MODEL 优先，其次内置默认。"""
-    return (get_env(ENV_MODEL) or "").strip() or (default or DEFAULT_MODEL)
+    return (get_env(ENV_MODEL) or "").strip() or (default or default_model(get_protocol()))
 
 
 def get_protocol(default: Optional[str] = None) -> str:

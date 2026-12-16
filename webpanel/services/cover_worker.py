@@ -7,7 +7,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 
-from novelkit import cover_images, cover_summary, llm, storage
+from novelkit import cover_images, cover_summary, llm, storage, subscriptions
 from novelkit import cover_store as store
 
 
@@ -81,7 +81,7 @@ def run(task):
             max_output_tokens=task["max_output_tokens"],
             version=task["source_version"],
         )
-    key = task["client"]["api_key"]
+    key = task["client"].get("api_key", "")
     if len(key) >= 8 and any(key in result[k] for k in ("summary", "brief")):
         raise store.Error("总结结果含敏感信息，未保存")
     with storage.locked():
@@ -102,6 +102,7 @@ def main():
         run(json.load(sys.stdin.buffer))
         return 0
     except (
+        subscriptions.Error,
         storage.Conflict,
         store.Error,
         cover_images.Error,
