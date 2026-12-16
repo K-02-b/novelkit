@@ -104,6 +104,28 @@ def run(page, root, base, model):
         assert response.ok
         return response.json()
 
+    def combo_menu(target_page=page):
+        return target_page.get_by_role("listbox", name="当前模型选项")
+
+    def pick_model(value, *, target_page=page, target_input=None, search_text=None):
+        inp = target_input or target_page.get_by_label("当前模型", exact=True)
+        inp.click()
+        menu = combo_menu(target_page)
+        expect(menu).to_be_visible()
+        if search_text is not None:
+            inp.fill(search_text)
+        menu.locator(f'[role="option"][data-value="{value}"]').click()
+        expect(inp).to_have_value(value)
+
+    def combo_has(value, count=1, *, target_page=page, target_input=None):
+        inp = target_input or target_page.get_by_label("当前模型", exact=True)
+        inp.click()
+        menu = combo_menu(target_page)
+        expect(menu).to_be_visible()
+        expect(menu.locator(f'[role="option"][data-value="{value}"]')).to_have_count(count)
+        inp.press("Escape")
+        expect(menu).to_have_count(0)
+
     page.goto(base)
     page.locator("input[name=token]").fill(TOKEN)
     button("进入面板").click()
@@ -121,9 +143,17 @@ def run(page, root, base, model):
     assert not model.received
     assert status()["keys"]["API_BASE_URL"]["value"] == model_url("draft")
     submit("验证连接", verify=True)
-    expect(models.locator("option[value=draft-long]")).to_have_count(1)
-    expect(models.locator("option[value=draft-quick]")).to_have_count(1)
-    models.select_option("draft-long")
+    # Initial focus shows all models; case-insensitive substring filters and highlights
+    models.click()
+    expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
+    expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(1)
+    models.fill("LONG")
+    expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
+    expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(0)
+    expect(combo_menu().locator("mark")).to_have_text("long")
+    # Pick via click and save
+    combo_menu().locator('[role="option"][data-value="draft-long"]').click()
+    expect(models).to_have_value("draft-long")
     submit("保存更改")
     assert model.received == [("/draft/v1/models", True)]
     print("PASS model discovery, deduplication and key isolation during initial setup")
@@ -137,8 +167,8 @@ def run(page, root, base, model):
     page.reload()
     expect(groups).to_have_value(second)
     expect(models).to_have_value("proof-quick")
-    expect(models.locator("option[value=proof-narrative]")).to_have_count(1)
-    expect(models.locator("option[value=draft-long]")).to_have_count(0)
+    combo_has("proof-narrative", 1)
+    combo_has("draft-long", 0)
     expect(password).to_have_value("")
     expect(form.get_by_role("button")).to_have_count(1)
     layouts()
@@ -215,13 +245,13 @@ def run(page, root, base, model):
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(groups).to_have_value(second)
         expect(models).to_have_value("proof-quick")
-        expect(models.locator("option[value=proof-dialogue]")).to_have_count(1)
-        expect(models.locator("option[value=draft-long]")).to_have_count(0)
+        combo_has("proof-dialogue", 1)
+        combo_has("draft-long", 0)
         expect(password).to_have_value("")
         no_keys(page.content())
         print("PASS desktop refocus picks up the phone's active group and model list")
 
-        models.select_option("proof-dialogue")
+        pick_model("proof-dialogue", search_text="dial")
         expect(button("保存更改")).to_be_visible()
         old_version = status()["version"]
         activate_on_phone(first)
@@ -292,6 +322,55 @@ def run(page, root, base, model):
     expect(groups.locator(f'option[value="{second}"]')).to_have_count(0)
     expect(models).to_have_value("draft-long")
     assert [p["id"] for p in status()["profiles"]] == [first]
+
+    # Verify protocol guidance, DashScope URL normalization fix, and auto model discovery before save
+    groups.select_option("")
+    expand()
+    label("配置组名称").fill("阿里云测试")
+    label("API 地址").fill("https://dashscope.aliyuncs.com/api/v1")
+    expect(page.get_by_text("检测到阿里云 DashScope 原生地址")).to_be_visible()
+    page.get_by_text("一键修正为 https://dashscope.aliyuncs.com/compatible-mode/v1").click()
+    expect(label("API 地址")).to_have_value("https://dashscope.aliyuncs.com/compatible-mode/v1")
+    expect(label("接口协议")).to_have_value("dashscope")
+    expect(page.get_by_text("POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")).to_be_visible()
+
+    # Auto-fetch models when Base URL + API Key are entered with empty Model ID
+    label("接口协议").select_option("openai_chat")
+    label("API 地址").fill(model_url("proof"))
+    password.fill(KEYS["proof"])
+    expect(models).to_have_value("proof-quick")
+    combo_has("proof-long", 1)
+    combo_has("proof-quick", 1)
+    assert model.received[-1] == ("/proof/v1/models", True)
+
+    # Clear button (×), keyboard ArrowDown/Enter selection, Escape/blur restore, and custom model fallback
+    models.click()
+    form.locator('[aria-label="清空模型搜索"]').first.click()
+    expect(models).to_have_value("")
+    models.press("ArrowDown")
+    models.press("Enter")
+    expect(models).to_have_value("proof-long")
+    # Typing an unmatched substring shows "无匹配模型" + "使用自定义模型" and supports Enter selection
+    models.click()
+    models.fill("my-custom-qwen")
+    expect(combo_menu().get_by_text("无匹配模型")).to_be_visible()
+    expect(combo_menu().get_by_text("使用自定义模型：my-custom-qwen")).to_be_visible()
+    models.press("Enter")
+    expect(models).to_have_value("my-custom-qwen")
+    # Clearing then clicking outside restores previous selected model
+    models.click()
+    form.locator('[aria-label="清空模型搜索"]').first.click()
+    expect(models).to_have_value("")
+    page.locator("h2").first.click()
+    expect(models).to_have_value("my-custom-qwen")
+    # Verify 390px mobile viewport has no horizontal overflow with combobox dropdown open
+    page.set_viewport_size({"width": 390, "height": 844})
+    models.click()
+    expect(combo_menu()).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    models.press("Escape")
+    page.set_viewport_size({"width": 1360, "height": 840})
+
     assert not errors, errors
     print(
         "PASS real translation subprocess uses selected model and key, deletion leaves active profile intact"

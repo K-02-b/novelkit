@@ -106,7 +106,9 @@ def probe(url: str, *, timeout: float = 0.35) -> bool:
     否则调用方得先自己补 schema，容易漏。
     """
     url = (url or "").strip()
-    if url and "://" not in url:
+    if not url:
+        return False
+    if "://" not in url:
         url = "http://" + url
     try:
         parsed = urlparse(url)

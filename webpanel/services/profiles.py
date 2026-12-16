@@ -74,12 +74,22 @@ def _models(values, selected):
     return ids
 
 
+def _protocol(value):
+    raw = _field(value or config.DEFAULT_PROTOCOL, 32, "接口协议").lower()
+    if not raw:
+        return config.DEFAULT_PROTOCOL
+    if raw not in config.VALID_PROTOCOLS:
+        raise ValueError("不支持的接口协议，请重新选择")
+    return raw
+
+
 def _profile(raw):
     key = _token(raw.get("api_key", ""), 4096, "API Key")
     model = _token(raw.get("model", ""), 256, "模型 ID")
     return {
         "id": _field(raw["id"], 32, "配置组编号", required=True),
         "name": _field(raw["name"], 48, "配置组名称", required=True),
+        "protocol": _protocol(raw.get("protocol")),
         "base_url": _url(raw.get("base_url", "")),
         "model": model,
         "models": _models(raw.get("models", []), model),
@@ -96,6 +106,7 @@ def read(text, current):
             {
                 "id": "default",
                 "name": "默认配置",
+                "protocol": _protocol(current.get("protocol")),
                 "models": [current["model"]] if current["model"] else [],
                 **current,
             }
@@ -134,6 +145,7 @@ def public(active, groups):
             {
                 "id": row["id"],
                 "name": row["name"],
+                "protocol": row.get("protocol") or config.DEFAULT_PROTOCOL,
                 "model": row["model"],
                 "base_url": row["base_url"],
                 "models": row["models"],

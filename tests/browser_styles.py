@@ -84,7 +84,10 @@ def run(page, root, base, model):
     page.reload()
     expect(button("补充语气线索")).to_be_visible()
     sizes("legacy")
-    button("补充语气线索").click()
+    # The button changes its label as soon as saving begins, before the write completes.
+    with page.expect_response(lambda r: '/api/styles/' in r.url and r.request.method == 'POST') as saved:
+        button("补充语气线索").click()
+    assert saved.value.ok
     expect(button("补充语气线索")).to_have_count(0)
     updated = json.loads(manifest.read_text(encoding="utf-8"))
     assert all("tones" in item for item in updated["chapters"])

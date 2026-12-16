@@ -731,6 +731,12 @@ def api_credentials_verify(handler, match, body, query) -> None:
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
+def api_credentials_models(handler, match, body, query) -> None:
+    """按表单当前协议、地址与密钥拉取可用模型列表。"""
+    result = creds_service.discover_models(body or {})
+    _json_response(handler, result, 200 if result.get("ok") else 400)
+
+
 def api_styles(handler, match, body, query) -> None:
     root = library.workspace_root()
     if handler.command == "GET":
@@ -969,6 +975,7 @@ ROUTES: List[Route] = [
     ("GET", re.compile(r"^/api/settings/credentials$"), api_credentials),
     ("POST", re.compile(r"^/api/settings/credentials$"), api_credentials_save),
     ("POST", re.compile(r"^/api/settings/credentials/verify$"), api_credentials_verify),
+    ("POST", re.compile(r"^/api/settings/credentials/models$"), api_credentials_models),
     ("DELETE", re.compile(r"^/api/import/epub/(?P<scan>[a-f0-9]+)$"), api_epub_discard),
     ("POST", re.compile(r"^/api/import/sample$"), api_sample),
     ("POST", re.compile(r"^/api/import/epub/scan$"), api_epub_scan),
