@@ -194,7 +194,7 @@ def _preference(raw):
     }
 
 
-def _prepare(work, raw, cache, *, db=None, exclude=None):
+def _prepare(work, raw, cache, *, db=None, exclude=None, replay=None):
     if not isinstance(raw, dict) or raw.get("kind") not in tuple(KINDS):
         raise memory.MemoryInputError("请选择剧情记忆类别")
     kind = raw["kind"]
@@ -254,13 +254,16 @@ def _prepare(work, raw, cache, *, db=None, exclude=None):
     if topic:
         item["topic"] = topic
     return story_history.link(
-        db, item, raw, fresh=lambda base: _fresh(work, base, cache), exclude=exclude
+        db,
+        item,
+        raw,
+        fresh=lambda base: _fresh(work, base, cache),
+        exclude=exclude,
+        replay=replay,
     )
 
 
-def _put(
-    db, item, *, key=None, work=None, inserted_ids=None, original_fingerprint=None
-):
+def _signature(item):
     # Re-running an observer must not resurrect a previously rejected suggestion.
     fingerprint = (
         [item["before"].casefold(), item["after"].casefold()]
@@ -271,20 +274,32 @@ def _put(
     # at the same source must still match its pre-tree review decision.
     if item.get("topic") and not item.get("operation"):
         fingerprint = {k: v for k, v in item.items() if k != "topic"}
-    signature = _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
+    return _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
+
+
+def _put(
+    db, item, *, key=None, work=None, inserted_ids=None, original_fingerprint=None
+):
+    signature = _signature(item)
+    source = db.execute(
+        "SELECT fact_id FROM revision_sources WHERE fingerprint=?", (signature,)
+    ).fetchone()
+    if source and source[0] != key:
+        if key:
+            raise memory.MemoryInputError("相同的剧情记忆已存在")
+        return 0
     payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
     if item.get("operation") == "merge":
-        # Relinked drafts keep their extraction signature for idempotent re-runs.
-        # Also catch a later explicit merge proposal for the very same citation.
+        # Older merged drafts stored the extraction fingerprint only.
         duplicate = db.execute(
-            "SELECT 1 FROM facts WHERE revealed=? AND payload=? AND id!=? LIMIT 1",
+            """SELECT 1 FROM facts WHERE status IN ('approved','pending','rejected')
+               AND revealed=? AND payload=? AND id!=? LIMIT 1""",
             (item["revealed"], payload, key or ""),
         ).fetchone()
         if duplicate:
             if key:
                 raise memory.MemoryInputError("此出处已经合并")
             return 0
-        signature = original_fingerprint or signature
     if key:
         try:
             db.execute(
@@ -292,6 +307,12 @@ def _put(
                           WHERE id=?""",
                 (signature, item["revealed"], payload, key),
             )
+            db.execute("DELETE FROM revision_sources WHERE fact_id=?", (key,))
+            if original_fingerprint and original_fingerprint != signature:
+                db.execute(
+                    "INSERT INTO revision_sources VALUES (?, ?)",
+                    (key, original_fingerprint),
+                )
         except sqlite3.IntegrityError as exc:
             raise memory.MemoryInputError("相同的剧情记忆已存在") from exc
         return 1
@@ -326,8 +347,18 @@ def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
     with _database(work, write=True) as db:
         cache = {}
         keys = []
+
+        def replay(item):
+            signature = _signature(item)
+            return db.execute(
+                """SELECT 1 FROM facts WHERE fingerprint=?
+                   UNION ALL SELECT 1 FROM revision_sources WHERE fingerprint=?""",
+                (signature, signature),
+            ).fetchone()
+
         for raw in drafts:
-            _put(db, _prepare(work, raw, cache, db=db), work=work, inserted_ids=keys)
+            item = _prepare(work, raw, cache, db=db, replay=replay)
+            _put(db, item, work=work, inserted_ids=keys)
         if keys:
             _check_size(db)
             _changed(db)
@@ -452,39 +483,103 @@ def _edit(work, db, body):
     _put(db, item, key=key)
 
 
-def merge_draft(work, db, key, target_id, *, actor="human"):
-    """Link an existing draft as an additional citation; the caller owns the transaction."""
+def revise_draft(work, db, key, operation, *, target_id="", value="", actor="ai"):
+    """Revise only the proposed value or its link. The caller owns approval and rollback."""
+    if operation not in ("correct", "update", "append", "archive", "merge"):
+        raise memory.MemoryInputError("请选择有效的审核操作")
+    if not isinstance(key, str) or not isinstance(target_id, str):
+        raise memory.MemoryInputError("请选择有效的剧情记忆")
     row = db.execute(
         "SELECT payload, fingerprint FROM facts WHERE id=? AND status='pending'", (key,)
     ).fetchone()
-    if not row:
-        raise storage.Conflict("请选择待审记录")
+    if not row or (
+        actor == "ai"
+        and db.execute(
+            "SELECT 1 FROM fact_history WHERE fact_id=? AND actor='human' LIMIT 1",
+            (key,),
+        ).fetchone()
+    ):
+        raise storage.Conflict("仅能处理未经人工操作的待审草稿")
     raw = json.loads(row[0])
-    if raw["kind"] == "preference" or raw.get("target_id") or not _fresh(work, raw, {}):
-        raise storage.Conflict("此记录无法合并，请核对原文和版本")
-    item = _prepare(
-        work, {**raw, "operation": "merge", "target_id": target_id}, {}, db=db
-    )
-    story_history.record(db, key, "merge", actor=actor)
+    cache = {}
+    if raw["kind"] == "preference" or not _fresh(work, raw, cache):
+        raise storage.Conflict("此草稿无法修订，请核对原文和类别")
+    proposal = dict(raw)
+    if operation == "correct":
+        if target_id or raw.get("target_id") or value == "":
+            raise memory.MemoryInputError("仅能修正独立草稿的事实说明")
+    else:
+        if raw.get("target_id") and (
+            raw["target_id"] != target_id or raw["operation"] != operation
+        ):
+            raise storage.Conflict("已有版本关联，不可自动更换目标或操作")
+        if operation == "merge" and value != "":
+            raise memory.MemoryInputError("合并出处不能改变原事实")
+        proposal.update(operation=operation, target_id=target_id)
+    if value != "":
+        summary = _string(value, "修订简述", 240)
+        if not text.has_cjk(summary) or (
+            operation == "correct" and summary == raw["value"]
+        ):
+            raise memory.MemoryInputError("请提供修订后的中文简述")
+        proposal["value"] = summary
+
+    # Revalidate the original quote, identity, scope, chronology, live target,
+    # and its source hash. Do not accept arbitrary fields from model output.
+    item = _prepare(work, proposal, cache, db=db, exclude=key)
+    if actor == "ai" and item.get("topic", "") != raw.get("topic", ""):
+        raise storage.Conflict("不能自动跨主题关联记忆")
+    if raw.get("target_id") and item["target_digest"] != raw.get("target_digest"):
+        raise storage.Conflict("原版本已修改，请重新核实")
+    if item == raw:
+        return None, None
+    story_history.record(db, key, operation, actor=actor)
     _put(db, item, key=key, original_fingerprint=row[1])
     return tuple(row)
 
 
-def unmerge_draft(db, key, payload, fingerprint, *, actor="human"):
-    """Restore an exact pre-merge snapshot for a batch undo."""
+def undo_revision(db, key, payload, fingerprint, *, actor="ai"):
+    """Restore the exact extraction after the caller has undone its approval."""
     row = db.execute(
-        "SELECT payload FROM facts WHERE id=? AND status='pending'", (key,)
+        """SELECT f.payload, f.fingerprint, r.fingerprint FROM facts f
+           LEFT JOIN revision_sources r ON r.fact_id=f.id
+           WHERE f.id=? AND f.status='pending'""",
+        (key,),
     ).fetchone()
-    if not row or json.loads(row[0]).get("operation") != "merge":
-        raise storage.Conflict("已合并的记录发生变化，请重新核对")
-    story_history.record(db, key, "unmerge", actor=actor)
+    if not row:
+        raise storage.Conflict("草稿状态已变更，无法撤销修订")
+    merged = json.loads(row[0]).get("operation") == "merge"
+    # Before revision_sources, a merged row kept the original fingerprint.
+    original = row[2] if row[2] is not None else row[1] if merged else None
+    before = db.execute(
+        """SELECT before FROM fact_history WHERE fact_id=?
+           AND action NOT IN ('approve','reject','restore') ORDER BY seq DESC LIMIT 1""",
+        (key,),
+    ).fetchone()
+    if (
+        not original
+        or original != fingerprint
+        or not before
+        or (json.loads(before[0]) != {**json.loads(payload), "status": "pending"})
+    ):
+        raise storage.Conflict("草稿已修改，请重新核对版本")
+    story_history.record(db, key, "unmerge" if merged else "undo_revision", actor=actor)
     try:
         db.execute(
             "UPDATE facts SET payload=?,fingerprint=? WHERE id=?",
             (payload, fingerprint, key),
         )
+        db.execute("DELETE FROM revision_sources WHERE fact_id=?", (key,))
     except sqlite3.IntegrityError as exc:
-        raise storage.Conflict("原有记忆已被重新提取，无法撤销合并") from exc
+        raise storage.Conflict("原有记忆已被重新提取，无法撤销修订") from exc
+
+
+def merge_draft(work, db, key, target_id, *, actor="human"):
+    return revise_draft(work, db, key, "merge", target_id=target_id, actor=actor)
+
+
+def unmerge_draft(db, key, payload, fingerprint, *, actor="human"):
+    return undo_revision(db, key, payload, fingerprint, actor=actor)
 
 
 def _check_source(work, item, body):

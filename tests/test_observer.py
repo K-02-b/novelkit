@@ -250,6 +250,11 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(estimate["review"]["max_calls"], 14)
         start = dict(params, consent=True, version=estimate["version"], action="start")
         with patch.object(jobs, "start") as queue:
+            with (
+                patch.object(service.story_review, "_SMART", "权限已变更"),
+                self.assertRaises(storage.Conflict),
+            ):
+                service.request(self.work, start)
             for changes in ({"mode": "full"}, {"model": "analysis-model"}):
                 with self.assertRaises(storage.Conflict):
                     service.request(

@@ -4,7 +4,14 @@ import { Calculator, History, LoaderCircle, Sparkles } from '@lucide/vue'
 import { request, workPath } from '../api'
 import { chapterTitle } from '../book'
 import { job, running, cancelJob, startJob } from '../jobs'
-import { matchesReview, reviewConsent, reviewDecisions, reviewRange, reviewModes } from '../storyReview'
+import {
+  matchesReview,
+  reviewConsent,
+  reviewDecisions,
+  reviewRange,
+  reviewModes,
+  reviewSummary,
+} from '../storyReview'
 import { useStoryModels } from '../useStoryModels'
 import ReviewOptions from './ReviewOptions.vue'
 
@@ -43,10 +50,14 @@ const range = computed(() => reviewRange(scope.value, props.selected, start.valu
 const batches = computed(() => props.story.review_batches || [])
 const batchId = ref('')
 const current = computed(() => batches.value.find((b) => b.id === batchId.value) || batches.value[0])
+const summary = computed(() => current.value && reviewSummary(current.value))
+const previousFacts = computed(() => new Map(props.story.items.map((row) => [row.id, row])))
 const showReasons = ref(false)
 const limit = ref(20)
 const explanations = computed(() =>
-  showReasons.value ? props.story.items.filter((i) => i.review?.batch_id === current.value.id) : [],
+  showReasons.value && current.value
+    ? props.story.items.filter((i) => i.review?.batch_id === current.value.id)
+    : [],
 )
 watch(current, () => {
   showReasons.value = false
@@ -127,11 +138,18 @@ async function submit() {
   }
 }
 
+function originalValue(item) {
+  const previous = item.revisions?.findLast(
+    (step) => step.actor === 'ai' && step.action === item.review.decision,
+  )?.before?.value
+  return previous && previous !== item.value ? previous : ''
+}
+
 function undo(batch) {
   if (blocked.value || batch.undone) return
   if (
     confirm(
-      `撤销《${props.work}》本批 ${batch.count} 条 AI 审核结果？已确认的草稿可能不再用于翻译，已保存的译文不变。`,
+      `撤销《${props.work}》本批 ${batch.count} 条 AI 审核结果？草稿将恢复到审核前的状态，已保存的译文不变。`,
     )
   )
     emit('undo', batch.id)
@@ -187,11 +205,12 @@ function undo(batch) {
                 >跳过 {{ estimate.protected }} 条人工记录、偏好或依据失效的草稿。</small
               >
               <small v-if="estimate.skipped"
-                >跳过 {{ estimate.skipped }} 条已审存疑记录，可勾选重新审核。</small
+                >已跳过 {{ estimate.skipped }} 条需人工核实的草稿。
+                勾选重新审核后再估算即可，无需重新提取。</small
               >
               <small v-if="estimate.count"
-                >预计输入 {{ estimate.input_tokens.toLocaleString() }}、输出
-                {{ estimate.output_tokens.toLocaleString() }} 个 token。含工具查询和重试最多
+                >基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
+                {{ estimate.output_tokens.toLocaleString() }} 个 token。查证上下文和重试会增加用量，最多
                 {{ estimate.max_calls }} 次请求，实际用量以服务商账单为准。</small
               >
             </template>
@@ -229,10 +248,8 @@ function undo(batch) {
         <label v-if="batches.length > 1" class="row tight">
           审核批次
           <select class="flex" :value="current.id" @change="batchId = $event.target.value">
-            <option v-for="(entry, index) in batches" :key="entry.id" :value="entry.id">
-              {{ index ? '' : '最新 · ' }}{{ entry.time.replace('T', ' ') }} · {{ entry.count }} 条{{
-                entry.undone ? '（已撤销）' : ''
-              }}
+            <option v-for="entry in batches" :key="entry.id" :value="entry.id">
+              {{ entry.time.slice(5, 19).replace('T', ' ') }}
             </option>
           </select>
         </label>
@@ -241,14 +258,16 @@ function undo(batch) {
           <small v-if="current.undone">已撤销</small>
           <button v-else class="small" :disabled="blocked" @click="undo(current)">撤销本批</button>
         </div>
-        <small
-          >{{ batches.length === 1 ? current.time.replace('T', ' ') + ' · ' : ''
-          }}{{ current.model }}</small
-        >
-        <span>
-          通过 {{ current.approved }} · 忽略 {{ current.rejected }} · 合并 {{ current.merged }} · 需人工
-          {{ current.pending }}
-        </span>
+        <small>{{ current.time.replace('T', ' ') }} · {{ current.model }}</small>
+        <div class="row wrap tight between">
+          <strong>自动处理率 {{ summary.rate }}</strong>
+          <span :class="{ warn: current.pending && !current.undone }"
+            >需人工 {{ current.pending }} 条</span
+          >
+        </div>
+        <div v-if="summary.handled" class="row wrap tight">
+          <small v-for="detail in summary.details" :key="detail">{{ detail }}</small>
+        </div>
         <button
           v-if="!current.undone"
           class="inline"
@@ -266,6 +285,11 @@ function undo(batch) {
               >{{ chapterTitle(item.chapter) }} · {{ item.subject }} ·
               {{ reviewDecisions[item.review.decision] }}</small
             >
+            <small v-if="item.target_id && previousFacts.has(item.target_id)">
+              上版 · {{ chapterTitle(previousFacts.get(item.target_id).revealed) }} ·
+              {{ previousFacts.get(item.target_id).value }}
+            </small>
+            <small v-if="originalValue(item)">修改前 · {{ originalValue(item) }}</small>
             <span>{{ item.value }}</span>
             <small>{{ item.review.reason }}</small>
           </div>

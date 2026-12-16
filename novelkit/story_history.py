@@ -18,6 +18,12 @@ def install(db):
         seq INTEGER PRIMARY KEY, fact_id TEXT NOT NULL, actor TEXT NOT NULL,
         action TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         before TEXT NOT NULL)""")
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS history_actor ON fact_history(fact_id,actor)"
+    )
+    # A reviewed draft and its original extraction both identify this record.
+    db.execute("""CREATE TABLE IF NOT EXISTS revision_sources (
+        fact_id TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL)""")
 
 
 def _exists(db):
@@ -46,7 +52,17 @@ def record(db, key, action, *, actor="human"):
         raise storage.Conflict("记忆记录已变更，请刷新")
     # Only corrections and relinking change the payload. Status changes do not
     # copy the full fact on each approval/undo cycle.
-    before = json.loads(row[1]) if action in ("edit", "merge", "unmerge") else {}
+    revises = action in (
+        "edit",
+        "merge",
+        "unmerge",
+        "correct",
+        "update",
+        "append",
+        "archive",
+        "undo_revision",
+    )
+    before = json.loads(row[1]) if revises else {}
     before["status"] = row[0]
     db.execute(
         "INSERT INTO fact_history(fact_id, actor, action, before) VALUES (?,?,?,?)",
@@ -130,7 +146,7 @@ def protect_children(db, key):
         raise storage.Conflict("已有生效版本或合并出处依赖此记录，请先停用后续版本")
 
 
-def link(db, item, raw, *, fresh, exclude=None):
+def link(db, item, raw, *, fresh, exclude=None, replay=None):
     """Resolve a proposed link against an approved, in-scope predecessor.
 
     Called both when saving a draft and on approval. Never trust a node ID,
@@ -175,6 +191,16 @@ def link(db, item, raw, *, fresh, exclude=None):
         raise memory.MemoryInputError("失效记录无需设置结束章")
     if not fresh(base):
         raise storage.Conflict("原版本依据已变更，请先核对原文")
+    item.update(
+        operation=op,
+        target_id=target,
+        node_id=base["node_id"],
+        target_digest=hashlib.sha256(row[0].encode()).hexdigest(),
+    )
+    if base["topic"]:
+        item["topic"] = base["topic"]
+    if op == "merge":
+        item["value"] = base["value"]
     # Limit the lookup to possible competitors instead of rebuilding the book
     # for each draft. The visible index covers status and reveal range.
     peers = []
@@ -189,15 +215,9 @@ def link(db, item, raw, *, fresh, exclude=None):
                 peers.append(candidate)
     for viewer in item["known_by"] or [""]:
         if not any(r["id"] == target for r in visible(peers, item["revealed"], viewer)):
+            # A repeated extraction can name the predecessor it superseded.
+            # Only the ingestion path may skip an identical, stored version.
+            if replay and replay(item):
+                return item
             raise storage.Conflict("原版本在此章已失效或有更新，请选择生效中的版本")
-    item.update(
-        operation=op,
-        target_id=target,
-        node_id=base["node_id"],
-        target_digest=hashlib.sha256(row[0].encode()).hexdigest(),
-    )
-    if base["topic"]:
-        item["topic"] = base["topic"]
-    if op == "merge":
-        item["value"] = base["value"]
     return item

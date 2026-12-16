@@ -2,7 +2,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { analysisChoice, rememberAnalysis, renameLocalBook } from '../src/book.js'
 import { modelStatus, taskLabels } from '../src/taskModels.js'
-import { matchesReview, reviewConsent, reviewOptions, reviewRange } from '../src/storyReview.js'
+import {
+  matchesReview,
+  reviewConsent,
+  reviewOptions,
+  reviewRange,
+  reviewSummary,
+  reviewDecisions,
+} from '../src/storyReview.js'
 
 test('review selection is independent of extraction and stores no key or consent', () => {
   const values = new Map()
@@ -86,4 +93,67 @@ test('manual extraction cannot silently run a reviewer and automatic review must
   for (const max_calls of [undefined, null, -1, 1.1, Infinity]) {
     assert.equal(matchesReview('smart', choice, { ...plan, max_calls }), false)
   }
+})
+
+test('smart and full previews state their respective permissions and risks', () => {
+  const consent = (mode) =>
+    reviewConsent(
+      { mode, model: 'reviewer', max_calls: 28 },
+      { name: '审核组', recipient: 'https://api.example' },
+    )
+  const smart = consent('smart')
+  assert.match(smart, /智能审核/)
+  assert.match(smart, /概括/)
+  assert.match(smart, /冲突留给人工/)
+  assert.doesNotMatch(smart, /修正草稿|标记失效/)
+  const full = consent('full')
+  for (const token of [
+    '全自动审核',
+    '查证上下文',
+    '修正草稿',
+    '更新',
+    '补充',
+    '标记失效',
+    '误判',
+    '28',
+    '费用',
+  ]) {
+    assert.ok(full.includes(token))
+  }
+})
+
+test('automatic handling counts all actions, including corrections and version changes', () => {
+  const summary = reviewSummary({
+    count: 10,
+    pending: 2,
+    approved: 2,
+    rejected: 1,
+    merged: 1,
+    corrected: 1,
+    updated: 1,
+    appended: 1,
+    archived: 1,
+  })
+  assert.deepEqual(summary, {
+    handled: 8,
+    rate: '80%',
+    details: ['通过 2', '忽略 1', '合并 1', '修正 1', '更新 1', '补充 1', '标记失效 1'],
+  })
+  for (const decision of ['correct', 'update', 'append', 'archive']) {
+    assert.ok(reviewDecisions[decision]?.startsWith('AI '))
+  }
+})
+
+test('old reviews need no backfill and small nonzero remainders stay visible', () => {
+  assert.deepEqual(reviewSummary({ count: 10, approved: 1, pending: 9, merged: 0, rejected: 0 }), {
+    handled: 1,
+    rate: '10%',
+    details: ['通过 1'],
+  })
+  assert.equal(reviewSummary({ count: 0, pending: 0 }).rate, '—')
+  assert.equal(reviewSummary({ count: 3, pending: 1 }).rate, '66.7%')
+  assert.equal(reviewSummary({ count: 3000, pending: 0 }).rate, '100%')
+  assert.equal(reviewSummary({ count: 3000, pending: 1 }).rate, '>99.9%')
+  assert.equal(reviewSummary({ count: 3000, pending: 2999 }).rate, '<0.1%')
+  assert.equal(reviewSummary({ count: 3000, pending: 3000 }).rate, '0%')
 })

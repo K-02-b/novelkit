@@ -203,6 +203,7 @@ async function analyze() {
         <p v-if="estimate.review" class="tip">
           {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 额外最多
           {{ estimate.review.max_calls }} 次请求，未计入提取用量和费用估算。
+          只审核本次新增的草稿。旧草稿可到「待审核 → AI 审核」重新审核。
         </p>
         <details>
           <summary>前文检索与请求上限</summary>

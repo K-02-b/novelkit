@@ -102,7 +102,15 @@ class AgentModel(FakeModel):
             drafts = json.loads(last["content"])["drafts"]
             result = {
                 "reviews": [
-                    {"id": d["id"], "decision": "approve", "reason": REASON}
+                    {
+                        "id": d["id"],
+                        "decision": "approve",
+                        "basis": "uncertain" if d["value"] == UNCERTAIN else "direct",
+                        "reason": "白雪的去向未经证实。"
+                        if d["value"] == UNCERTAIN
+                        else REASON,
+                        "evidence": "quote",
+                    }
                     for d in drafts
                 ]
             }

@@ -1,5 +1,5 @@
 <script setup>
-import { reviewModes } from '../storyReview'
+import { reviewModes, reviewPolicies } from '../storyReview'
 import TaskModel from './TaskModel.vue'
 
 const mode = defineModel({ type: String, required: true })
@@ -24,11 +24,7 @@ defineEmits(['refresh'])
       </select>
     </label>
     <template v-if="mode !== 'manual'">
-      <small :class="{ warn: mode === 'full' }">{{
-        mode === 'smart'
-          ? '仅在原句能直接印证时通过，表述不同或存疑时留给人工。'
-          : '允许 AI 通过改写的概括，误判风险更高。状态变化和存疑记录仍交给人工。'
-      }}</small>
+      <small :class="{ warn: mode === 'full' }">{{ reviewPolicies[mode] }}</small>
       <TaskModel
         kind="review"
         :model-value="review.choice"
