@@ -93,6 +93,8 @@ Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配
 
 On a book card, open **作品管理 → 全书逐章分析**. Select a separate profile and model for story analysis, estimate usage locally, then confirm to send the Chinese source text. Review the drafts under **待审核** on the same page. The reader's **记忆与校对 → 剧情记忆** panel shares the selection for that book in this browser. Automatic extraction after translation still uses the translation model.
 
+Open **记忆树** to view existing facts by name and topic and compare chapter-specific versions. Analysis can query earlier memories, unverified drafts and cited passages. Review stays manual by default. Choose a separate review model during analysis for new drafts or open **待审核 → AI 审核** to review existing drafts without extracting them again. Review can send excerpts and relevant memories to that provider. Inspect the reasons and undo a batch under **审核记录**. Earlier manual decisions remain intact. Legacy pending drafts have no edit history.
+
 Review extracted facts against their citations, set reveal dates and viewpoint limits, or explore relationships. Changed evidence suspends affected facts and linked cards. Optional edit learning proposes preferences from repeated manual changes for review. See the [story memory guide](docs/story-memory.md) for limitations and handling spoilers.
 
 In the reader, select a name and choose **建记忆卡**. Record aliases, pronouns, relationships and how that person speaks to different people. When a role changes, use **从本章另存** to start a new version at the reveal. Earlier chapters keep the earlier description.

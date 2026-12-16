@@ -1,19 +1,19 @@
-"""Preview a manuscript-only model job, then recheck consent and queue it."""
+"""Estimate and queue chapter analysis and opt-in review with frozen model choices."""
 
+import hashlib
 import json
+import math
+import sys
 
-from novelkit import config, observer, storage
+from novelkit import config, observer, storage, story_review
 
 from . import credentials, jobs
 
+_FIELDS = ("profile_id", "model", "profile_version")
 
-def _prepare(work, body, options):
-    """Bind the preview to the saved selection, keeping client secrets out of the plan."""
-    fields = ("profile_id", "model", "profile_version")
-    if not any(field in body for field in fields):
-        # Older panel clients use the active model for both preview and start.
-        return observer.plan(work, **options), None
-    choice = {field: body.get(field) for field in fields}
+
+def _profile(body, purpose):
+    choice = {field: body.get(field) for field in _FIELDS}
     if not choice["profile_version"]:
         raise storage.Conflict("请先载入模型配置")
     try:
@@ -21,9 +21,62 @@ def _prepare(work, body, options):
     except ValueError as exc:
         raise observer.Error(str(exc)) from exc
     if cap.get("text_input") is False or cap.get("text_output") is False:
-        raise observer.Error("剧情分析模型需要支持文本输入和输出")
-    task = observer.plan(work, selection=choice, **options)
-    return task, {"selection": choice, "client": credentials.client_options(group)}
+        raise observer.Error(f"{purpose}模型需要支持文本输入和输出")
+    return {"selection": choice, "client": credentials.client_options(group)}
+
+
+def _review(body):
+    if body.get("mode") not in ("smart", "full"):
+        raise observer.Error("请选择智能审核或全自动审核")
+    return {**_profile(body, "审核"), "mode": body["mode"]}
+
+
+def _confirmed(estimate, review):
+    # Include both the destination and the decision policy in explicit consent.
+    payload = json.dumps(
+        [estimate["version"], review["mode"], review["selection"]], sort_keys=True
+    )
+    return {**estimate, "version": hashlib.sha256(payload.encode()).hexdigest()}
+
+
+def _prepare(work, body, options):
+    profile = None
+    if any(field in body for field in _FIELDS):
+        profile = _profile(body, "剧情分析")
+    task = observer.plan(work, selection=profile and profile["selection"], **options)
+    if "review" not in body:
+        return task, profile, None, task.estimate
+
+    choice = body["review"]
+    if (
+        not profile
+        or not isinstance(choice, dict)
+        or set(choice) != {"mode", "profile_id", "model"}
+    ):
+        raise observer.Error("请分别选择分析和审核模型")
+    review = _review({**choice, "profile_version": body["profile_version"]})
+    estimate = _confirmed(task.estimate, review)
+    # Each source chunk contributes at most MAX_FACTS drafts. Batches do not
+    # cross chapters and can only get smaller when duplicates are skipped.
+    estimate["review"] = {
+        "model": choice["model"],
+        "mode": choice["mode"],
+        "max_calls": estimate["calls"]
+        * math.ceil(observer.MAX_FACTS / story_review.BATCH_SIZE)
+        * story_review.MAX_CALLS,
+    }
+    return task, profile, review, estimate
+
+
+def _start(work, label, review, **kwargs):
+    packet = {"work": work.name, "review": review, **kwargs}
+    return jobs.start(
+        "observe" if "analysis" in packet else "story-review",
+        [sys.executable, "-u", "-m", "webpanel.services.story_review_worker"],
+        work=work.name,
+        label=label,
+        private_input=json.dumps(packet, ensure_ascii=False).encode(),
+    )
 
 
 def request(work, body):
@@ -36,18 +89,26 @@ def request(work, body):
         "force": body.get("force", False),
     }
     if action == "estimate":
-        task, _ = _prepare(work, body, options)
-        return {"ok": True, "estimate": task.estimate}
+        return {"ok": True, "estimate": _prepare(work, body, options)[-1]}
     if body.get("consent") is not True:
-        raise observer.Error("请确认将所选章节的中文原文发送给分析模型")
+        raise observer.Error("请确认将所选章节的中文原文和相关记忆发送给所选模型")
     with storage.locked():
-        task, profile = _prepare(work, body, options)
-        if body.get("version") != task.estimate["version"]:
+        task, profile, review, estimate = _prepare(work, body, options)
+        if body.get("version") != estimate["version"]:
             raise storage.Conflict("作品、进度或模型配置已变化，请重新估算")
         if not task.pending:
             raise observer.Error("没有待分析的章节")
         if profile is None and not config.model_configured():
             raise observer.Error("请先在设置中配置模型订阅或 API Key")
+        if review:
+            return _start(
+                work,
+                f"分析并审核剧情记忆 · {work.name} · {len(task.pending)} 章",
+                review,
+                analysis=profile,
+                options=options,
+                version=task.estimate["version"],
+            )
         argv = jobs.observer_command(task, **options)
         private_input = None
         if profile:
@@ -59,4 +120,55 @@ def request(work, body):
             work=work.name,
             label=f"分析剧情记忆 · {work.name} · {len(task.pending)} 章",
             private_input=private_input,
+        )
+
+
+def review_request(work, body):
+    action = body.get("action")
+    allowed = {
+        *_FIELDS,
+        "action",
+        "consent",
+        "version",
+        "mode",
+        "start",
+        "end",
+        "ids",
+        "force",
+    }
+    if action not in ("estimate", "start") or set(body) - allowed:
+        raise observer.Error("请选择审核范围、审核方式和已保存的模型")
+    options = {
+        "start": body.get("start"),
+        "end": body.get("end"),
+        "ids": body.get("ids"),
+        "force": body.get("force", False),
+    }
+    if "ids" in body and not options["ids"]:
+        raise observer.Error("请先选择待审核的记录")
+    with storage.locked():
+        review = _review(body)
+        plan = story_review.plan(work, mode=review["mode"], **options)
+        estimate = _confirmed(plan, review)
+        if action == "estimate":
+            return {
+                "ok": True,
+                "estimate": {
+                    **estimate,
+                    "model": review["selection"]["model"],
+                    "mode": review["mode"],
+                },
+            }
+        if body.get("consent") is not True:
+            raise observer.Error("请确认发送草稿、原文片段和相关记忆，并允许自动审核")
+        if body.get("version") != estimate["version"]:
+            raise storage.Conflict("记忆、审核范围或模型配置已变化，请重新估算")
+        if not plan["count"]:
+            raise observer.Error("所选范围内没有可自动审核的记录")
+        return _start(
+            work,
+            f"审核剧情记忆 · {work.name} · {plan['count']} 条",
+            review,
+            options=options,
+            version=plan["version"],
         )

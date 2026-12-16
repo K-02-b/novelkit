@@ -7,21 +7,21 @@ export function bookRoute(work, name = 'reader', num) {
 export function lastChapterKey(work) {
   return 'novelkit:last-chapter:' + work
 }
-const analysisKey = (work) => 'novelkit:analysis-model:' + work
-export function analysisChoice(work) {
+const analysisKey = (work, stage) => 'novelkit:' + stage + '-model:' + work
+export function analysisChoice(work, stage = 'analysis') {
   try {
-    const { profile_id, model } = JSON.parse(localStorage.getItem(analysisKey(work)) || '{}')
+    const { profile_id, model } = JSON.parse(localStorage.getItem(analysisKey(work, stage)) || '{}')
     if (typeof profile_id === 'string' && typeof model === 'string') return { profile_id, model }
   } catch {
     /* Ignore invalid or unavailable local preferences. */
   }
 }
-export function rememberAnalysis(work, choice) {
+export function rememberAnalysis(work, choice, stage = 'analysis') {
   try {
     if (choice) {
       const { profile_id, model } = choice
-      localStorage.setItem(analysisKey(work), JSON.stringify({ profile_id, model }))
-    } else localStorage.removeItem(analysisKey(work))
+      localStorage.setItem(analysisKey(work, stage), JSON.stringify({ profile_id, model }))
+    } else localStorage.removeItem(analysisKey(work, stage))
   } catch {
     /* The current selection still works without browser storage. */
   }
@@ -61,8 +61,10 @@ export function draftPrefix(work) {
 }
 export function renameLocalBook(oldName, newName) {
   if (oldName === newName) return
-  rememberAnalysis(newName, analysisChoice(oldName))
-  rememberAnalysis(oldName, null)
+  for (const stage of ['analysis', 'review']) {
+    rememberAnalysis(newName, analysisChoice(oldName, stage), stage)
+    rememberAnalysis(oldName, null, stage)
+  }
   try {
     const chapter = lastChapter(oldName)
     if (chapter != null) localStorage.setItem(lastChapterKey(newName), String(chapter))

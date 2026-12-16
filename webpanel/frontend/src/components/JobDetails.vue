@@ -16,6 +16,11 @@ const link = computed(() => {
   const { work, chapter, kind } = props.item
   if (!work || !workspace.works.some((entry) => entry.name === work)) return null
   if (kind === 'observe') return { title: '查看逐章分析', to: bookRoute(work, 'analysis') }
+  if (kind === 'story-review')
+    return {
+      title: '查看审核记录',
+      to: { ...bookRoute(work, 'analysis'), query: { review: props.item.id } },
+    }
   if (['cover-summary', 'cover-image'].includes(kind))
     return { title: '查看总结与封面', to: bookRoute(work, 'cover') }
   if (chapter != null) return { title: '查看任务章节', to: bookRoute(work, 'reader', chapter) }

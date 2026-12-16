@@ -9,20 +9,27 @@ import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
 import StoryMap from './StoryMap.vue'
 import StoryRecord from './StoryRecord.vue'
+import StoryReview from './StoryReview.vue'
 import StoryTree from './StoryTree.vue'
 
-const props = defineProps({ work: String, chapter: Object, memoryEnabled: Boolean })
-const emit = defineEmits(['saved', 'jump', 'top'])
+const props = defineProps({
+  work: String,
+  chapter: Object,
+  memoryEnabled: Boolean,
+  openReviews: Boolean,
+})
+const emit = defineEmits(['saved', 'jump', 'top', 'analyze'])
 const path = workPath(props.work, '/story')
 const { busy: reading, load, error } = useLoader()
 const writing = ref(false)
 const busy = computed(() => reading.value || writing.value)
 const result = shallowRef(null)
 const message = ref('')
-const view = ref('analysis')
+const view = ref(props.openReviews ? 'queue' : 'analysis')
 const query = ref('')
 const kind = ref('')
-const rejected = ref(false)
+const queueStatus = ref('pending')
+const rejected = computed(() => queueStatus.value === 'rejected')
 const at = ref(props.chapter?.num)
 const viewpoint = ref('')
 const graph = ref(false)
@@ -54,6 +61,7 @@ const items = computed(() => {
       if (view.value === 'preferences') return i.kind === 'preference'
       if (timeline ? i.status !== 'approved' : i.status !== (rejected.value ? 'rejected' : 'pending'))
         return false
+      if (!timeline && queueStatus.value === 'manual' && i.review?.decision !== 'pending') return false
       if (kind.value && i.kind !== kind.value) return false
       return (
         !q ||
@@ -74,7 +82,7 @@ const items = computed(() => {
 const pageSize = 20
 const page = computed(() => items.value.slice(offset.value, offset.value + pageSize))
 const valid = computed(() => page.value.filter((i) => !i.stale))
-watch([view, query, kind, rejected, at, all], () => {
+watch([view, query, kind, queueStatus, at, all], () => {
   selected.value = []
   offset.value = 0
   limit.value = 20
@@ -105,7 +113,7 @@ reload()
 watch(finished, (meta) => {
   if (
     meta.work !== props.work ||
-    !['observe', 'translate'].includes(meta.kind) ||
+    !['observe', 'translate', 'story-review'].includes(meta.kind) ||
     writing.value ||
     editing.value
   )
@@ -117,13 +125,20 @@ watch(finished, (meta) => {
       failed: '分析未完成，请点顶栏铃铛查看详情。',
       cancelled: '已停止分析，已完成的章节保留。',
     }[meta.state]
+  if (meta.kind === 'story-review')
+    message.value = {
+      done: '审核完成，可在「待审核」的审核记录中查看理由或撤销。',
+      failed: '审核未完成，请点顶栏铃铛查看详情。已保存的结果保留。',
+      cancelled: '已停止审核，已保存的结果保留。',
+    }[meta.state]
 })
 function change(key) {
   if (!canLeave()) return
+  if (props.openReviews && key === 'analysis') return emit('analyze')
   view.value = key
   kind.value = ''
   query.value = ''
-  rejected.value = false
+  queueStatus.value = 'pending'
   graph.value = false
   all.value = false
   selected.value = []
@@ -176,7 +191,7 @@ async function save(change, note) {
 function changeViewAfterSave() {
   offset.value = 0
   view.value = 'queue'
-  rejected.value = false
+  queueStatus.value = 'pending'
   query.value = ''
   kind.value = ''
 }
@@ -303,12 +318,23 @@ function clearHistory() {
         <template v-else>
           <div v-if="view === 'queue'" class="stack tight">
             <div class="row wrap between tight">
-              <strong>{{ rejected ? '已忽略' : '核对草稿' }}</strong>
+              <strong>{{
+                { rejected: '已忽略', pending: '核对草稿', manual: '需人工复核' }[queueStatus]
+              }}</strong>
               <button v-if="chapter" class="small" :disabled="busy" @click="edit()">
                 <Plus />新增剧情记忆
               </button>
             </div>
             <small>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
+            <StoryReview
+              :open-reviews="openReviews"
+              :work="work"
+              :story="result"
+              :selected="selected"
+              :disabled="busy"
+              @started="message = ''"
+              @undo="save({ action: 'undo_review', batch_id: $event }, '已撤销本批 AI 审核。')"
+            />
           </div>
           <div v-else-if="view === 'timeline'" class="stack tight">
             <label class="row tight"
@@ -383,7 +409,9 @@ function clearHistory() {
           />
           <div v-else class="stack tight">
             <details v-if="view !== 'preferences'">
-              <summary>搜索与筛选 {{ query || kind || rejected ? '· 已筛选' : '' }}</summary>
+              <summary>
+                搜索与筛选 {{ query || kind || queueStatus !== 'pending' ? '· 已筛选' : '' }}
+              </summary>
               <div class="row tight wrap">
                 <input
                   class="flex"
@@ -392,13 +420,9 @@ function clearHistory() {
                   aria-label="搜索剧情记忆"
                   placeholder="搜索人物、原句或章号"
                 />
-                <select
-                  v-if="view === 'queue'"
-                  aria-label="审核状态"
-                  :value="rejected ? 'rejected' : 'pending'"
-                  @change="rejected = $event.target.value === 'rejected'"
-                >
+                <select v-if="view === 'queue'" aria-label="审核状态" v-model="queueStatus">
                   <option value="pending">待审核</option>
+                  <option value="manual">需人工复核</option>
                   <option value="rejected">已忽略</option>
                 </select>
                 <select v-model="kind" aria-label="剧情记忆类别">

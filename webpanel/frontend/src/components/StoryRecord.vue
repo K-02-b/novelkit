@@ -1,6 +1,7 @@
 <script setup>
 import { chapterTitle } from '../book'
 import { kindLabels, operations } from '../story'
+import { reviewDecisions } from '../storyReview'
 import StoryHistory from './StoryHistory.vue'
 defineProps({
   item: Object,
@@ -31,6 +32,15 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
     </div>
     <p v-if="item.topic" class="tip">主题 · {{ item.topic }}</p>
     <p>{{ item.value }}</p>
+    <div v-if="!bounded && item.review" class="stack tight">
+      <small
+        ><strong :class="{ warn: item.review.decision === 'pending' }">{{
+          reviewDecisions[item.review.decision]
+        }}</strong>
+        · {{ item.review.model }}</small
+      >
+      <span>{{ item.review.reason }}</span>
+    </div>
     <p v-if="!bounded && target && item.operation !== 'merge'" class="tip">
       上版 · {{ chapterTitle(target.revealed) }} · {{ target.value }}
     </p>

@@ -1,12 +1,12 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
-import { request, post, useLoader, workPath } from '../api'
-import { analysisChoice, rememberAnalysis } from '../book'
+import { request, workPath } from '../api'
 import { cancelJob, job, running, startJob } from '../jobs'
 import { analysisCost, chapterRange } from '../story'
-import { initialChoice, modelStatus, taskGroups } from '../taskModels'
-import { refreshNotice } from '../profiles'
+import { matchesReview, reviewOptions, reviewConsent, reviewModes } from '../storyReview'
+import { useStoryModels } from '../useStoryModels'
+import ReviewOptions from './ReviewOptions.vue'
 import TaskModel from './TaskModel.vue'
 
 const props = defineProps({ work: String, chapter: Number })
@@ -18,64 +18,43 @@ const force = ref(false)
 const estimate = ref(null)
 const inputPrice = ref('')
 const outputPrice = ref('')
-const { busy, error, load } = useLoader()
-const credentials = shallowRef(null)
-const choice = ref({})
-const refreshing = ref('')
-const note = ref('')
-const groups = computed(() => (credentials.value ? taskGroups(credentials.value) : []))
-const group = computed(() => groups.value.find((g) => g.id === choice.value.profile_id))
-const invalid = computed(() => modelStatus(group.value, choice.value, 'analysis').error)
-const locked = computed(() => busy.value || !!refreshing.value || running.value)
+const mode = ref('manual')
+const {
+  analysis,
+  review,
+  credentials,
+  groups,
+  locked,
+  busy,
+  error,
+  note,
+  load,
+  refreshing,
+  loadProfiles,
+  refreshModels,
+} = useStoryModels(props.work)
+const invalid = computed(() => analysis.error || (mode.value !== 'manual' && review.error))
 const cost = computed(() => analysisCost(estimate.value, inputPrice.value, outputPrice.value))
 const range = computed(() => chapterRange(scope.value, props.chapter, start.value, end.value))
 const analyzing = computed(
   () => running.value && job.current?.work === props.work && job.current?.kind === 'observe',
 )
-watch([range, force, choice, credentials], () => {
-  estimate.value = null
-})
-function loadProfiles() {
-  estimate.value = null
-  note.value = ''
-  load(
-    (signal) => request('/api/settings/credentials', { signal }),
-    (data) => {
-      credentials.value = data
-      choice.value = initialChoice(groups.value, data.active_id, analysisChoice(props.work), 'analysis')
-    },
-  )
-}
+watch(
+  [range, force, () => analysis.choice, mode, () => review.choice, credentials, refreshing, running],
+  () => {
+    estimate.value = null
+  },
+)
 loadProfiles()
-function selectModel(value) {
-  choice.value = value
-  rememberAnalysis(props.work, value)
-  note.value = ''
-  error.value = ''
-}
-async function refreshModels(id) {
-  if (locked.value) return
-  refreshing.value = id
-  error.value = note.value = ''
-  estimate.value = null
-  try {
-    const data = await post('/api/settings/credentials/refresh', {
-      id,
-      version: credentials.value.version,
-    })
-    credentials.value = data.status
-    note.value = refreshNotice(data)
-  } catch (e) {
-    error.value = e.message
-  } finally {
-    refreshing.value = ''
-  }
-}
 function options() {
   return {
     ...range.value,
     force: force.value,
-    ...(groups.value.length && { ...choice.value, profile_version: credentials.value.version }),
+    ...(groups.value.length && {
+      ...analysis.choice,
+      profile_version: credentials.value.version,
+      ...reviewOptions(mode.value, review.choice),
+    }),
   }
 }
 function preview() {
@@ -86,7 +65,12 @@ function preview() {
   load(
     (signal) => request(workPath(props.work, '/observer'), { method: 'POST', body, signal }),
     (data) => {
-      estimate.value = data.estimate
+      const plan = data.estimate
+      if (plan.calls && !matchesReview(mode.value, review.choice, plan.review)) {
+        error.value = '未能核对审核模型和调用上限，请重新估算。'
+        return
+      }
+      estimate.value = plan
     },
   )
 }
@@ -94,10 +78,11 @@ async function analyze() {
   const plan = estimate.value
   if (!plan?.calls || !range.value || locked.value || invalid.value) return
   const summary = `《${props.work}》的 ${plan.chapters} 章中文原文，共 ${plan.characters.toLocaleString()} 字`
-  const recipient = `「${group.value.name}」的 ${plan.model}（${group.value.recipient}）`
+  const recipient = `「${analysis.group.name}」的 ${plan.model}（${analysis.group.recipient}）`
+  const notice = plan.review ? reviewConsent(plan.review, review.group) : '结果需审核后才能用于翻译。'
   if (
     !confirm(
-      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。结果需审核后才能用于翻译。现在开始吗？`,
+      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。\n${notice}\n现在开始吗？`,
     )
   )
     return
@@ -132,15 +117,24 @@ async function analyze() {
     <div v-if="credentials" class="stack tight">
       <TaskModel
         kind="analysis"
-        :model-value="choice"
+        :model-value="analysis.choice"
         :groups="groups"
         :disabled="locked"
         :refreshing-id="refreshing"
         @refresh="refreshModels"
-        @update:model-value="selectModel"
+        @update:model-value="analysis.select"
+      />
+      <small v-if="analysis.group">仅用于本书，不影响翻译和封面模型。</small>
+      <ReviewOptions
+        v-if="groups.length"
+        v-model="mode"
+        :review="review"
+        :groups="groups"
+        :disabled="locked"
+        :refreshing="refreshing"
+        @refresh="refreshModels"
       />
       <small v-if="note" role="status">{{ note }}</small>
-      <small v-if="group">仅用于这本书的手动分析，不影响翻译和封面模型。</small>
     </div>
     <span v-else-if="busy" class="muted">正在读取分析配置…</span>
     <form @submit.prevent="preview">
@@ -205,6 +199,10 @@ async function analyze() {
         <p class="tip">
           基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
           {{ estimate.output_tokens.toLocaleString() }} 个 token。查阅记忆和重试会增加用量。
+        </p>
+        <p v-if="estimate.review" class="tip">
+          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 额外最多
+          {{ estimate.review.max_calls }} 次请求，未计入提取用量和费用估算。
         </p>
         <details>
           <summary>前文检索与请求上限</summary>

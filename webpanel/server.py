@@ -390,8 +390,10 @@ def api_story(handler, match, body, query) -> None:
     work = _work_dir(match.group("work"))
     if work is None:
         return _error(handler, "作品不存在", 404)
-    if match.group("section") == "observer":
-        result = observer.request(work, body)
+    section = match.group("section")
+    if section in ("observer", "review"):
+        request = observer.request if section == "observer" else observer.review_request
+        result = request(work, body)
         return _json_response(handler, result, 200 if result.get("ok") else 409)
     result = story.book(work) if handler.command == "GET" else story.update(work, body)
     _json_response(handler, {"ok": True, **result})
@@ -1061,7 +1063,7 @@ ROUTES: List[Route] = [
     ("POST", _COVER, api_cover),
     ("GET", _COVER_ASSET, api_cover_asset),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story)$"), api_story),
-    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer)$"), api_story),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer|review)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),

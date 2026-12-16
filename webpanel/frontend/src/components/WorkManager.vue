@@ -41,6 +41,7 @@ async function submit() {
     else {
       remember(old, null)
       rememberAnalysis(old, null)
+      rememberAnalysis(old, null, 'review')
     }
     await refreshWorks()
     emit('changed', rename ? result.work : null)

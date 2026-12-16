@@ -1,0 +1,68 @@
+"""Run one consented review job. Client settings arrive over private stdin only."""
+
+import json
+import sys
+import uuid
+from contextlib import ExitStack, closing
+
+from novelkit import config, llm, observer, storage, story_review
+
+
+def run(packet):
+    work = config.resolve_work_dir(packet["work"])
+    reviewer = packet["review"]
+    batch_id = uuid.uuid4().hex
+    with ExitStack() as stack:
+        client = None
+
+        def review(**scope):
+            nonlocal client
+            if client is None:
+                client = stack.enter_context(
+                    closing(llm.create_client(**reviewer["client"]))
+                )
+            totals = story_review.run(
+                work,
+                client,
+                reviewer["selection"]["model"],
+                mode=reviewer["mode"],
+                batch_id=batch_id,
+                **scope,
+            )
+            print(
+                f"审核完成，确认 {totals['approved']} 条，合并 {totals['merged']} 条，"
+                f"忽略 {totals['rejected']} 条，留给人工 {totals['pending']} 条"
+            )
+
+        if "analysis" not in packet:
+            review(version=packet["version"], **packet["options"])
+            return
+        profile = packet["analysis"]
+        task = observer.plan(work, selection=profile["selection"], **packet["options"])
+        if task.estimate["version"] != packet["version"]:
+            raise storage.Conflict("作品或进度已变化，请重新估算")
+        analyst = stack.enter_context(closing(llm.create_client(**profile["client"])))
+
+        def after_chapter(number, ids):
+            # Never sweep in pre-existing drafts, including from the same chapter.
+            review(start=number, end=number, ids=ids)
+
+        added = observer.run(task, analyst, after_chapter=after_chapter)
+        print(f"分析完成，新增 {added} 条记录")
+
+
+def main():
+    try:
+        run(json.load(sys.stdin.buffer))
+        return 0
+    except (observer.Error, storage.Conflict, llm.DependencyError) as exc:
+        print(f"任务中止，{exc}")
+    except Exception as exc:  # noqa: BLE001
+        # Provider errors can contain private configuration and source passages.
+        print(f"任务中止（{type(exc).__name__}），请检查模型配置和原文")
+    print("已完成的章节和审核批次均已保存。请在待审核列表继续审核剩余草稿。")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

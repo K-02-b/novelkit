@@ -362,6 +362,7 @@ def _items(db, *, through=None, include_pending=False):
 
 
 def _snapshot(work, db):
+    from . import story_review
     from .story_audit import audit
 
     items = _items(db)
@@ -380,6 +381,7 @@ def _snapshot(work, db):
         "items": items,
         "issues": issues,
         "tree": story_tree.build(items),
+        **story_review.snapshot(db, items),
     }
 
 
@@ -501,6 +503,10 @@ def update(work, body):
         action = body.get("action")
         if action in ("approve", "reject", "restore"):
             _change_status(work, db, action, body.get("ids"))
+        elif action == "undo_review":
+            from . import story_review
+
+            story_review.undo(work, db, body.get("batch_id"))
         elif action == "edit":
             _edit(work, db, body)
         elif action == "create":
