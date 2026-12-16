@@ -31,7 +31,15 @@ function top() {
       <h1>全书逐章分析</h1>
     </header>
     <section class="continuity card section">
-      <StoryMemory ref="memory" :work="work" :memory-enabled="enabled" @jump="inspect" @top="top" />
+      <StoryMemory
+        ref="memory"
+        :open-reviews="!!$route.query.review"
+        :work="work"
+        :memory-enabled="enabled"
+        @jump="inspect"
+        @analyze="router.replace(bookRoute(work, 'analysis'))"
+        @top="top"
+      />
     </section>
   </div>
 </template>

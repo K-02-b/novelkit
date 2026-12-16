@@ -17,7 +17,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import align, memory, storage, text
+from . import align, memory, signals, storage, story_history, story_tree, text
 
 FILE = "story.sqlite3"
 KINDS = {
@@ -40,6 +40,7 @@ FIELDS = {
     "until",
     "known_by",
     "known_from",
+    "topic",
 }
 MAX_ITEMS = 50000
 
@@ -75,6 +76,7 @@ def _database(work: Path, *, write=False):
                 db.execute(
                     "CREATE INDEX IF NOT EXISTS visible ON facts(status, revealed)"
                 )
+                story_history.install(db)
                 if new:
                     # A rejected first edit should leave a readable empty store.
                     db.execute("PRAGMA user_version=1")
@@ -192,7 +194,7 @@ def _preference(raw):
     }
 
 
-def _prepare(work, raw, cache):
+def _prepare(work, raw, cache, *, db=None, exclude=None):
     if not isinstance(raw, dict) or raw.get("kind") not in tuple(KINDS):
         raise memory.MemoryInputError("请选择剧情记忆类别")
     kind = raw["kind"]
@@ -247,18 +249,42 @@ def _prepare(work, raw, cache):
         or item["subject"] == item["object"]
     ):
         raise memory.MemoryInputError("请引用包含相关名称的原句，双方名称不可相同")
-    return {**item, "digest": _digest(line)}
+    item["digest"] = _digest(line)
+    topic = _string(raw.get("topic", ""), "记忆主题", 32, True)
+    if topic:
+        item["topic"] = topic
+    return story_history.link(
+        db, item, raw, fresh=lambda base: _fresh(work, base, cache), exclude=exclude
+    )
 
 
-def _put(db, item, *, key=None, work=None):
+def _put(
+    db, item, *, key=None, work=None, inserted_ids=None, original_fingerprint=None
+):
     # Re-running an observer must not resurrect a previously rejected suggestion.
     fingerprint = (
         [item["before"].casefold(), item["after"].casefold()]
         if item["kind"] == "preference"
         else item
     )
+    # A topic suggested during re-analysis is a filing hint. The same fact
+    # at the same source must still match its pre-tree review decision.
+    if item.get("topic") and not item.get("operation"):
+        fingerprint = {k: v for k, v in item.items() if k != "topic"}
     signature = _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
     payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+    if item.get("operation") == "merge":
+        # Relinked drafts keep their extraction signature for idempotent re-runs.
+        # Also catch a later explicit merge proposal for the very same citation.
+        duplicate = db.execute(
+            "SELECT 1 FROM facts WHERE revealed=? AND payload=? AND id!=? LIMIT 1",
+            (item["revealed"], payload, key or ""),
+        ).fetchone()
+        if duplicate:
+            if key:
+                raise memory.MemoryInputError("此出处已经合并")
+            return 0
+        signature = original_fingerprint or signature
     if key:
         try:
             db.execute(
@@ -278,10 +304,14 @@ def _put(db, item, *, key=None, work=None):
             db.execute(
                 "UPDATE facts SET fingerprint=NULL WHERE fingerprint=?", (signature,)
             )
-    return db.execute(
+    new_key = uuid.uuid4().hex
+    count = db.execute(
         "INSERT OR IGNORE INTO facts VALUES (?,?,'pending',?,?)",
-        (uuid.uuid4().hex, signature, item["revealed"], payload),
+        (new_key, signature, item["revealed"], payload),
     ).rowcount
+    if count and inserted_ids is not None:
+        inserted_ids.append(new_key)
+    return count
 
 
 def _check_size(db):
@@ -290,33 +320,41 @@ def _check_size(db):
 
 
 @storage.locked()
-def add_drafts(work: Path, drafts: list[dict]) -> int:
+def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
     if not drafts:
         return 0
     with _database(work, write=True) as db:
         cache = {}
-        count = sum(_put(db, _prepare(work, raw, cache), work=work) for raw in drafts)
-        if count:
+        keys = []
+        for raw in drafts:
+            _put(db, _prepare(work, raw, cache, db=db), work=work, inserted_ids=keys)
+        if keys:
             _check_size(db)
             _changed(db)
-        return count
+    if inserted_ids is not None:
+        inserted_ids.extend(keys)
+    return len(keys)
 
 
-def _items(db, *, through=None):
+def _items(db, *, through=None, include_pending=False):
     if db is None:
         return []
     sql = "SELECT id,status,payload FROM facts"
-    rows = (
-        db.execute(sql)
-        if through is None
-        else db.execute(
-            sql + " WHERE status='approved' AND revealed<=? ORDER BY revealed,rowid",
+    if through is None:
+        rows = db.execute(sql)
+    else:
+        condition = (
+            "status IN ('approved','pending')"
+            if include_pending
+            else "status='approved'"
+        )
+        rows = db.execute(
+            sql + f" WHERE {condition} AND revealed<=? ORDER BY revealed,rowid",
             (through,),
         )
-    )
     try:
         return [
-            {**json.loads(raw), "id": key, "status": status}
+            story_history.metadata({**json.loads(raw), "id": key, "status": status})
             for key, status, raw in rows
         ]
     except (ValueError, TypeError) as exc:
@@ -324,6 +362,7 @@ def _items(db, *, through=None):
 
 
 def _snapshot(work, db):
+    from . import story_review
     from .story_audit import audit
 
     items = _items(db)
@@ -336,7 +375,14 @@ def _snapshot(work, db):
         for c in memory.load(work)["cards"]
     ]
     issues = audit(items, cards)
-    return {**_settings(db), "items": items, "issues": issues}
+    story_history.attach(db, items)
+    return {
+        **_settings(db),
+        "items": items,
+        "issues": issues,
+        "tree": story_tree.build(items),
+        **story_review.snapshot(db, items),
+    }
 
 
 def book(work):
@@ -344,7 +390,7 @@ def book(work):
         return _snapshot(work, db)
 
 
-def _change_status(work, db, action, ids):
+def _change_status(work, db, action, ids, *, actor="human"):
     if (
         not isinstance(ids, list)
         or not 1 <= len(ids) <= 500
@@ -364,6 +410,17 @@ def _change_status(work, db, action, ids):
             row[0] != "pending" or not _fresh(work, json.loads(row[1]), cache)
         ):
             raise storage.Conflict("仅能确认依据有效的待审记录，整批未修改")
+        if action == "approve":
+            item = json.loads(row[1])
+            if item.get("target_id"):
+                validated = story_history.link(
+                    db, dict(item), item, fresh=lambda base: _fresh(work, base, cache)
+                )
+                if validated != item:
+                    raise storage.Conflict("原版本已修改，请核对最新内容")
+        elif row[0] == "approved":
+            story_history.protect_children(db, key)
+        story_history.record(db, key, action, actor=actor)
         db.execute("UPDATE facts SET status=? WHERE id=?", (target, key))
 
 
@@ -387,10 +444,47 @@ def _edit(work, db, body):
         and not {"chapter", "paragraph", "quote"} <= changes.keys()
     ):
         raise storage.Conflict("依据已变更，请重新绑定原句")
-    item = _prepare(work, {**old, **changes}, {})
+    story_history.protect_children(db, key)
+    item = _prepare(work, {**old, **changes}, {}, db=db, exclude=key)
     if item["kind"] != "preference":
         _check_source(work, item, body)
+    story_history.record(db, key, "edit")
     _put(db, item, key=key)
+
+
+def merge_draft(work, db, key, target_id, *, actor="human"):
+    """Link an existing draft as an additional citation; the caller owns the transaction."""
+    row = db.execute(
+        "SELECT payload, fingerprint FROM facts WHERE id=? AND status='pending'", (key,)
+    ).fetchone()
+    if not row:
+        raise storage.Conflict("请选择待审记录")
+    raw = json.loads(row[0])
+    if raw["kind"] == "preference" or raw.get("target_id") or not _fresh(work, raw, {}):
+        raise storage.Conflict("此记录无法合并，请核对原文和版本")
+    item = _prepare(
+        work, {**raw, "operation": "merge", "target_id": target_id}, {}, db=db
+    )
+    story_history.record(db, key, "merge", actor=actor)
+    _put(db, item, key=key, original_fingerprint=row[1])
+    return tuple(row)
+
+
+def unmerge_draft(db, key, payload, fingerprint, *, actor="human"):
+    """Restore an exact pre-merge snapshot for a batch undo."""
+    row = db.execute(
+        "SELECT payload FROM facts WHERE id=? AND status='pending'", (key,)
+    ).fetchone()
+    if not row or json.loads(row[0]).get("operation") != "merge":
+        raise storage.Conflict("已合并的记录发生变化，请重新核对")
+    story_history.record(db, key, "unmerge", actor=actor)
+    try:
+        db.execute(
+            "UPDATE facts SET payload=?,fingerprint=? WHERE id=?",
+            (payload, fingerprint, key),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise storage.Conflict("原有记忆已被重新提取，无法撤销合并") from exc
 
 
 def _check_source(work, item, body):
@@ -409,16 +503,22 @@ def update(work, body):
         action = body.get("action")
         if action in ("approve", "reject", "restore"):
             _change_status(work, db, action, body.get("ids"))
+        elif action == "undo_review":
+            from . import story_review
+
+            story_review.undo(work, db, body.get("batch_id"))
         elif action == "edit":
             _edit(work, db, body)
         elif action == "create":
             raw = body.get("item")
             if not isinstance(raw, dict) or raw.get("kind") == "preference":
                 raise memory.MemoryInputError("请填写剧情记忆")
-            item = _prepare(work, raw, {})
+            item = _prepare(work, raw, {}, db=db)
             _check_source(work, item, body)
-            if not _put(db, item):
+            keys = []
+            if not _put(db, item, inserted_ids=keys):
                 raise memory.MemoryInputError("此条记忆已存在，请在列表中核对")
+            story_history.record(db, keys[0], "create")
             _check_size(db)
         elif action == "settings":
             learning = body.get("learning", current["learning"])
@@ -437,28 +537,7 @@ def update(work, body):
 
 
 def _visible(items, number, viewpoint):
-    """Pick versions before testing hashes. An expired or stale successor masks old state."""
-    current = defaultdict(list)
-    for item in items:
-        if viewpoint and (item.get("known_from") or 0) > number:
-            continue
-        if item["known_by"] and viewpoint not in item["known_by"]:
-            continue
-        kind = item["kind"]
-        if kind in ("identity", "setting", "relationship", "voice"):
-            group = current[kind, item["subject"], item["object"]]
-            if group and group[0]["revealed"] < item["revealed"]:
-                group.clear()
-            group.append(item)
-        elif item["until"] is None or item["until"] >= number:
-            yield item
-    for group in current.values():
-        valid = [i for i in group if i["until"] is None or i["until"] >= number]
-        if (
-            valid
-            and len({" ".join(i["value"].split()).rstrip("。") for i in valid}) == 1
-        ):
-            yield valid[-1]
+    return story_history.visible(items, number, viewpoint)
 
 
 def select(work, number, source, nearby, active, *, ambiguous=()):
@@ -523,6 +602,8 @@ def select(work, number, source, nearby, active, *, ambiguous=()):
         "event": 1,
         "preference": 0,
     }
+
+    terms = signals.phrases(source)
     candidates = []
     for item in items:
         kind, subject, obj = item["kind"], item["subject"], item["object"]
@@ -534,19 +615,40 @@ def select(work, number, source, nearby, active, *, ambiguous=()):
         if kind == "preference" and (item["before"].casefold(), subject) in conflicts:
             continue
         hits = sum(n in source or n in direct for n in people)
-        rank = hits, priorities[kind], item["revealed"], item["paragraph"]
-        candidates.append((rank, item))
+        overlap = story_tree.relevance(item, terms) if people else 0
+        core = kind in ("identity", "alias")
+        rank = (
+            hits,
+            core,
+            overlap,
+            priorities[kind],
+            item["revealed"],
+            item["paragraph"],
+        )
+        matched = [name for name in people if name in names or name in related]
+        candidates.append((rank, item, matched))
 
     result, seen = [], set()
     num_preferences = 0
-    for _, item in sorted(candidates, key=lambda pair: pair[0], reverse=True):
+    per_name = defaultdict(int)
+    for rank, item, matched in sorted(
+        candidates, key=lambda pair: pair[0], reverse=True
+    ):
         key = item["kind"], item["subject"], item["object"], item["value"]
         pref = item["kind"] == "preference"
         if key in seen or (pref and num_preferences >= 3):
             continue
+        # Charge matches to the names actually present, including the object
+        # of a relationship. Extra slots need cues beyond a single name.
+        limit = 6 if rank[0] >= 2 or rank[2] else 3
+        if not pref and any(per_name[name] >= limit for name in matched):
+            continue
         if _fresh(work, item, cache):
             seen.add(key)
             result.append({**item, "viewpoint": viewpoint})
+            if not pref:
+                for name in matched:
+                    per_name[name] += 1
             num_preferences += int(pref)
             if len(result) >= 12:
                 break

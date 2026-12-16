@@ -1,5 +1,7 @@
 import { inspectEndpoint, modelList, protocolInfo } from './profiles.js'
 
+export const taskLabels = { image: '生图', summary: '总结', analysis: '分析', review: '审核' }
+
 export function taskGroups(credentials) {
   return credentials.profiles
     .filter((group) => group.configured)
@@ -49,7 +51,7 @@ export function modelStatus(group, choice, kind, imageCount = 0) {
   const subscription = protocolInfo(group.protocol).subscription
   const cap = group.capabilities?.[choice.model] || {}
   if (kind !== 'image' && (cap.text_input === false || cap.text_output === false))
-    return { error: (kind === 'analysis' ? '分析' : '总结') + '需要支持文本输入和输出的模型。' }
+    return { error: taskLabels[kind] + '需要支持文本输入和输出的模型。' }
   if (subscription) {
     if (kind === 'image' && imageCount > 0 && cap.image_input === false)
       return { error: '该模型不支持图片输入，请换用可识图的模型。' }

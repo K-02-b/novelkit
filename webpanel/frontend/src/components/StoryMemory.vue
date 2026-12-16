@@ -3,25 +3,33 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, useLoader } from '../api'
 import { finished } from '../jobs'
-import { kindLabels, visibleAt } from '../story'
+import { kindLabels, versionDraft, visibleAt } from '../story'
 import StoryAnalysis from './StoryAnalysis.vue'
 import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
 import StoryMap from './StoryMap.vue'
 import StoryRecord from './StoryRecord.vue'
+import StoryReview from './StoryReview.vue'
+import StoryTree from './StoryTree.vue'
 
-const props = defineProps({ work: String, chapter: Object, memoryEnabled: Boolean })
-const emit = defineEmits(['saved', 'jump', 'top'])
+const props = defineProps({
+  work: String,
+  chapter: Object,
+  memoryEnabled: Boolean,
+  openReviews: Boolean,
+})
+const emit = defineEmits(['saved', 'jump', 'top', 'analyze'])
 const path = workPath(props.work, '/story')
 const { busy: reading, load, error } = useLoader()
 const writing = ref(false)
 const busy = computed(() => reading.value || writing.value)
 const result = shallowRef(null)
 const message = ref('')
-const view = ref('analysis')
+const view = ref(props.openReviews ? 'queue' : 'analysis')
 const query = ref('')
 const kind = ref('')
-const rejected = ref(false)
+const queueStatus = ref('pending')
+const rejected = computed(() => queueStatus.value === 'rejected')
 const at = ref(props.chapter?.num)
 const viewpoint = ref('')
 const graph = ref(false)
@@ -38,6 +46,7 @@ const pending = computed(() => result.value?.items.filter((i) => i.status === 'p
 const sections = computed(() => ({
   analysis: '提取剧情记忆',
   queue: '待审核 · ' + pending.value,
+  tree: '记忆树',
   timeline: '时间线与关系图',
   audit: '整理记忆 · ' + issues.value.length,
   preferences: '校稿偏好',
@@ -52,6 +61,7 @@ const items = computed(() => {
       if (view.value === 'preferences') return i.kind === 'preference'
       if (timeline ? i.status !== 'approved' : i.status !== (rejected.value ? 'rejected' : 'pending'))
         return false
+      if (!timeline && queueStatus.value === 'manual' && i.review?.decision !== 'pending') return false
       if (kind.value && i.kind !== kind.value) return false
       return (
         !q ||
@@ -72,7 +82,7 @@ const items = computed(() => {
 const pageSize = 20
 const page = computed(() => items.value.slice(offset.value, offset.value + pageSize))
 const valid = computed(() => page.value.filter((i) => !i.stale))
-watch([view, query, kind, rejected, at, all], () => {
+watch([view, query, kind, queueStatus, at, all], () => {
   selected.value = []
   offset.value = 0
   limit.value = 20
@@ -103,7 +113,7 @@ reload()
 watch(finished, (meta) => {
   if (
     meta.work !== props.work ||
-    !['observe', 'translate'].includes(meta.kind) ||
+    !['observe', 'translate', 'story-review'].includes(meta.kind) ||
     writing.value ||
     editing.value
   )
@@ -115,13 +125,20 @@ watch(finished, (meta) => {
       failed: '分析未完成，请点顶栏铃铛查看详情。',
       cancelled: '已停止分析，已完成的章节保留。',
     }[meta.state]
+  if (meta.kind === 'story-review')
+    message.value = {
+      done: '审核完成，可在「待审核」的审核记录中查看理由或撤销。',
+      failed: '审核未完成，请点顶栏铃铛查看详情。已保存的结果保留。',
+      cancelled: '已停止审核，已保存的结果保留。',
+    }[meta.state]
 })
 function change(key) {
   if (!canLeave()) return
+  if (props.openReviews && key === 'analysis') return emit('analyze')
   view.value = key
   kind.value = ''
   query.value = ''
-  rejected.value = false
+  queueStatus.value = 'pending'
   graph.value = false
   all.value = false
   selected.value = []
@@ -132,12 +149,19 @@ function change(key) {
   emit('top')
 }
 function edit(item) {
-  editing.value = item || {
-    kind: 'identity',
-    chapter: props.chapter.num,
-    paragraph: 1,
-    revealed: props.chapter.num,
-  }
+  if (item?.parent) editing.value = versionDraft(item.parent, props.chapter?.num)
+  else if (item)
+    editing.value = {
+      ...item,
+      fixed: !!item.target_id || result.value.items.some((i) => i.target_id === item.id),
+    }
+  else
+    editing.value = {
+      kind: 'identity',
+      chapter: props.chapter.num,
+      paragraph: 1,
+      revealed: props.chapter.num,
+    }
   message.value = ''
   error.value = ''
   emit('top')
@@ -167,7 +191,7 @@ async function save(change, note) {
 function changeViewAfterSave() {
   offset.value = 0
   view.value = 'queue'
-  rejected.value = false
+  queueStatus.value = 'pending'
   query.value = ''
   kind.value = ''
 }
@@ -199,13 +223,13 @@ function clearHistory() {
     <div v-if="!editing" class="row tight story-nav">
       <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
         <button
-          v-for="key in ['analysis', 'queue']"
+          v-for="key in ['analysis', 'queue', 'tree']"
           :key="key"
           :aria-pressed="view === key"
           :disabled="writing"
           @click="change(key)"
         >
-          {{ key === 'analysis' ? '逐章分析' : sections.queue }}
+          {{ key === 'analysis' ? '逐章分析' : sections[key] }}
         </button>
       </div>
       <label v-else class="row flex"
@@ -221,7 +245,7 @@ function clearHistory() {
         </select>
       </label>
       <button
-        v-if="chapter || view === 'queue'"
+        v-if="chapter || view !== 'analysis'"
         class="icon ghost"
         :disabled="busy"
         aria-label="刷新剧情记忆"
@@ -262,6 +286,15 @@ function clearHistory() {
           :chapter="chapter?.num"
           @started="message = ''"
         />
+        <StoryTree
+          v-else-if="view === 'tree'"
+          :tree="result.tree"
+          :by-id="byId"
+          :busy="busy"
+          @change="status"
+          @edit="edit"
+          @jump="$emit('jump', $event)"
+        />
         <div v-else-if="view === 'audit'" class="stack tight">
           <strong>记忆整理 · {{ issues.length }} 条提示</strong>
           <small
@@ -285,12 +318,23 @@ function clearHistory() {
         <template v-else>
           <div v-if="view === 'queue'" class="stack tight">
             <div class="row wrap between tight">
-              <strong>{{ rejected ? '已忽略' : '核对草稿' }}</strong>
+              <strong>{{
+                { rejected: '已忽略', pending: '核对草稿', manual: '需人工复核' }[queueStatus]
+              }}</strong>
               <button v-if="chapter" class="small" :disabled="busy" @click="edit()">
                 <Plus />新增剧情记忆
               </button>
             </div>
             <small>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
+            <StoryReview
+              :open-reviews="openReviews"
+              :work="work"
+              :story="result"
+              :selected="selected"
+              :disabled="busy"
+              @started="message = ''"
+              @undo="save({ action: 'undo_review', batch_id: $event }, '已撤销本批 AI 审核。')"
+            />
           </div>
           <div v-else-if="view === 'timeline'" class="stack tight">
             <label class="row tight"
@@ -365,7 +409,9 @@ function clearHistory() {
           />
           <div v-else class="stack tight">
             <details v-if="view !== 'preferences'">
-              <summary>搜索与筛选 {{ query || kind || rejected ? '· 已筛选' : '' }}</summary>
+              <summary>
+                搜索与筛选 {{ query || kind || queueStatus !== 'pending' ? '· 已筛选' : '' }}
+              </summary>
               <div class="row tight wrap">
                 <input
                   class="flex"
@@ -374,13 +420,9 @@ function clearHistory() {
                   aria-label="搜索剧情记忆"
                   placeholder="搜索人物、原句或章号"
                 />
-                <select
-                  v-if="view === 'queue'"
-                  aria-label="审核状态"
-                  :value="rejected ? 'rejected' : 'pending'"
-                  @change="rejected = $event.target.value === 'rejected'"
-                >
+                <select v-if="view === 'queue'" aria-label="审核状态" v-model="queueStatus">
                   <option value="pending">待审核</option>
+                  <option value="manual">需人工复核</option>
                   <option value="rejected">已忽略</option>
                 </select>
                 <select v-model="kind" aria-label="剧情记忆类别">
@@ -433,6 +475,8 @@ function clearHistory() {
               v-for="item in page"
               :key="item.id"
               :batch="!!selected.length"
+              :target="byId.get(item.target_id)"
+              :bounded="view === 'timeline' && !all"
               :item="item"
               :busy="busy"
               @jump="$emit('jump', $event)"
@@ -470,6 +514,11 @@ function clearHistory() {
 .story-nav {
   border-bottom: 1px solid var(--line);
   padding-bottom: 12px;
+}
+.story-nav .continuity-tabs button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .story-nav label {
   white-space: nowrap;

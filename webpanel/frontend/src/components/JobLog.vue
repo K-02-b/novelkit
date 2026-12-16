@@ -1,49 +1,53 @@
 <script setup>
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { Bell, Check, ChevronDown, LoaderCircle, Square, TriangleAlert, X } from '@lucide/vue'
+import {
+  Bell,
+  Check,
+  CheckCheck,
+  ChevronDown,
+  LoaderCircle,
+  Square,
+  TriangleAlert,
+  X,
+} from '@lucide/vue'
 import { usePreference } from '../api'
 import { job, restoreJob } from '../jobs'
+import { recentTasks, readTaskIds, markResultsRead } from '../jobNotifications'
 import JobDetails from './JobDetails.vue'
 
 const route = useRoute()
 const panel = ref(null)
 const selected = ref('')
-const seen = usePreference('lastReadJob', '')
+const legacyRead = usePreference('lastReadJob', '')
+const savedRead = usePreference('readJobs', '')
+const entries = computed(() => recentTasks(job.current, job.recent))
+const read = computed(() => readTaskIds(savedRead.value, legacyRead.value, entries.value))
+const unread = computed(() =>
+  entries.value.filter((item) => item.state !== 'running' && !read.value.has(item.id)),
+)
+function markRead(items) {
+  savedRead.value = markResultsRead(read.value, items)
+}
 const states = {
   running: { label: '进行中', icon: LoaderCircle },
   done: { label: '已完成', icon: Check },
   failed: { label: '任务失败', icon: TriangleAlert },
   cancelled: { label: '已取消', icon: Square },
 }
-const marker = computed(() => {
-  const latest = job.current
-  return latest && (latest.state === 'running' || seen.value !== latest.id) ? latest.state : ''
-})
+const marker = computed(() => (job.current?.state === 'running' ? 'running' : unread.value[0]?.state))
 const hint = computed(() => {
   if (job.reconnecting) return '任务通知 · 正在重连'
   if (!marker.value) return '任务通知'
   return '任务通知 · ' + states[marker.value].label + (marker.value === 'running' ? '' : '（未读）')
 })
-const entries = computed(() =>
-  job.current
-    ? [job.current, ...job.recent.filter((item) => item.id !== job.current.id)].slice(0, 10)
-    : [],
-)
-
 watch([() => job.open, () => job.current?.id], ([open, id]) => {
   selected.value = open ? id : ''
-})
-watch([() => job.open, () => job.current], ([open, latest]) => {
-  if (open && latest && latest.state !== 'running') seen.value = latest.id
 })
 watch(
   () => job.open,
   (open) => {
-    if (!open) {
-      job.recent = []
-      return
-    }
+    if (!open) return
     panel.value.showModal()
     restoreJob()
   },
@@ -90,7 +94,17 @@ onUnmounted(() => window.removeEventListener('focus', restoreJob))
     <div class="panel-inner">
       <div class="row between panel-heading">
         <h2 id="recent-jobs">最近任务</h2>
-        <button class="icon ghost" aria-label="关闭任务通知" @click="panel.close()"><X /></button>
+        <div class="row tight">
+          <button
+            v-if="entries.length"
+            class="ghost small read-all"
+            :disabled="!unread.length || job.loading || !!job.historyError"
+            @click="markRead(unread)"
+          >
+            <CheckCheck :size="16" />全部已读
+          </button>
+          <button class="icon ghost" aria-label="关闭任务通知" @click="panel.close()"><X /></button>
+        </div>
       </div>
       <div class="entries">
         <p v-if="job.historyError" class="alert">{{ job.historyError }}</p>
@@ -120,6 +134,9 @@ onUnmounted(() => window.removeEventListener('focus', restoreJob))
                 <time :datetime="item.started" :title="item.started">{{
                   item.started?.slice(5, 16)
                 }}</time>
+                <small v-if="item.state !== 'running'" :class="{ unread: !read.has(item.id) }">
+                  {{ read.has(item.id) ? '已读' : '未读' }}
+                </small>
               </span>
               <span class="entry-label" :class="{ truncate: selected !== item.id }">{{
                 item.label
@@ -127,7 +144,13 @@ onUnmounted(() => window.removeEventListener('focus', restoreJob))
             </span>
             <ChevronDown :class="{ flip: selected === item.id }" />
           </button>
-          <JobDetails v-if="selected === item.id" :item="item" @navigate="panel.close()" />
+          <JobDetails
+            v-if="selected === item.id"
+            :item="item"
+            :unread="!read.has(item.id)"
+            @mark-read="markRead([item])"
+            @navigate="panel.close()"
+          />
         </div>
       </div>
     </div>
@@ -184,6 +207,15 @@ onUnmounted(() => window.removeEventListener('focus', restoreJob))
 }
 .panel-heading h2 {
   font-size: 16px;
+}
+.read-all:not(:disabled),
+.unread {
+  color: var(--accent);
+}
+.entry-text small {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .entries {
   padding: 6px;

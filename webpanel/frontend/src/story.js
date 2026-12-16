@@ -36,7 +36,31 @@ export function isEdge(item) {
   return item.kind === 'relationship' || item.kind === 'alias'
 }
 
-// Match novelkit.story._visible: choose the latest state before testing freshness.
+export const operations = {
+  create: '新建',
+  update: '更新',
+  append: '补充',
+  archive: '失效',
+  merge: '合并出处',
+}
+
+export function versionDraft(target, currentChapter) {
+  const chapter = Math.max(target.chapter + 1, target.revealed, currentChapter ?? 0)
+  return {
+    parent: target,
+    kind: target.kind,
+    subject: target.subject,
+    object: target.object,
+    topic: target.topic || '',
+    chapter,
+    paragraph: 1,
+    revealed: chapter,
+    known_by: target.known_by,
+    known_from: target.known_from == null ? null : Math.max(chapter, target.known_from),
+  }
+}
+
+// Use the backend's stable node ID. Keep the old fallback for legacy snapshots.
 export function visibleAt(items, chapter, viewpoint) {
   if (!Number.isInteger(chapter) || chapter < 0) return []
   const states = new Map()
@@ -46,21 +70,31 @@ export function visibleAt(items, chapter, viewpoint) {
   for (const item of items) {
     if (
       item.status !== 'approved' ||
+      item.operation === 'merge' ||
       item.revealed > chapter ||
       (item.known_by.length && !item.known_by.includes(viewpoint)) ||
       (viewpoint && item.known_from != null && item.known_from > chapter)
     )
       continue
-    if (['identity', 'setting', 'relationship', 'voice'].includes(item.kind)) {
-      const key = JSON.stringify([item.kind, item.subject, item.object])
+    if (
+      item.kind !== 'preference' &&
+      (item.node_id || ['identity', 'setting', 'relationship', 'voice'].includes(item.kind))
+    ) {
+      const key = item.node_id || JSON.stringify([item.kind, item.subject, item.object])
       const group = states.get(key)
       if (!group || group[0].revealed < item.revealed) states.set(key, [item])
       else if (group[0].revealed === item.revealed) group.push(item)
     } else if (!item.stale && valid(item)) shown.push(item)
   }
   for (const group of states.values()) {
-    const latest = group.filter(valid)
-    if (latest.length && !latest.at(-1).stale && new Set(latest.map(normalize)).size === 1) {
+    const superseded = new Set(group.map((i) => i.target_id).filter(Boolean))
+    const latest = group.filter((i) => valid(i) && !superseded.has(i.id))
+    if (
+      latest.length &&
+      !latest.some((i) => i.operation === 'archive') &&
+      !latest.at(-1).stale &&
+      new Set(latest.map(normalize)).size === 1
+    ) {
       shown.push(latest.at(-1))
     }
   }
@@ -81,6 +115,9 @@ export function duplicateDrafts(group, keep) {
         i.until === keep.until &&
         i.known_from === keep.known_from &&
         i.kind === keep.kind &&
+        i.topic === keep.topic &&
+        i.operation === keep.operation &&
+        i.target_id === keep.target_id &&
         i.subject === keep.subject &&
         i.object === keep.object &&
         i.value === keep.value &&
@@ -102,4 +139,41 @@ export function connections(items) {
     add(item.object, item.subject, false, item)
   }
   return graph
+}
+
+// Keep references to facts, never clone a second copy of their source text.
+export function filterTree(tree, byId, query, status) {
+  const key = query.trim().toLowerCase()
+  if (!key && !status) return tree
+  const match = (value) =>
+    String(value ?? '')
+      .toLowerCase()
+      .includes(key)
+  const entries = []
+  for (const entry of tree) {
+    const branches = []
+    let count = 0
+    let pending = 0
+    const name = match(entry.name)
+    for (const branch of entry.branches) {
+      const nodes = []
+      const category = name || match(kindLabels[branch.kind])
+      for (const node of branch.nodes) {
+        const title = category || match(node.title)
+        const ids = node.ids.filter((id) => {
+          const item = byId.get(id)
+          if (!item || (status && item.status !== status)) return false
+          if (!title && ![item.subject, item.object, item.value, item.quote, item.chapter].some(match))
+            return false
+          count++
+          if (item.status === 'pending') pending++
+          return true
+        })
+        if (ids.length) nodes.push({ ...node, ids })
+      }
+      if (nodes.length) branches.push({ ...branch, nodes })
+    }
+    if (branches.length) entries.push({ ...entry, count, pending, branches })
+  }
+  return entries
 }

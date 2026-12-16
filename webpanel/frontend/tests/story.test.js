@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { initialChoice, modelStatus } from '../src/taskModels.js'
 import {
   chapterRange,
+  filterTree,
   analysisCost,
   paragraphRow,
   visibleAt,
+  versionDraft,
   connections,
   duplicateDrafts,
 } from '../src/story.js'
@@ -112,4 +114,87 @@ test('duplicate cleanup only offers other pending exact matches with the same sc
   ]
   assert.deepEqual(duplicateDrafts(items, first), ['duplicate'])
   assert.deepEqual(duplicateDrafts(items, draft), [])
+})
+
+test('memory tree filters facts and cross-links without changing the original nodes', () => {
+  const relationship = {
+    ...first,
+    id: 'link',
+    subject: '九爷',
+    object: '小舟',
+    kind: 'relationship',
+    value: '亲属',
+    status: 'pending',
+    quote: '九爷是小舟的姐姐。',
+  }
+  const byId = new Map([first, next, relationship].map((item) => [item.id, item]))
+  const link = { kind: 'relationship', nodes: [{ id: 'a', title: '亲属', ids: ['link'] }] }
+  const tree = [
+    {
+      name: '九爷',
+      count: 3,
+      pending: 1,
+      branches: [link, { kind: 'identity', nodes: [{ id: 'b', title: '身份', ids: ['one', 'two'] }] }],
+    },
+    { name: '小舟', count: 1, pending: 1, branches: [link] },
+  ]
+  assert.equal(filterTree(tree, byId, ' ', ''), tree)
+  assert.equal(filterTree(tree, byId, '姐姐', 'pending').length, 2)
+  assert.equal(filterTree(tree, byId, '关系', 'approved').length, 0)
+  const [entry] = filterTree(tree, byId, '船长', 'approved')
+  assert.deepEqual(entry.branches[0].nodes[0].ids, ['two'])
+  assert.equal(entry.pending, 0)
+  assert.equal(entry.count, 1)
+  assert.equal(tree[0].branches[1].nodes[0].ids.length, 2)
+})
+
+test('versions retain their own topic, scoped changes, and chapter history', () => {
+  const base = { ...first, node_id: 'name', chapter: 1 }
+  const update = { ...next, node_id: 'name', operation: 'update', target_id: base.id }
+  const extra = {
+    ...update,
+    operation: 'append',
+    target_id: update.id,
+    id: 'three',
+    value: '新任船长，指挥渔船',
+  }
+  const event = { ...base, id: 'event', node_id: 'storm', kind: 'event', value: '遇到风暴' }
+  const merged = { ...extra, id: 'another', operation: 'merge', target_id: extra.id, revealed: 120 }
+  const closed = {
+    ...extra,
+    id: 'archive',
+    operation: 'archive',
+    target_id: extra.id,
+    known_by: ['小舟'],
+    revealed: 125,
+  }
+  const data = [base, event, update, extra, merged, closed]
+  assert.deepEqual(visibleAt(data, 80, ''), [base, event])
+  assert.deepEqual(visibleAt(data, 90, '小舟'), [base, event])
+  assert.deepEqual(visibleAt(data, 110, '小舟'), [extra, event])
+  assert.deepEqual(visibleAt(data, 124, '小舟'), [extra, event])
+  assert.deepEqual(visibleAt(data, 125, '小舟'), [event])
+  assert.deepEqual(visibleAt(data, 125, ''), [extra, event])
+  assert.deepEqual(visibleAt(data, 125, '阿九'), [extra, event])
+})
+
+test('new version starts with a new citation and respects the predecessor reveal', () => {
+  const source = {
+    ...first,
+    chapter: 0,
+    paragraph: 6,
+    quote: '旧依据',
+    revealed: 4,
+    known_from: 6,
+    topic: '职位',
+  }
+  const draft = versionDraft(source, 0)
+  assert.equal(draft.chapter, 4)
+  assert.equal(draft.parent, source)
+  assert.equal(draft.known_from, 6)
+  assert.equal(draft.topic, '职位')
+  assert.equal(versionDraft(source, 9).known_from, 9)
+  assert.equal(draft.id, undefined)
+  assert.equal(draft.quote, undefined)
+  assert.equal(draft.value, undefined)
 })

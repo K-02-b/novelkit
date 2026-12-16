@@ -1,0 +1,298 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { Calculator, History, LoaderCircle, Sparkles } from '@lucide/vue'
+import { request, workPath } from '../api'
+import { chapterTitle } from '../book'
+import { job, running, cancelJob, startJob } from '../jobs'
+import { matchesReview, reviewConsent, reviewDecisions, reviewRange, reviewModes } from '../storyReview'
+import { useStoryModels } from '../useStoryModels'
+import ReviewOptions from './ReviewOptions.vue'
+
+const props = defineProps({
+  work: String,
+  story: Object,
+  selected: Array,
+  disabled: Boolean,
+  openReviews: Boolean,
+})
+const emit = defineEmits(['undo', 'started'])
+const {
+  review,
+  credentials,
+  groups,
+  locked,
+  busy,
+  error,
+  note,
+  load,
+  refreshing,
+  loadProfiles,
+  refreshModels,
+} = useStoryModels(props.work)
+const mode = ref('smart')
+const scope = ref(props.selected.length ? 'selected' : 'all')
+const start = ref(1)
+const end = ref(1)
+const force = ref(false)
+const estimate = ref(null)
+const blocked = computed(() => props.disabled || locked.value)
+const reviewing = computed(
+  () => running.value && job.current?.kind === 'story-review' && job.current.work === props.work,
+)
+const range = computed(() => reviewRange(scope.value, props.selected, start.value, end.value))
+const batches = computed(() => props.story.review_batches || [])
+const batchId = ref('')
+const current = computed(() => batches.value.find((b) => b.id === batchId.value) || batches.value[0])
+const showReasons = ref(false)
+const limit = ref(20)
+const explanations = computed(() =>
+  showReasons.value ? props.story.items.filter((i) => i.review?.batch_id === current.value.id) : [],
+)
+watch(current, () => {
+  showReasons.value = false
+  limit.value = 20
+})
+watch(
+  () => batches.value[0]?.id,
+  () => {
+    batchId.value = ''
+  },
+)
+const settings = computed(() => ({
+  ...range.value,
+  force: force.value,
+  mode: mode.value,
+  ...review.choice,
+  profile_version: credentials.value?.version,
+}))
+
+watch(
+  () => props.selected.length,
+  (n, previous) => {
+    if (n && !previous) scope.value = 'selected'
+  },
+)
+watch([settings, refreshing, () => props.story.version, running], () => {
+  estimate.value = null
+})
+function open(event) {
+  if (event.target.open && !credentials.value && !busy.value) loadProfiles()
+}
+
+function preview() {
+  if (blocked.value || !range.value || review.error) return
+  const options = settings.value
+  const revision = props.story.version
+  estimate.value = null
+  load(
+    (signal) =>
+      request(workPath(props.work, '/review'), {
+        method: 'POST',
+        body: { ...options, action: 'estimate' },
+        signal,
+      }),
+    (data) => {
+      // A manual change in the queue can finish while the estimate is loading.
+      if (settings.value !== options || props.story.version !== revision || running.value) return
+      const plan = { mode: mode.value, ...data.estimate }
+      if (plan.count && !matchesReview(mode.value, review.choice, plan)) {
+        error.value = '未能核对审核模型和调用上限，请重新估算。'
+        return
+      }
+      estimate.value = plan
+    },
+  )
+}
+
+async function submit() {
+  const plan = estimate.value
+  if (!plan?.count || blocked.value || !range.value || review.error) return
+  const message =
+    `即将审核《${props.work}》的 ${plan.count} 条草稿。\n` + reviewConsent(plan, review.group)
+  if (!confirm(message + '\n现在开始吗？')) return
+  error.value = ''
+  try {
+    if (
+      await startJob(props.work, 'review', {
+        ...settings.value,
+        action: 'start',
+        consent: true,
+        version: plan.version,
+      })
+    )
+      emit('started')
+  } catch (e) {
+    error.value = e.message
+    estimate.value = null
+  }
+}
+
+function undo(batch) {
+  if (blocked.value || batch.undone) return
+  if (
+    confirm(
+      `撤销《${props.work}》本批 ${batch.count} 条 AI 审核结果？已确认的草稿可能不再用于翻译，已保存的译文不变。`,
+    )
+  )
+    emit('undo', batch.id)
+}
+</script>
+
+<template>
+  <div class="stack tight">
+    <details class="review-box" @toggle="open">
+      <summary><Sparkles :size="15" /> AI 审核 <small>使用已有草稿</small></summary>
+      <div class="stack">
+        <span v-if="!credentials && busy" class="quiet">正在读取配置…</span>
+        <template v-if="credentials">
+          <ReviewOptions
+            v-model="mode"
+            standalone
+            :review="review"
+            :groups="groups"
+            :disabled="blocked"
+            :refreshing="refreshing"
+            @refresh="refreshModels"
+          />
+          <small v-if="note" role="status">{{ note }}</small>
+          <fieldset :disabled="blocked" class="stack tight">
+            <label class="row tight">
+              审核范围
+              <select v-model="scope" class="flex" aria-label="审核范围">
+                <option value="all">全书待审草稿</option>
+                <option value="selected">当前勾选的 {{ selected.length }} 条</option>
+                <option value="range">指定范围</option>
+              </select>
+            </label>
+            <div v-if="scope === 'range'" class="row">
+              <label class="flex"
+                >起始章<input v-model.number="start" type="number" min="0" max="999999999"
+              /></label>
+              <label class="flex"
+                >结束章<input v-model.number="end" type="number" min="0" max="999999999"
+              /></label>
+            </div>
+            <small v-if="!range" class="warn">{{
+              scope === 'selected' ? '请在下方勾选草稿。' : '章号须为非负整数，结束章不能早于起始章。'
+            }}</small>
+            <small v-else-if="scope === 'all'">包含其他页的草稿，忽略列表搜索和筛选条件。</small>
+            <label class="check"
+              ><input type="checkbox" v-model="force" />重新审核 AI 留给人工的草稿</label
+            >
+          </fieldset>
+          <div v-if="!running" class="stack tight">
+            <template v-if="estimate">
+              <strong>待审 {{ estimate.count }} 条 · 预计 {{ estimate.calls }} 次请求</strong>
+              <small v-if="estimate.protected"
+                >跳过 {{ estimate.protected }} 条人工记录、偏好或依据失效的草稿。</small
+              >
+              <small v-if="estimate.skipped"
+                >跳过 {{ estimate.skipped }} 条已审存疑记录，可勾选重新审核。</small
+              >
+              <small v-if="estimate.count"
+                >预计输入 {{ estimate.input_tokens.toLocaleString() }}、输出
+                {{ estimate.output_tokens.toLocaleString() }} 个 token。含工具查询和重试最多
+                {{ estimate.max_calls }} 次请求，实际用量以服务商账单为准。</small
+              >
+            </template>
+            <button
+              v-if="estimate?.count"
+              :disabled="blocked || !!review.error"
+              class="primary"
+              @click="submit"
+            >
+              <Sparkles />开始审核 {{ estimate.count }} 条
+            </button>
+            <div class="row wrap tight" v-else>
+              <button :disabled="blocked || !range || !!review.error" @click="preview">
+                <LoaderCircle v-if="busy" class="spin" /><Calculator v-else />估算审核用量
+              </button>
+              <small>本地计算，不调用模型</small>
+            </div>
+          </div>
+        </template>
+        <p v-if="error" class="alert" role="alert">
+          {{ error }}
+          <button class="small" :disabled="blocked" @click="loadProfiles">重新载入配置</button>
+        </p>
+      </div>
+    </details>
+    <div class="row wrap between info" role="status" v-if="reviewing">
+      <span class="row tight"><LoaderCircle class="spin" />正在审核本书，离开后会继续运行</span>
+      <button class="small" @click="cancelJob">停止审核</button>
+    </div>
+    <details v-if="current" class="review-box" :open="openReviews">
+      <summary>
+        <History :size="15" /> 审核记录 <small>最近 {{ batches.length }} 批</small>
+      </summary>
+      <div class="stack tight">
+        <label v-if="batches.length > 1" class="row tight">
+          审核批次
+          <select class="flex" :value="current.id" @change="batchId = $event.target.value">
+            <option v-for="(entry, index) in batches" :key="entry.id" :value="entry.id">
+              {{ index ? '' : '最新 · ' }}{{ entry.time.replace('T', ' ') }} · {{ entry.count }} 条{{
+                entry.undone ? '（已撤销）' : ''
+              }}
+            </option>
+          </select>
+        </label>
+        <div class="row wrap tight between">
+          <strong>{{ reviewModes[current.mode] }} · {{ current.count }} 条</strong>
+          <small v-if="current.undone">已撤销</small>
+          <button v-else class="small" :disabled="blocked" @click="undo(current)">撤销本批</button>
+        </div>
+        <small
+          >{{ batches.length === 1 ? current.time.replace('T', ' ') + ' · ' : ''
+          }}{{ current.model }}</small
+        >
+        <span>
+          通过 {{ current.approved }} · 忽略 {{ current.rejected }} · 合并 {{ current.merged }} · 需人工
+          {{ current.pending }}
+        </span>
+        <button
+          v-if="!current.undone"
+          class="inline"
+          :aria-expanded="showReasons"
+          @click="showReasons = !showReasons"
+        >
+          {{ showReasons ? '收起审核理由' : '查看审核理由' }}
+        </button>
+        <div v-if="showReasons && !current.undone" class="stack tight">
+          <small v-if="explanations.length !== current.count"
+            >后续已人工处理或重新审核的记录不再列出。</small
+          >
+          <div class="pair stack tight" v-for="item in explanations.slice(0, limit)" :key="item.id">
+            <small
+              >{{ chapterTitle(item.chapter) }} · {{ item.subject }} ·
+              {{ reviewDecisions[item.review.decision] }}</small
+            >
+            <span>{{ item.value }}</span>
+            <small>{{ item.review.reason }}</small>
+          </div>
+          <button v-if="limit < explanations.length" class="small" @click="limit += 20">
+            更多理由 · 还有 {{ explanations.length - limit }} 条
+          </button>
+        </div>
+      </div>
+    </details>
+  </div>
+</template>
+
+<style scoped>
+.review-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.review-box > summary {
+  color: var(--accent);
+  font-size: 14px;
+}
+.review-box > summary small {
+  margin-left: 6px;
+}
+.inline {
+  align-self: start;
+  font-size: 13px;
+}
+</style>

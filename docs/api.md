@@ -67,12 +67,23 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
 | POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
 | POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
-| GET / POST | `/story` | 读取或审核本书的剧情记录，写入时带上最新的 `version` |
+| GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
+| POST | `/review` | 对已有待审剧情记忆估算或启动 AI 审核。与译稿复核的子路径独立 |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
 
+`/observer` 返回基础请求 `calls`、含查询的 `max_calls`、包括协议兼容重试的 `max_attempts`，以及每批的 `tool_rounds`、`memory_chars`。工具 `search_memory`、`get_entity`、`list_children`、`get_memory`、`get_history`、`get_relations`、`get_evidence` 由工作进程按章限制范围，只能在模型对话内使用。
+
 逐章分析时，同步传入已保存配置组的 `profile_id`、该组的 `model` 和配置接口返回的 `profile_version`（即 `/api/settings/credentials` 的 `version`）。省略这三项沿用当前配置。可选 `start`、`end` 限定章号，省略时分析全书。`force: true` 会重查未改动的章节。启动时沿用估算参数，另传 `consent: true` 和 `version: estimate.version`。配置、原文或分析进度已变化时需重新估算。
+
+`/story` 的记录包含 `node_id`、`topic`、`operation`、`target_id` 和修改前快照 `revisions`。新增版本沿用 `action: "create"`，携带新出处的 `chapter_version`，在 `item` 中指定已确认的 `target_id` 和 `operation`（`update`、`append`、`archive` 或 `merge`）。系统验证来源顺序、主题、视角及原版本有效性，新记录确认后才参与翻译。
+
+AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `action: "estimate"`、`mode`（`smart` 或 `full`）、`profile_id`、`model`、`profile_version`。按来源章可选 `start`、`end`，指定草稿可选非空 `ids`。`force: true` 允许重新审核仍待人工判断的草稿。估算包含 `count`、`protected`、`skipped`、`calls`、`max_calls` 等。启动时使用相同参数，改为 `action: "start"`，加上 `consent: true`、`version: estimate.version`。
+
+联动审核在 `/observer` 的估算和启动请求中增加 `review: {"mode":"smart","profile_id":"…","model":"…"}`，沿用顶层配置版本。省略 `review` 保持人工审核。响应中的 `estimate.review.max_calls` 是额外请求上限。修改任一模型、模式或配置后须重新估算。
+
+`/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。
 
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
 

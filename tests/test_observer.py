@@ -237,6 +237,115 @@ class ObserverTests(unittest.TestCase):
                     )
             queue.assert_not_called()
 
+    def test_automatic_review_requires_separate_unchanged_consent(self):
+        profile = self.saved_selection(api_key="review-secret")
+        review = {
+            "mode": "smart",
+            "model": "observer-test",
+            "profile_id": profile["profile_id"],
+        }
+        params = {**profile, "action": "estimate", "review": review}
+        estimate = service.request(self.work, params)["estimate"]
+        self.assertNotIn("review-secret", str(estimate))
+        self.assertEqual(estimate["review"]["max_calls"], 14)
+        start = dict(params, consent=True, version=estimate["version"], action="start")
+        with patch.object(jobs, "start") as queue:
+            for changes in ({"mode": "full"}, {"model": "analysis-model"}):
+                with self.assertRaises(storage.Conflict):
+                    service.request(
+                        self.work, dict(start, review={**review, **changes})
+                    )
+            with self.assertRaises(storage.Conflict):
+                service.request(
+                    self.work, {k: v for k, v in start.items() if k != "review"}
+                )
+            for changes in (
+                {"api_key": "override"},
+                {"mode": "bad"},
+                {"profile_id": ""},
+            ):
+                with self.assertRaises(observer.Error):
+                    service.request(
+                        self.work, dict(start, review={**review, **changes})
+                    )
+            queue.assert_not_called()
+            service.request(self.work, start)
+        self.assertNotIn("review-secret", str(queue.call_args.args))
+        packet = json.loads(queue.call_args.kwargs["private_input"])
+        self.assertEqual(packet["analysis"]["selection"]["model"], "analysis-model")
+        self.assertEqual(packet["review"]["selection"]["model"], "observer-test")
+
+    def test_review_scope_and_credentials_are_bound_to_pending_records(self):
+        profile = self.saved_selection(api_key="review-secret")
+        ids = []
+        story.add_drafts(self.work, [dict(FACT, chapter=2)], inserted_ids=ids)
+        params = dict(profile, action="estimate", mode="smart", ids=ids)
+        request = service.review_request
+        plan = request(self.work, params)["estimate"]
+        self.assertEqual(plan["count"], 1)
+        self.assertNotIn("review-secret", str(plan))
+        start = dict(params, consent=True, version=plan["version"], action="start")
+        with patch.object(jobs, "start") as queue:
+            for change in ({"consent": False}, {"ids": []}, {"api_key": "override"}):
+                with self.assertRaises(observer.Error):
+                    request(self.work, {**start, **change})
+            for change in (
+                {"mode": "full"},
+                {"model": "observer-test"},
+                {"force": True},
+                {"ids": ["other"]},
+                {"start": 1},
+                {"end": 2},
+            ):
+                with self.assertRaises(storage.Conflict):
+                    request(self.work, {**start, **change})
+            self.saved_selection(id=profile["profile_id"], api_key="key-rotated")
+            with self.assertRaises(storage.Conflict):
+                request(self.work, start)
+            queue.assert_not_called()
+
+    def test_followup_failure_keeps_progress_and_only_sends_new_ids(self):
+        from unittest.mock import MagicMock
+
+        from webpanel.services import story_review_worker as worker
+
+        ids = []
+        story.add_drafts(
+            self.work, [dict(FACT, chapter=2, value="兄妹")], inserted_ids=ids
+        )
+        profile = self.saved_selection(api_key="review-secret")
+        review = {
+            "mode": "smart",
+            "profile_id": profile["profile_id"],
+            "model": "observer-test",
+        }
+        params = dict(profile, action="estimate", review=review)
+        estimate = service.request(self.work, params)["estimate"]
+        with patch.object(jobs, "start") as queue:
+            service.request(
+                self.work,
+                dict(params, action="start", consent=True, version=estimate["version"]),
+            )
+        packet = json.loads(queue.call_args.kwargs["private_input"])
+        with (
+            patch.object(worker.llm, "create_client", return_value=MagicMock()),
+            patch.object(
+                observer.story_tools, "invoke", return_value={"facts": [FACT]}
+            ),
+            patch.object(
+                worker.story_review, "run", side_effect=observer.Error("中止")
+            ) as run,
+            self.assertRaises(observer.Error),
+        ):
+            worker.run(packet)
+        self.assertFalse(observer.plan(self.work).pending)
+        records = story.book(self.work)["items"]
+        self.assertEqual(len(records), 2)
+        self.assertEqual(
+            set(run.call_args.kwargs["ids"]), {i["id"] for i in records} - set(ids)
+        )
+        self.assertTrue(all(i["status"] == "pending" for i in records))
+
     def test_incomplete_unknown_or_image_only_selection_never_falls_back(self):
         selection = self.saved_selection(
             api_key="private-key",

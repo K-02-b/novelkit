@@ -1,4 +1,5 @@
 import { reactive, computed, shallowRef } from 'vue'
+import { recentTasks } from './jobNotifications'
 import { notify, post, refreshWorks, report, request, workPath } from './api'
 
 export const job = reactive({
@@ -27,6 +28,7 @@ function complete(meta) {
   stopStream()
   job.current = meta
   if (!meta || finished.value?.id === meta.id) return
+  job.recent = recentTasks(meta, job.recent)
   finished.value = meta
   refreshWorks()
 }
@@ -71,9 +73,9 @@ export async function restoreJob() {
   job.loading = true
   job.historyError = ''
   try {
-    const { latest, recent } = await request(history ? '/api/jobs?recent=1' : '/api/jobs')
+    const { latest, recent } = await request('/api/jobs?recent=1')
     if (version !== serial) return
-    if (history && job.open) job.recent = recent || []
+    job.recent = recent || []
     // Opening the bell must not restart the live stream or overwrite newer events.
     if (following) return
     if (!latest) {
