@@ -39,6 +39,7 @@ opts = dict(v.split("=", 1) for v in sys.argv[6::2])
 assert opts["model_provider"] == '"openai"'
 assert opts["openai_base_url"] == '"https://chatgpt.com/backend-api/codex"'
 assert opts["web_search"] == '"disabled"'
+assert opts["features.code_mode"] == opts["features.code_mode_host"] == "true"
 assert all(opts["features." + key] == "false" for key in ("hooks", "shell_tool", "apps", "plugins"))
 assert Path.cwd() != home
 tid, turn = "fresh-thread", "turn1"
@@ -73,6 +74,7 @@ for line in sys.stdin:
         cfg = dict(model_provider="openai", mcp_servers={"local": {"enabled": True}})
         if mode == "redirect":
             cfg["openai_base_url"] = "https://gateway.invalid"
+        cfg["features"] = dict(code_mode=True, code_mode_host=True)
         reply(config=cfg)
     elif method == "account/read":
         assert not params.get("refreshToken")
@@ -158,8 +160,16 @@ for line in sys.stdin:
                 if mode == "reversed":
                     refs.reverse()
                 item["result"] = base64.b64encode(raw).decode()
-            if mode != "text_only":
+            if mode == "image_limit":
+                item.update(status="failed", failure=dict(type="usageLimitExceeded", limitId="images"))
+            if mode not in ("text_only", "disabled"):
                 completed(item)
+            if mode in ("exec", "disabled"):
+                output = "private diagnostics: code-mode host is disabled" if mode == "disabled" else "ok"
+                receipt = dict(type="functionCallOutput", id="img", name="exec", namespace=None,
+                               output=[dict(type="input_text", text=output)])
+                send(method="item/started", params=dict(threadId=tid, turnId=turn, item=receipt))
+                completed(receipt)
             if mode == "duplicate":
                 completed({**item, "id": "second"})
             completed(dict(type="agentMessage", id="text", text=str(home / "fixture.png")))
@@ -304,6 +314,23 @@ class CodexSubscription(unittest.TestCase):
         self.mode = "stale"
         with self.assertRaises(Error):
             codex.generate(**PARAMS, references=[])
+
+    def test_exec_receipt_does_not_replace_the_image(self):
+        self.mode = "exec"
+        self.assertEqual(codex.generate(**PARAMS, references=[]), self.output)
+
+    def test_code_mode_and_image_limit_errors_are_specific_and_redacted(self):
+        for mode, reason in (
+            ("disabled", "code-mode host is disabled"),
+            ("image_limit", "生图额度"),
+        ):
+            self.mode = mode
+            with (
+                self.subTest(mode=mode),
+                self.assertRaisesRegex(Error, reason) as caught,
+            ):
+                codex.generate(**PARAMS, references=[])
+            self.assertNotIn("private", str(caught.exception))
 
     def test_even_a_valid_png_outside_the_fresh_thread_is_rejected(self):
         self.mode = "outside"

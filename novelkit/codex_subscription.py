@@ -37,8 +37,6 @@ _DISABLED = (
     "unified_exec",
     "shell_snapshot",
     "view_image",
-    "code_mode",
-    "code_mode_host",
     "browser_use",
     "computer_use",
     "apps",
@@ -74,6 +72,9 @@ def _argv(images):
         "project_doc_max_bytes": 0,
         "include_environment_context": False,
         "include_apps_instructions": False,
+        # code_mode_only models reach image_generation through exec.
+        "features.code_mode": True,
+        "features.code_mode_host": True,
         "features.image_generation": images,
         **{"features." + name: False for name in _DISABLED},
     }
@@ -103,7 +104,9 @@ def _check_limits(usage):
 class _Server:
     def __init__(self, process, images):
         self.process = process
-        self.allowed = _TEXT_ITEMS | ({"imageGeneration"} if images else set())
+        self.allowed = _TEXT_ITEMS | (
+            {"imageGeneration", "functionCallOutput"} if images else set()
+        )
         self.image_started = False
         self.serial = 0
         self.remaining = 96 * 1024**2
@@ -248,7 +251,8 @@ class _Server:
         if images:
             instructions = (
                 "Generate exactly one book cover using the built-in image_generation tool once. "
-                "Use no other tools. Do not write files. Use the attached references in order."
+                "Use Code Mode (exec) if required to call it. Use no other tools. "
+                "Do not write files. Use the attached references in order."
             )
             if refs:
                 instructions += " Set referenced_image_paths to " + json.dumps(
@@ -294,10 +298,20 @@ class _Server:
         if any(item["type"] not in self.allowed for item in items):
             raise Error(_UNSAFE)
         if images:
+            # Code Mode receipts are diagnostics, never image data or paths.
             generated = [item for item in items if item["type"] == "imageGeneration"]
-            if len(generated) != 1:
-                raise Error(_NO_IMAGE)
-            return _image(generated[0], folder, refs)
+            if len(generated) == 1:
+                return _image(generated[0], folder, refs)
+            for item in items:
+                if (
+                    item["type"] == "functionCallOutput"
+                    and item.get("name") == "exec"
+                    and "code-mode host is disabled" in str(item.get("output"))
+                ):
+                    raise Error(
+                        "Codex 生图失败，Code Mode 未启用（code-mode host is disabled）。"
+                    )
+            raise Error(_NO_IMAGE)
         answers = [
             i["text"]
             for i in items
@@ -325,13 +339,13 @@ class _Server:
             method = event.get("method")
             if method == "item/completed" and params.get("turnId") == turn_id:
                 item = params["item"]
-                items[item["id"]] = item
+                items[item["type"], item["id"]] = item
             elif method == "turn/completed" and params["turn"]["id"] == turn_id:
                 turn = params["turn"]
                 if turn["status"] != "completed" or turn.get("error"):
                     raise Error(_FAILED)
                 for item in turn.get("items", []):
-                    items.setdefault(item["id"], item)
+                    items.setdefault((item["type"], item["id"]), item)
                 return list(items.values())
 
 
@@ -374,6 +388,8 @@ def _saved_image(folder, filename):
 
 
 def _image(item, folder, refs):
+    if (item.get("failure") or {}).get("type") == "usageLimitExceeded":
+        raise Error("当前 Codex 生图额度已用完，请等待额度刷新。")
     if item["status"] != "completed" or item.get("failure"):
         raise Error(_NO_IMAGE)
     if "inputImages" in item and item["inputImages"] != refs:
