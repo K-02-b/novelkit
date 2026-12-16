@@ -101,24 +101,38 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
       >
         忽略失效偏好
       </button>
+      <template v-else-if="item.status === 'pending'">
+        <div class="draft-actions">
+          <button
+            v-if="!item.stale"
+            class="small primary"
+            :disabled="busy"
+            @click="$emit('change', 'approve', [item.id])"
+          >
+            确认使用
+          </button>
+          <button class="small" :disabled="busy" @click="$emit('edit', item)">
+            {{ item.stale ? '重新绑定原文' : '编辑' }}
+          </button>
+          <button
+            class="ghost small danger"
+            :disabled="busy"
+            @click="$emit('change', 'reject', [item.id])"
+          >
+            忽略
+          </button>
+        </div>
+        <slot name="review" />
+      </template>
       <template v-else>
-        <button
-          v-if="item.status === 'pending' && !item.stale"
-          class="small"
-          :disabled="busy"
-          @click="$emit('change', 'approve', [item.id])"
-        >
-          确认使用
-        </button>
-        <button v-else-if="item.stale" class="small" :disabled="busy" @click="$emit('edit', item)">
+        <button v-if="item.stale" class="small" :disabled="busy" @click="$emit('edit', item)">
           重新绑定原文
         </button>
         <details class="record-menu">
-          <summary>{{ item.status === 'approved' && !item.stale ? '管理记录' : '更多操作' }}</summary>
+          <summary>{{ !item.stale ? '管理记录' : '更多操作' }}</summary>
           <div class="row wrap tight">
             <button
               v-if="
-                item.status === 'approved' &&
                 !item.stale &&
                 item.kind !== 'preference' &&
                 !['archive', 'merge'].includes(item.operation)
@@ -137,7 +151,7 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
               :disabled="busy"
               @click="$emit('change', 'reject', [item.id])"
             >
-              {{ item.status === 'approved' ? '停用' : '忽略' }}
+              停用
             </button>
             <slot name="review" />
           </div>
@@ -147,6 +161,20 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
   </article>
 </template>
 <style scoped>
+.draft-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.draft-actions button {
+  padding-inline: clamp(6px, 2vw, 12px);
+  min-height: 36px;
+}
+.draft-actions .danger {
+  margin-inline-start: auto;
+}
+
 .record-menu summary {
   color: var(--muted);
   font-size: 13px;
