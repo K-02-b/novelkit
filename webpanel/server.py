@@ -743,6 +743,10 @@ def api_tool_update(handler, match, body, query) -> None:
 
 
 def api_jobs(handler, match, body, query) -> None:
+    if query.get("recent") == ["1"]:
+        recent = jobs_service.recent()
+        latest = {**recent[0], "log": jobs_service.log_tail(recent[0]["id"])} if recent else None
+        return _json_response(handler, {"ok": True, "latest": latest, "recent": recent})
     _json_response(handler, {"ok": True, "latest": jobs_service.latest()})
 
 
@@ -788,7 +792,7 @@ def api_job_stream(handler, match, body, query) -> None:
       end     {job}        任务已进入终态且输出读完；前端应关闭连接
     """
     job_id = match.group("job")
-    job = jobs_service.get(job_id)
+    job = jobs_service.get(job_id, include_log=False)
     if job is None:
         return _error(handler, "任务不存在", 404)
 
@@ -800,11 +804,8 @@ def api_job_stream(handler, match, body, query) -> None:
     handler.end_headers()
     handler.close_connection = True   # 流结束后不复用这条连接
 
-    # 任务元信息里没必要再带一份日志（init 已经单独给了）
-    meta = {k: v for k, v in job.items() if k != "log"}
-
     first = jobs_service.log_read(job_id, offset=-1)
-    if not _sse_write(handler, _sse_frame("init", {"log": first["text"], "job": meta})):
+    if not _sse_write(handler, _sse_frame("init", {"log": first["text"], "job": job})):
         return
     offset = first["offset"]
     last_ping = time.monotonic()
@@ -818,7 +819,7 @@ def api_job_stream(handler, match, body, query) -> None:
             last_ping = time.monotonic()
             continue
 
-        current = jobs_service.get(job_id)
+        current = jobs_service.get(job_id, include_log=False)
         if current is None:
             _sse_write(handler, _sse_frame("end", {"job": None}))
             return
@@ -827,8 +828,7 @@ def api_job_stream(handler, match, body, query) -> None:
             final = jobs_service.log_read(job_id, offset=offset)
             if final["text"]:
                 _sse_write(handler, _sse_frame("append", {"chunk": final["text"]}))
-            _sse_write(handler, _sse_frame("end",
-                                           {"job": {k: v for k, v in current.items() if k != "log"}}))
+            _sse_write(handler, _sse_frame("end", {"job": current}))
             return
 
         if time.monotonic() - last_ping >= SSE_KEEPALIVE_SECONDS:

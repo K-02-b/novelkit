@@ -823,7 +823,10 @@ def test_job_lifecycle_and_log() -> None:
     jobs_service._JOBS.clear()
     jobs_service._ORDER.clear()
     try:
-        script = "import time; print('hello-from-job'); time.sleep(0.2); print('done')"
+        script = (
+            "# private multiline command\n"
+            "import time; print('hello-from-job'); time.sleep(0.2); print('done', end='')"
+        )
         started = jobs_service.start("test", [sys.executable, "-c", script], label="测试任务")
         expect(started["ok"], str(started))
         job_id = started["job"]["id"]
@@ -842,6 +845,11 @@ def test_job_lifecycle_and_log() -> None:
         expect(job["returncode"] == 0)
         expect("hello-from-job" in job["log"], f"日志未捕获: {job['log']!r}")
         expect("done" in job["log"])
+        for result in (started["job"], second["active"], job, jobs_service.latest()):
+            expect({"command", "argv", "log_path"}.isdisjoint(result))
+            expect("private multiline command" not in result["log"] and "print(" not in result["log"])
+        raw = (jobs_service._JOB_DIR / f"{job_id}.log").read_text(encoding="utf-8")
+        expect(script in raw and str(ROOT) in raw and "退出码 0" in raw)
 
         # 结束后可以再起一个
         third = jobs_service.start("test", [sys.executable, "-c", "print('again')"])
@@ -902,12 +910,14 @@ def test_job_stream_sse_pushes_incremental_output() -> None:
     jobs_service._JOBS.clear()
     jobs_service._ORDER.clear()
     log_path = jobs_service._JOB_DIR / "stream.log"
-    log_path.write_text("line-1\n", encoding="utf-8")
+    header = "[面板] 命令: /private/python\n另一个私有参数\n"
+    log_path.write_bytes((header + "line-1\n[提示] 工作目录: /private/project\n").encode())
     job_id = "deadbeefcafe"
     jobs_service._JOBS[job_id] = {
         "id": job_id, "kind": "test", "label": "SSE 测试", "state": "running",
         "started": "2026-01-01 00:00:00", "ended": None, "returncode": None,
         "log_path": str(log_path), "argv": ["true"], "_process": None, "_handle": None,
+        "_output_start": len(header.encode()),
     }
     jobs_service._ORDER.append(job_id)
 
@@ -936,7 +946,7 @@ def test_job_stream_sse_pushes_incremental_output() -> None:
         reader.start()
         time.sleep(0.6)                      # 建连并收到 init
         with log_path.open("a", encoding="utf-8") as handle:
-            handle.write("line-2\n")
+            handle.write("line-2\n[DEBUG] /private/output\n已保存笔记 · 分段阅读（2/3）\n")
         time.sleep(0.6)                      # 让 append 推出来
         jobs_service._JOBS[job_id]["returncode"] = 0
         jobs_service._JOBS[job_id]["state"] = "done"
@@ -951,6 +961,13 @@ def test_job_stream_sse_pushes_incremental_output() -> None:
         merged = collected[0][1]["log"] + "".join(
             payload["chunk"] for kind, payload in collected if kind == "append")
         expect("line-2" in merged, f"append 应带新增输出: {merged!r}")
+        expect(merged == "line-1\nline-2\n已保存笔记 · 分段阅读（2/3）\n", merged)
+        expect("private" not in str(collected) and "command" not in str(collected))
+        for endpoint, field in (("/api/jobs", "latest"), (f"/api/jobs/{job_id}", "job"),
+                                ("/api/health", "job")):
+            status, payload = _request(base + endpoint, "GET")
+            expect(status == 200 and payload[field]["log"] == merged, endpoint)
+            expect({"command", "argv", "log_path"}.isdisjoint(payload[field]))
         expect(collected[-1][1]["job"]["state"] == "done", "end 应带终态任务信息")
 
         # 任务不存在时不应挂成长连接，而是普通 404 JSON

@@ -99,6 +99,40 @@ def _snapshot(version, group_id=None):
     return next((row for row in groups if row["id"] == key), None)
 
 
+def saved_model(choice, *, version=None):
+    """Resolve only a saved selection. An empty or deleted ID must not use the active key."""
+    key = choice.get("profile_id")
+    model = choice.get("model")
+    if not isinstance(key, str) or not key or key != key.strip():
+        raise ValueError("请先选择已配置的模型服务")
+    try:
+        group = _snapshot(version, key)
+    except ValueError as exc:
+        raise ValueError("请先检查模型配置组") from exc
+    if not group or not (config.is_subscription(group["protocol"]) or group["api_key"]):
+        raise ValueError("请先选择已配置的模型服务")
+    if not model or model not in [
+        *group["models"],
+        group["model"] or config.default_model(group["protocol"]),
+    ]:
+        raise ValueError("请选择该配置组中已保存的模型")
+    return group, group["capabilities"].get(model, {})
+
+
+def client_options(group):
+    """Private worker input. A blank URL uses this protocol's own default."""
+    from novelkit import llm
+
+    protocol = group["protocol"]
+    if config.is_subscription(protocol):
+        return {"protocol": protocol}
+    return {
+        "protocol": protocol,
+        "base_url": llm.resolve_base_url(group["base_url"], protocol),
+        "api_key": group["api_key"],
+    }
+
+
 @storage.locked()
 def status() -> dict[str, Any]:
     """只返回"有没有配置"，绝不返回值本身（可公开项除外）。"""

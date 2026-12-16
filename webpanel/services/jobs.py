@@ -5,8 +5,8 @@
 * **同一时刻只允许一个任务**。翻译必须按章节顺序推进（术语库是"先到先得"的，
   并发翻译同一部作品会互相污染术语），所以宁可排队也不要并行。
 * 用子进程调用现有 CLI（scripts/translate.py / scripts/check.py …），不复制它们的逻辑。
-* stdout+stderr 合并写入 log/panel_jobs/<job_id>.log，面板只读文件尾部，
-  因此任务再长也不会把内存吃满。
+* 完整命令、stdout 和 stderr 留在 log/panel_jobs/<job_id>.log。
+  面板和实时事件使用同一份面向用户的进度信息。
 * 取消 = 终止进程组，避免留下孤儿子进程。
 """
 
@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional
 
 from novelkit import config, observer, text
 
-from . import snippets
+from . import job_progress, snippets
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS_DIR = _PROJECT_ROOT / "scripts"
@@ -78,10 +78,12 @@ def start(kind: str, argv: List[str], *, label: str = "",
             }
 
         job_id = uuid.uuid4().hex[:12]
-        _JOB_DIR.mkdir(parents=True, exist_ok=True)
         log_path = _JOB_DIR / f"{job_id}.log"
-
-        handle = open(log_path, "w", encoding="utf-8", buffering=1)
+        try:
+            _JOB_DIR.mkdir(parents=True, exist_ok=True)
+            handle = open(log_path, "w", encoding="utf-8", buffering=1)
+        except OSError:
+            return {"ok": False, "error": "无法创建任务日志，请检查服务器磁盘空间和目录权限"}
         instruction = ""
         manifest = ""
         try:
@@ -100,13 +102,15 @@ def start(kind: str, argv: List[str], *, label: str = "",
             handle.write(f"[面板] 命令: {' '.join(argv)}\n")
             handle.write(f"[面板] 工作目录: {_PROJECT_ROOT}\n")
             handle.write("-" * 60 + "\n")
+            # Skip the entire private header, even if an argument spans lines.
+            output_start = handle.tell()
             process = _launch(argv, handle) if private_input is None else _launch(argv, handle, pipe=True)
         except Exception as exc:  # noqa: BLE001
             handle.write(f"[面板] 启动失败: {type(exc).__name__}: {exc}\n")
             handle.close()
             _clear_instruction(instruction)
             _clear_instruction(manifest)
-            return {"ok": False, "error": f"启动失败: {exc}"}
+            return {"ok": False, "error": f"任务启动失败，请查看服务器日志（任务 {job_id}）"}
 
         job = {
             "id": job_id,
@@ -120,7 +124,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             "ended": None,
             "returncode": None,
             "log_path": str(log_path),
-            "argv": argv,
+            "_output_start": output_start,
             "_after_success": after_success,
             "_instruction": instruction,
             "_manifest": manifest,
@@ -161,6 +165,8 @@ def _wait(job_id: str, private_input: Optional[bytes] = None) -> None:
                 if not job.get("_cancel_requested"):
                     handle = job["_handle"]
                     handle.write("\n[面板] 翻译已保存，开始提取剧情记忆草稿\n")
+                    # Keep follow-up arguments on one private line, even for multiline values.
+                    handle.write("[面板] 命令: " + json.dumps(job["_after_success"]) + "\n")
                     process = _launch(job["_after_success"], handle)
                     job.update(_process=process, pid=process.pid)
                 else:
@@ -183,7 +189,7 @@ def _wait(job_id: str, private_input: Optional[bytes] = None) -> None:
         handle = job.get("_handle")
         if handle:
             try:
-                handle.write("-" * 60 + f"\n[面板] 任务结束，退出码 {code}，于 {job['ended']}\n")
+                handle.write("\n" + "-" * 60 + f"\n[面板] 任务结束，退出码 {code}，于 {job['ended']}\n")
                 handle.close()
             except OSError:
                 pass
@@ -225,54 +231,42 @@ def _clear_instruction(path: Optional[str]) -> None:
 
 
 def log_tail(job_id: str, *, max_bytes: int = _LOG_TAIL_BYTES) -> str:
-    job = _JOBS.get(job_id)
-    if job is None:
-        return ""
-    path = Path(job["log_path"])
-    if not path.exists():
-        return ""
-    try:
-        size = path.stat().st_size
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            if size > max_bytes:
-                handle.seek(size - max_bytes)
-                handle.readline()  # 丢掉被截断的半行
-            return handle.read()
-    except OSError:
-        return ""
+    return log_read(job_id, offset=-1, max_bytes=max_bytes)["text"]
 
 
 def log_read(job_id: str, *, offset: int = 0,
              max_bytes: int = _LOG_TAIL_BYTES) -> Dict[str, Any]:
-    """读取日志 [offset, EOF) 的新增片段，供 SSE 增量推送。
-
-    offset < 0、或超出当前文件大小（日志被截断/重建）时，退化为"读末尾 max_bytes"，
-    并丢掉被截断的半行。返回的 offset 是本次读到的位置（= 文件大小），调用方下次从它继续。
-    """
+    """按原文件的字节偏移读取完整行，进度筛选不改变 SSE 的续读位置。"""
     job = _JOBS.get(job_id)
     if job is None:
         return {"text": "", "offset": 0, "size": 0}
-    path = Path(job["log_path"])
+    running = job["state"] == "running"
     try:
-        size = path.stat().st_size
+        with Path(job["log_path"]).open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            floor = min(size, job.get("_output_start", 0))
+            tail = offset < 0 or offset > size or size - offset > max_bytes
+            start = max(floor, size - max_bytes if tail else offset)
+            if tail and start > floor:
+                handle.seek(start - 1)
+                if not handle.readline(size - start + 1).endswith(b"\n"):
+                    # A long line still being written must not leak its suffix.
+                    return {"text": "", "offset": -1, "size": size}
+                start = handle.tell()
+            else:
+                handle.seek(start)
+            data = handle.read(size - start)
     except OSError:
-        return {"text": "", "offset": 0, "size": 0}
-
-    tail = offset < 0 or offset > size
-    start = max(0, size - max_bytes) if tail else offset
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            handle.seek(start)
-            if tail and start > 0:
-                handle.readline()  # 丢掉被截断的半行
-            text = handle.read()
-    except OSError:
-        return {"text": "", "offset": size, "size": size}
-    return {"text": text, "offset": size, "size": size}
+        return {"text": "", "offset": offset, "size": 0}
+    if running:
+        # Keep partial lines (including split UTF-8 sequences) private until complete.
+        data = data[:data.rfind(b"\n") + 1]
+    progress = job_progress.render(data.decode("utf-8", errors="replace"))
+    return {"text": progress, "offset": start + len(data), "size": size}
 
 
-def public(job: Dict[str, Any]) -> Dict[str, Any]:
-    return {
+def public(job: Dict[str, Any], *, include_log: bool = True) -> Dict[str, Any]:
+    result = {
         "id": job["id"],
         "kind": job["kind"],
         "work": job.get("work"),
@@ -282,15 +276,25 @@ def public(job: Dict[str, Any]) -> Dict[str, Any]:
         "started": job["started"],
         "ended": job["ended"],
         "returncode": job["returncode"],
-        "command": " ".join(job["argv"]),
-        "log_path": os.path.relpath(job["log_path"], _PROJECT_ROOT),
-        "log": log_tail(job["id"]),
     }
+    if include_log:
+        result["log"] = log_tail(job["id"])
+    return result
 
 
-def get(job_id: str) -> Optional[Dict[str, Any]]:
+def get(job_id: str, *, include_log: bool = True) -> Optional[Dict[str, Any]]:
     job = _JOBS.get(job_id)
-    return public(job) if job else None
+    return public(job, include_log=include_log) if job else None
+
+
+def recent() -> list[dict[str, Any]]:
+    """Take a consistent snapshot. Older task logs are requested on demand."""
+    with _LOCK:
+        return [
+            public(_JOBS[job_id], include_log=False)
+            for job_id in reversed(_ORDER[-10:])
+            if job_id in _JOBS
+        ]
 
 
 def latest() -> Optional[Dict[str, Any]]:

@@ -16,7 +16,7 @@ import {
   Ellipsis,
   BookPlus,
   LoaderCircle,
-  ArrowUp,
+  Bell,
   LocateFixed,
   Check,
 } from '@lucide/vue'
@@ -49,7 +49,6 @@ async function buildIndex() {
   try {
     if (await startJob(props.work, 'index-book', {})) {
       if (!vectors.value?.indexed) activateIndex = job.current?.id
-      job.expanded = true
     }
   } catch (e) {
     report(e)
@@ -174,10 +173,6 @@ function showOptions() {
 function manage(action) {
   more.value.close()
   emit(action)
-}
-function showLog() {
-  job.expanded = true
-  window.scrollTo({ top: 0 })
 }
 function reset() {
   selected.value = new Set()
@@ -505,7 +500,7 @@ python scripts/index_book.py --fetch-model</pre>
       <LoaderCircle class="spin accent" /><span role="status" class="truncate"
         >正在处理{{ chapterTitle(chapter.num) }}…</span
       >
-      <button class="small" @click="showLog"><ArrowUp />查看进度</button>
+      <button class="small" aria-haspopup="dialog" @click="job.open = true"><Bell />查看进度</button>
     </div>
     <div role="group" v-else-if="picking" class="reader-dock pick-tools row wrap" aria-label="段落校稿">
       <div class="row tight pick-meta">

@@ -1,14 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  coverGroups,
-  initialChoice,
-  inputCount,
-  modelStatus,
-  summaryConsent,
-  summaryProgress,
-  usageNotice,
-} from '../src/cover.js'
+import { taskGroups, initialChoice, modelStatus, usageNotice } from '../src/taskModels.js'
+import { inputCount, summaryConsent, summaryProgress } from '../src/cover.js'
 
 test('summary estimates count remaining calls, including merges and final synthesis', () => {
   const plan = { chapters: 598, chars: 1269243, chunks: 149, calls: 166 }
@@ -30,7 +23,7 @@ test('summary estimates count remaining calls, including merges and final synthe
 
 test('a subscription profile uses CLI defaults and resets book image modes saved for an API', () => {
   const group = { id: 'a', protocol: 'agy', model: '', models: ['manual'], configured: true }
-  const [subscription] = coverGroups({ profiles: [group] })
+  const [subscription] = taskGroups({ profiles: [group] })
   const first = initialChoice([subscription], 'a', {}, 'summary')
   assert.equal(first.model, 'gemini-4-hydrogen-low')
   assert.equal(subscription.recipient, 'agy 订阅（Antigravity CLI）')
@@ -68,7 +61,7 @@ test('cover choices stay book-local, honor saved models and skip unconfigured pr
       capabilities: { art: { image_output: true } },
     },
   ]
-  const groups = coverGroups({ profiles, keys: { API_MODEL: { default: 'standard' } } })
+  const groups = taskGroups({ profiles, keys: { API_MODEL: { default: 'standard' } } })
   assert.deepEqual(
     groups.map((g) => g.id),
     ['active', 'images'],

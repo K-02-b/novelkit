@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { effectScope } from 'vue'
 import {
   bookRoute,
+  analysisChoice,
+  rememberAnalysis,
   initialChapter,
   glossaryRows,
   lastChapter,
@@ -25,7 +27,7 @@ test('opening a book honours an explicit chapter, then memory, then the introduc
   assert.equal(initialChapter([9, 10], null, 0), 9)
   assert.equal(initialChapter([], null, null), undefined)
   assert.equal(bookRoute('书', 'edit', 0).params.num, 0)
-  for (const name of ['glossary', 'cover']) {
+  for (const name of ['glossary', 'cover', 'analysis']) {
     assert.deepEqual(bookRoute('雾 #1%', name, 3), { name, params: { work: '雾 #1%' } })
   }
 })
@@ -61,7 +63,17 @@ test('renaming a book keeps the introduction and does not promote an unrelated b
   try {
     remember('甲', 0)
     remember('乙', 4)
+    const choice = { profile_id: 'text', model: 'example' }
+    rememberAnalysis('甲', { ...choice, api_key: 'private' })
+    assert.equal(
+      [...values.values()].some((v) => v.includes('private')),
+      false,
+    )
     renameLocalBook('甲', '改名甲')
+    assert.deepEqual(analysisChoice('改名甲'), choice)
+    assert.equal(analysisChoice('甲'), undefined)
+    rememberAnalysis('改名甲', null)
+    assert.equal(analysisChoice('改名甲'), undefined)
     assert.equal(lastChapter('改名甲'), 0)
     assert.equal(lastChapter('甲'), null)
     assert.equal(recentWork(), '乙')

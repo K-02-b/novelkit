@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { initialChoice, modelStatus } from '../src/taskModels.js'
 import {
   chapterRange,
   analysisCost,
@@ -8,6 +9,22 @@ import {
   connections,
   duplicateDrafts,
 } from '../src/story.js'
+
+test('analysis uses text models and never silently replaces a removed profile', () => {
+  const group = {
+    id: 'p',
+    model: 'text',
+    models: ['text', 'art'],
+    capabilities: { art: { text_output: false } },
+  }
+  const choice = initialChoice([group], 'p', null, 'analysis')
+  assert.deepEqual(choice, { profile_id: 'p', model: 'text' })
+  assert.equal(modelStatus(group, choice, 'analysis').unknown, true)
+  assert.match(modelStatus(group, { model: 'art' }, 'analysis').error, /分析需要支持文本/)
+  const removed = { profile_id: 'old', model: 'other' }
+  assert.deepEqual(initialChoice([group], 'p', removed, 'analysis'), removed)
+  assert.match(modelStatus(undefined, removed, 'analysis').error, /移除/)
+})
 
 test('analysis preserves chapter zero and validates bounds and supplied prices', () => {
   assert.deepEqual(chapterRange('current', 0), { start: 0, end: 0 })

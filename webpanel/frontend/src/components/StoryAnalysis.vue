@@ -1,33 +1,88 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
-import { request, useLoader, workPath } from '../api'
+import { request, post, useLoader, workPath } from '../api'
+import { analysisChoice, rememberAnalysis } from '../book'
 import { cancelJob, job, running, startJob } from '../jobs'
 import { analysisCost, chapterRange } from '../story'
+import { initialChoice, modelStatus, taskGroups } from '../taskModels'
+import { refreshNotice } from '../profiles'
+import TaskModel from './TaskModel.vue'
 
 const props = defineProps({ work: String, chapter: Number })
 const emit = defineEmits(['started'])
 const scope = ref('all')
-const start = ref(props.chapter)
-const end = ref(props.chapter)
+const start = ref(props.chapter ?? 1)
+const end = ref(props.chapter ?? 1)
 const force = ref(false)
 const estimate = ref(null)
 const inputPrice = ref('')
 const outputPrice = ref('')
 const { busy, error, load } = useLoader()
+const credentials = shallowRef(null)
+const choice = ref({})
+const refreshing = ref('')
+const note = ref('')
+const groups = computed(() => (credentials.value ? taskGroups(credentials.value) : []))
+const group = computed(() => groups.value.find((g) => g.id === choice.value.profile_id))
+const invalid = computed(() => modelStatus(group.value, choice.value, 'analysis').error)
+const locked = computed(() => busy.value || !!refreshing.value || running.value)
 const cost = computed(() => analysisCost(estimate.value, inputPrice.value, outputPrice.value))
 const range = computed(() => chapterRange(scope.value, props.chapter, start.value, end.value))
 const analyzing = computed(
   () => running.value && job.current?.work === props.work && job.current?.kind === 'observe',
 )
-watch([range, force], () => {
+watch([range, force, choice, credentials], () => {
   estimate.value = null
-  error.value = ''
 })
-function preview() {
-  if (!range.value || busy.value || running.value) return
+function loadProfiles() {
   estimate.value = null
-  const body = { ...range.value, force: force.value, action: 'estimate' }
+  note.value = ''
+  load(
+    (signal) => request('/api/settings/credentials', { signal }),
+    (data) => {
+      credentials.value = data
+      choice.value = initialChoice(groups.value, data.active_id, analysisChoice(props.work), 'analysis')
+    },
+  )
+}
+loadProfiles()
+function selectModel(value) {
+  choice.value = value
+  rememberAnalysis(props.work, value)
+  note.value = ''
+  error.value = ''
+}
+async function refreshModels(id) {
+  if (locked.value) return
+  refreshing.value = id
+  error.value = note.value = ''
+  estimate.value = null
+  try {
+    const data = await post('/api/settings/credentials/refresh', {
+      id,
+      version: credentials.value.version,
+    })
+    credentials.value = data.status
+    note.value = refreshNotice(data)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    refreshing.value = ''
+  }
+}
+function options() {
+  return {
+    ...range.value,
+    force: force.value,
+    ...(groups.value.length && { ...choice.value, profile_version: credentials.value.version }),
+  }
+}
+function preview() {
+  if (!range.value || locked.value || !credentials.value || (groups.value.length && invalid.value))
+    return
+  estimate.value = null
+  const body = { ...options(), action: 'estimate' }
   load(
     (signal) => request(workPath(props.work, '/observer'), { method: 'POST', body, signal }),
     (data) => {
@@ -37,17 +92,12 @@ function preview() {
 }
 async function analyze() {
   const plan = estimate.value
-  if (!plan?.calls || !range.value || busy.value || running.value) return
-  const summary = plan.chapters + ' 章中文原文，共 ' + plan.characters.toLocaleString() + ' 字'
+  if (!plan?.calls || !range.value || locked.value || invalid.value) return
+  const summary = `《${props.work}》的 ${plan.chapters} 章中文原文，共 ${plan.characters.toLocaleString()} 字`
+  const recipient = `「${group.value.name}」的 ${plan.model}（${group.value.recipient}）`
   if (
     !confirm(
-      '将' +
-        summary +
-        '发送给当前模型 ' +
-        plan.model +
-        '，预计调用 ' +
-        plan.calls +
-        ' 次，可能产生费用。结果需审核后才能用于翻译。现在开始吗？',
+      `将${summary}发送给${recipient}。预计调用 ${plan.calls} 次，可能产生费用。结果需审核后才能用于翻译。现在开始吗？`,
     )
   )
     return
@@ -55,15 +105,13 @@ async function analyze() {
   try {
     if (
       await startJob(props.work, 'observer', {
-        ...range.value,
-        force: force.value,
+        ...options(),
         action: 'start',
         consent: true,
         version: plan.version,
       })
     ) {
       estimate.value = null
-      job.expanded = true
       emit('started')
     }
   } catch (e) {
@@ -76,18 +124,32 @@ async function analyze() {
 <template>
   <div class="stack">
     <div class="stack tight">
-      <strong>从中文原文提取剧情</strong>
+      <strong>从中文原文提取剧情记忆</strong>
       <p class="tip">
-        逐章提取人物、关系和事件。自动跳过原文未变的已分析章节，停止后可按原范围继续。草稿须经审核才会用于翻译。
+        逐章提取人物、关系和事件。默认跳过已分析且未修改的章节，中断后可继续。草稿经审核后才用于翻译。
       </p>
     </div>
+    <div v-if="credentials" class="stack tight">
+      <TaskModel
+        kind="analysis"
+        :model-value="choice"
+        :groups="groups"
+        :disabled="locked"
+        :refreshing-id="refreshing"
+        @refresh="refreshModels"
+        @update:model-value="selectModel"
+      />
+      <small v-if="note" role="status">{{ note }}</small>
+      <small v-if="group">仅用于这本书的手动分析，不影响翻译和封面模型。</small>
+    </div>
+    <span v-else-if="busy" class="muted">正在读取分析配置…</span>
     <form @submit.prevent="preview">
-      <fieldset class="stack tight" :disabled="busy || running">
+      <fieldset class="stack tight" :disabled="locked || !credentials">
         <label class="row tight"
           >分析范围
           <select class="flex" aria-label="分析范围" v-model="scope">
             <option value="all">全书</option>
-            <option value="current">本章</option>
+            <option v-if="chapter != null" value="current">本章</option>
             <option value="range">指定范围</option>
           </select>
         </label>
@@ -102,7 +164,11 @@ async function analyze() {
         <p v-if="!range" class="warn">请填写有效的章号，结束章不能早于起始章。</p>
         <label class="check"><input v-model="force" type="checkbox" />重新分析未改动的章节</label>
         <div class="row wrap tight" v-if="!estimate || !estimate.calls">
-          <button type="submit" :class="{ primary: !estimate }" :disabled="!range">
+          <button
+            type="submit"
+            :class="{ primary: !estimate }"
+            :disabled="!range || !!(groups.length && invalid)"
+          >
             <LoaderCircle v-if="busy" class="spin" /><Calculator v-else />{{
               estimate ? '重新估算' : '估算用量'
             }}
@@ -115,14 +181,17 @@ async function analyze() {
       <div class="row wrap between">
         <span class="row tight"
           ><LoaderCircle class="spin" />{{
-            analyzing ? '正在分析本书，关闭窗口后继续运行' : '请等当前任务完成再分析'
+            analyzing ? '正在分析本书，离开后会继续运行' : '请等当前任务完成再分析'
           }}</span
         >
         <button v-if="analyzing" class="small" @click="cancelJob"><Square />停止分析</button>
       </div>
       <small v-if="analyzing">{{ job.log.trim().split('\n').at(-1) }}</small>
     </div>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <p v-if="error" class="alert" role="alert">
+      {{ error }}
+      <button type="button" class="small" :disabled="locked" @click="loadProfiles">重新载入配置</button>
+    </p>
     <div v-if="estimate && !running" class="entry stack">
       <div class="row wrap between tight">
         <strong>待分析 {{ estimate.chapters }} / {{ estimate.total }} 章</strong>
@@ -165,7 +234,9 @@ async function analyze() {
                 '，币种同单价'
           }}</small>
         </details>
-        <button class="primary" @click="analyze"><Sparkles />开始分析 {{ estimate.chapters }} 章</button>
+        <button v-if="!invalid" class="primary" :disabled="locked" @click="analyze">
+          <Sparkles />开始分析 {{ estimate.chapters }} 章
+        </button>
       </template>
       <p class="tip" v-else>
         {{
@@ -175,7 +246,7 @@ async function analyze() {
         }}
       </p>
     </div>
-    <p class="tip">也可以在「翻译选项」开启本章翻译后自动提取，模型调用将单独计费。</p>
+    <p v-if="chapter != null" class="tip">「翻译选项」中的译后自动提取沿用翻译模型，调用单独计费。</p>
   </div>
 </template>
 

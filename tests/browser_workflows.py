@@ -262,8 +262,15 @@ def run(page, root, base, model):
     visible(button("查看进度"))
     assert model.started.wait(15)
     assert "2 段" in confirms[-1]
+    position = page.evaluate("scrollY")
+    button("查看进度").click()
+    progress = page.get_by_role("dialog", name="最近任务")
+    expect(progress.locator(".job-entry").first.get_by_role("status")).to_have_text("进行中")
     model.release.set()
-    expect(page.locator(".joblog [role=status]")).to_have_text("已完成", timeout=20000)
+    expect(progress.locator(".job-entry").first.get_by_role("status")).to_have_text("已完成", timeout=20000)
+    page.keyboard.press("Escape")
+    expect(progress).not_to_be_visible()
+    assert abs(page.evaluate("scrollY") - position) < 50
     expect(row(45).locator(".en p")).to_have_text("The fog rolled across pier 45.")
     expect(page.locator(".change-tools")).to_contain_text("2 行变化")
     button("下一处变化").click()

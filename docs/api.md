@@ -66,9 +66,13 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/memory/<n>/preview` | 传 `chapter_version`、可选 `rows`、`scope`（默认 `past`）、`semantic` 和 `no_memory`。返回记忆与译例、`matches`、`warnings`、字符数 `budget` 与裁剪后的 `rendered`。不会向模型提名。传入 `keyword` 时只查所选原文内的该词及已确认别名，最长 32 字符，不用向量检索 |
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
 | POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
+| POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
+| GET / POST | `/story` | 读取或审核本书的剧情记录，写入时带上最新的 `version` |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
+
+逐章分析时，同步传入已保存配置组的 `profile_id`、该组的 `model` 和配置接口返回的 `profile_version`（即 `/api/settings/credentials` 的 `version`）。省略这三项沿用当前配置。可选 `start`、`end` 限定章号，省略时分析全书。`force: true` 会重查未改动的章节。启动时沿用估算参数，另传 `consent: true` 和 `version: estimate.version`。配置、原文或分析进度已变化时需重新估算。
 
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
 
@@ -99,9 +103,9 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft`。省略 `rows` 或传空数组会精修整章 |
 | GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
 | POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
-| GET | `/api/jobs` | `latest` 是最近的任务或 `null` |
-| GET | `/api/jobs/<id>` | `job` 包含状态、返回码、日志路径和日志尾部 |
-| GET | `/api/jobs/<id>/stream` | 订阅实时日志 |
+| GET | `/api/jobs` | `latest` 是最近的任务或 `null`。加 `?recent=1` 同时返回 `recent` 数组，按启动时间从新到旧列出最多 10 条任务，含最新一条。数组只含元数据，展开历史任务时按 ID 获取进度 |
+| GET | `/api/jobs/<id>` | `job` 包含状态、返回码和近期进度 `log` |
+| GET | `/api/jobs/<id>/stream` | 订阅实时进度 |
 | POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |
 
 `rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`，服务会在排队时分别记录版本，在生成前复核。整章翻译可传 `auto_refine: true` 开启自动审校，默认关闭。
@@ -112,11 +116,13 @@ for number, row in enumerate(chapter["rows"], 1):
 
 启动成功返回 `job.id`。同一服务一次执行一个任务，状态依次从 `running` 进入 `done`、`failed` 或 `cancelled`。服务重启后原任务的实时状态不再保留。
 
-### SSE 日志事件
+### SSE 进度事件
+
+任务接口的 `log` 和 SSE 事件提供面向用户的进度、结果和错误提示。任务对象已移除 `command` 和 `log_path`。完整执行命令、工作路径及子进程输出保留在面板主机的 `log/panel_jobs/<id>.log` 文件中。请限制对这些文件的访问。
 
 | 事件 | 数据 | 客户端操作 |
 | --- | --- | --- |
-| `init` | `log` 和 `job` | 用服务端的日志尾部初始化显示，重连时也会收到 |
+| `init` | `log` 和 `job` | 用最近的进度初始化显示，重连时也会收到 |
 | `append` | `chunk` | 追加文本 |
 | `end` | `job` | 关闭连接，按最终状态更新页面。任务记录已不可用时可能为 `null` |
 

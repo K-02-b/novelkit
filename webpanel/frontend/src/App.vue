@@ -171,11 +171,13 @@ const tabs = [
           <component :is="icon" />{{ label }}
         </RouterLink>
       </nav>
-      <button class="ghost icon" :aria-label="light ? '切换深色' : '切换浅色'" @click="light = !light">
-        <Moon v-if="light" /><Sun v-else />
-      </button>
+      <div class="row tight">
+        <JobLog />
+        <button class="ghost icon" :aria-label="light ? '切换深色' : '切换浅色'" @click="light = !light">
+          <Moon v-if="light" /><Sun v-else />
+        </button>
+      </div>
     </header>
-    <JobLog />
     <main id="content" ref="content" tabindex="-1" :class="{ reading: route.name === 'reader' }">
       <div v-if="workspace.error" class="alert row" role="alert">
         {{ workspace.error }}<button @click="refreshWorks">重新加载作品</button>

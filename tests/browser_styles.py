@@ -186,7 +186,10 @@ def run(page, root, base, model):
     button("完成").click()
     model.result = {"translated_content": "The door opened.\nLeaves fell.\nThe door opened again."}
     button("翻译本章").click()
-    expect(page.locator(".joblog [role=status]")).to_have_text("已完成", timeout=20000)
+    expect(button("任务通知")).to_have_attribute("title", "任务通知 · 已完成（未读）", timeout=20000)
+    button("任务通知").click()
+    expect(page.locator(".job-entry").first.get_by_role("status")).to_have_text("已完成")
+    button("关闭任务通知").click()
     assert len(model.calls) == 2
     sent = model.calls[-1]["messages"][1]["content"]
     assert observation not in sent
