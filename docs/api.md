@@ -85,6 +85,17 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 `/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。
 
+智能审核可以确认有依据的释义、忽略和合并出处。全自动审核还可以修正草稿和生成后续版本。两种模式均可用 `get_context(id)` 查询本批草稿对应的本章原文片段。全自动审核对未解决的条目最多追加一次复核，与初审共享每批请求上限。审核策略或模型选择有变更时应重新估算。
+
+`review_batches` 每个批次的 `count` 是各项互斥决策的总数，自动处理率为 `(count - pending) / count`。旧响应缺少的统计字段按零处理。
+
+| `item.review.decision` | 批次计数 | 效果 |
+| --- | --- | --- |
+| `approve` / `reject` / `pending` | `approved` / `rejected` / `pending` | 确认使用、忽略或留给人工 |
+| `merge` | `merged` | 关联同一事实的新依据 |
+| `correct` | `corrected` | 修正当前草稿的说明并确认 |
+| `update` / `append` / `archive` | `updated` / `appended` / `archived` | 更新、补充或按新出处标记失效，保留历史 |
+
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
 
 ```json

@@ -1,11 +1,42 @@
 import { chapterRange } from './story.js'
 
 export const reviewModes = { manual: '人工审核', smart: '智能审核', full: '全自动审核' }
+export const reviewPolicies = {
+  smart: 'AI 可确认有明确依据的概括，忽略琐事，合并重复出处。别名、状态变化和冲突留给人工。',
+  full: 'AI 可查证上下文，自行判断对白、别名和冲突。除确认、忽略和合并外，还能修正草稿，更新、补充记忆或标记失效。误判风险较高。',
+}
 export const reviewDecisions = {
   approve: 'AI 通过',
   reject: 'AI 忽略',
   merge: 'AI 合并',
+  correct: 'AI 修正',
+  update: 'AI 更新',
+  append: 'AI 补充',
+  archive: 'AI 标记失效',
   pending: '需人工',
+}
+
+const outcomes = {
+  approved: '通过',
+  rejected: '忽略',
+  merged: '合并',
+  corrected: '修正',
+  updated: '更新',
+  appended: '补充',
+  archived: '标记失效',
+}
+
+export function reviewSummary(batch) {
+  const handled = batch.count - batch.pending
+  // Retain unresolved work even if rounding would show 100% for a long book.
+  const tenths = batch.count ? Math.round((handled * 1000) / batch.count) : 0
+  let rate = batch.count ? `${tenths / 10}%` : '—'
+  if (handled > 0 && tenths === 0) rate = '<0.1%'
+  if (batch.pending > 0 && tenths === 1000) rate = '>99.9%'
+  const details = Object.entries(outcomes)
+    .filter(([field]) => batch[field] > 0)
+    .map(([field, label]) => `${label} ${batch[field]}`)
+  return { handled, rate, details }
 }
 
 export function reviewOptions(mode, choice) {
@@ -34,6 +65,7 @@ export function reviewRange(scope, ids, start, end) {
 export function reviewConsent(plan, group) {
   return [
     `${reviewModes[plan.mode]}会将草稿、原文片段和相关记忆发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
-    `审核最多 ${plan.max_calls} 次请求，可能产生费用。AI 可确认、忽略或合并草稿，确认后可用于翻译。存疑记录留给人工。`,
+    reviewPolicies[plan.mode],
+    `含查证和重试最多 ${plan.max_calls} 次审核请求，可能产生费用。审核通过的记忆可用于翻译，无法核实的记录留给人工。`,
   ].join('\n')
 }

@@ -224,7 +224,17 @@ def run(page, root, base, model):
     button("保存为待审核").click()
     event = panel.locator("article").filter(has_text="林舟替阿九收起缆绳")
     expect(event).to_contain_text("林舟帮阿九收好缆绳")
-    event.locator("summary").filter(has_text="更多操作").click()
+    expect(event.get_by_text("更多操作", exact=True)).to_have_count(0)
+    for width in (320, 390, 1360):
+        page.set_viewport_size({"width": width, "height": 840})
+        actions = event.locator(".draft-actions")
+        expect(actions.locator("button")).to_have_text(["确认使用", "编辑", "忽略"])
+        assert actions.evaluate("""el =>
+            el.scrollWidth <= el.clientWidth + 1 &&
+            new Set([...el.children].map(b => b.offsetTop)).size === 1"""), width
+    event.get_by_role("button", name="编辑", exact=True).click()
+    expect(panel.get_by_label("事实说明")).to_have_value("林舟替阿九收起缆绳")
+    panel.get_by_role("button", name="取消", exact=True).click()
     event.get_by_role("button", name="忽略").click()
     expect(event).not_to_be_visible()
     panel.locator("summary").filter(has_text="搜索与筛选").click()

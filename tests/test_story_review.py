@@ -121,11 +121,13 @@ class AutoReview(Workspace):
         def ignore(*args, **kwargs):
             data = response(*args, **kwargs)
             for row in data["reviews"]:
+                if row["id"] == ids[0]:
+                    row.update(basis="uncertain", reason="传言未证实")
                 if row["id"] == ids[-2]:
                     row.update(decision="reject", reason="无长期翻译价值")
             return data
 
-        result = self.review("full", reply=ignore)
+        result = self.review("smart", reply=ignore)
         self.assertEqual(result["pending"], 7)
         self.assertEqual(result["approved"], 1)
         self.assertEqual(result["rejected"], 1)
@@ -366,10 +368,156 @@ class AutoReview(Workspace):
         self.assertEqual(self.review()["pending"], 1)
         self.assertEqual(self.review("full", force=True)["pending"], 1)
 
-    def test_smart_keeps_paraphrase_for_manual_full_allows_review(self):
-        self.add(fact("九爷是船主的女儿。", kind="identity", value="船主之女"))
-        self.assertEqual(self.review()["pending"], 1)
-        self.assertEqual(self.review("full", force=True)["approved"], 1)
+    def test_smart_accepts_grounded_paraphrases_without_word_overlap(self):
+        self.add(fact("九爷是船主的女儿。", kind="identity", value="船家千金"))
+
+        def supported(*args, **kwargs):
+            data = response(*args, **kwargs)
+            data["reviews"][0].update(basis="direct", evidence="船主的女儿")
+            return data
+
+        self.assertEqual(self.review(reply=supported)["approved"], 1)
+
+    def test_quoted_game_names_are_facts_even_next_to_dialogue(self):
+        source = "“神谕”游戏发售当天夜晚，因熬夜猝死的夏尔在睁开双眼后发现自己成为了游戏中一名“新手村boss”。"
+        self.chapter(0, source + "旁人问：“是真的吗？”")
+        for subject, category, value in (
+            ("神谕", "setting", "“神谕”是一款游戏。"),
+            ("夏尔", "identity", "夏尔熬夜猝死，随后成为该游戏中的新手村首领。"),
+        ):
+            self.add(
+                fact(source, chapter=0, subject=subject, kind=category, value=value)
+            )
+
+        def narrative(*args, **kwargs):
+            data = response(*args, **kwargs)
+            for row in data["reviews"]:
+                row.update(basis="direct", evidence="quote")
+            return data
+
+        result = self.review(reply=narrative)
+        self.assertEqual(result["approved"], 2)
+        self.undo(result["batch_id"])
+        self.assertEqual(self.review("full", reply=narrative)["approved"], 2)
+
+    def test_full_resolves_alias_and_peer_conflicts_smart_leaves_them(self):
+        lines = ["有人说九爷是船长。", "九爷其实是水手。", "“阿九”是九爷的别名。"]
+        self.chapter(1, "\n".join(lines))
+        first, second, alias = self.add(
+            fact(lines[0], kind="identity"),
+            fact(lines[1], paragraph=2, kind="identity"),
+            fact(lines[2], paragraph=3, kind="alias", object="阿九"),
+        )
+
+        def checked(*args, **kwargs):
+            data = response(*args, **kwargs)
+            for row in data["reviews"]:
+                row.update(evidence="quote", basis="verified")
+                if row["id"] == first:
+                    row.update(decision="reject", reason="传言已被同章叙述否定")
+            return data
+
+        self.assertEqual(self.review(reply=checked)["pending"], 3)
+        result = self.review("full", reply=checked, force=True)
+        self.assertEqual((result["approved"], result["rejected"]), (2, 1))
+        items = self.snapshot()["items"]
+        self.assertEqual(items[first]["status"], "rejected")
+        for key in (second, alias):
+            self.assertEqual(items[key]["status"], "approved")
+
+    def test_full_creates_version_chain_and_undo_restores_whole_batch(self):
+        (original,) = self.add(fact("九爷是船主的女儿。", kind="identity"))
+        self.human("approve", original)
+        changes = {
+            2: ("update", "九爷成为了船长。"),
+            3: ("append", "九爷兼任领航员。"),
+            4: ("archive", "九爷卸任船长，交还了领航图。"),
+        }
+        keys = [original]
+        for chapter, (_, quote) in changes.items():
+            self.chapter(chapter, quote)
+            keys.extend(self.add(fact(quote, chapter=chapter, kind="identity")))
+        initial = self.snapshot()["items"]
+
+        def versions(*args, **kwargs):
+            data = json.loads(args[3])
+            chapter = data["chapter"]
+            (draft,) = data["drafts"]
+            target = draft["related"][0]["id"]
+            verdict = {
+                "id": draft["id"],
+                "decision": changes[chapter][0],
+                "reason": "新章明确记载",
+                "target_id": target,
+                "evidence": draft["quote"],
+                "basis": "direct",
+            }
+            if chapter == 3:
+                verdict["value"] = "九爷是船长兼领航员"
+            return {"reviews": [verdict]}
+
+        smart = self.review(reply=versions)
+        self.assertEqual(smart["pending"], 3)
+        result = self.review("full", force=True, reply=versions)
+        self.assertEqual(
+            [result[k] for k in ("updated", "appended", "archived")], [1, 1, 1]
+        )
+        rows = self.snapshot()["items"]
+        for current, target in zip(keys[1:], keys):
+            self.assertEqual(rows[current]["target_id"], target)
+        self.assertEqual(rows[keys[2]]["value"], "九爷是船长兼领航员")
+        self.assertFalse(memory.select(self.work, 4, "九爷").facts)
+        self.assertEqual(memory.select(self.work, 1, "九爷").facts[0]["id"], original)
+        self.undo(result["batch_id"])
+        for key, row in self.snapshot()["items"].items():
+            for field in ("target_id", "status", "operation", "value", "quote"):
+                self.assertEqual(row[field], initial[key][field])
+
+    def test_full_rechecks_only_unresolved_and_keeps_good_results_if_followup_fails(
+        self,
+    ):
+        self.chapter(1, "九爷登船。\n九爷在船舱。")
+        good, uncertain = self.add(
+            fact("九爷登船。"), fact("九爷在船舱。", paragraph=2)
+        )
+        requests = []
+
+        def investigate(*args, **kwargs):
+            payload = json.loads(args[3])
+            requests.append(payload["drafts"])
+            if len(requests) == 2:
+                raise RuntimeError("sensitive credentials")
+            result = response(*args, **kwargs)
+            result["reviews"][1].update(decision="pending", reason="地点不明")
+            return result
+
+        result = self.review("full", reply=investigate)
+        self.assertEqual((result["approved"], result["pending"]), (1, 1))
+        self.assertEqual(len(requests), 2)
+        self.assertEqual([item["id"] for item in requests[1]], [uncertain])
+        self.assertEqual(requests[1][0]["window"]["before"], "九爷登船。")
+        self.assertEqual(self.snapshot()["items"][good]["status"], "approved")
+        self.assertEqual(
+            self.snapshot()["items"][uncertain]["review"]["reason"], "地点不明"
+        )
+
+    def test_full_refuses_invented_citation_and_unrelated_target(self):
+        (key,) = self.add(fact("九爷是船主的女儿。", kind="identity"))
+        for verdict in (
+            {"decision": "correct", "value": "九爷是精灵公主", "evidence": "精灵公主"},
+            {"decision": "update", "target_id": "unseen", "evidence": "quote"},
+            {"decision": "archive", "target_id": key, "evidence": "quote"},
+        ):
+
+            def invalid(*args, verdict=verdict, **kwargs):
+                return {"reviews": [{"id": key, "reason": "没有依据", **verdict}]}
+
+            self.assertEqual(
+                self.review("full", reply=invalid, force=True)["pending"], 1
+            )
+        original = self.snapshot()["items"][key]
+        self.assertEqual(original["operation"], "create")
+        self.assertEqual(original["value"], "九爷是船主的女儿")
 
 
 if __name__ == "__main__":

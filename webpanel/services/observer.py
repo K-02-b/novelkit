@@ -34,7 +34,13 @@ def _review(body):
 def _confirmed(estimate, review):
     # Include both the destination and the decision policy in explicit consent.
     payload = json.dumps(
-        [estimate["version"], review["mode"], review["selection"]], sort_keys=True
+        [
+            estimate["version"],
+            review["mode"],
+            review["selection"],
+            story_review.policy_version(review["mode"]),
+        ],
+        sort_keys=True,
     )
     return {**estimate, "version": hashlib.sha256(payload.encode()).hexdigest()}
 

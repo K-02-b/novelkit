@@ -8,12 +8,13 @@ defineEmits(['inspect', 'jump'])
 const open = ref(false)
 const limit = ref(10)
 const actions = {
-  create: '新建',
+  ...operations,
   edit: '编辑',
   approve: '确认',
   reject: '忽略或停用',
   restore: '移回待审',
-  merge: '合并出处',
+  correct: '修正',
+  undo_revision: '撤销变更',
   unmerge: '撤销合并',
 }
 const statuses = { pending: '待审核', approved: '已确认', rejected: '已忽略' }

@@ -211,6 +211,7 @@ npm run build
 .venv/bin/python tests/browser_continuity.py
 .venv/bin/python tests/browser_story.py
 .venv/bin/python tests/browser_story_agents.py
+.venv/bin/python tests/browser_story_delegation.py
 .venv/bin/python tests/browser_analysis.py
 .venv/bin/python tests/browser_profiles.py
 .venv/bin/python tests/browser_cover.py
