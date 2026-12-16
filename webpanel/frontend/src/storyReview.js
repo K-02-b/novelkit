@@ -66,6 +66,7 @@ export function reviewConsent(plan, group) {
   return [
     `${reviewModes[plan.mode]}会将草稿、原文片段和相关记忆发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
     reviewPolicies[plan.mode],
+    '可对照前文待审线索。经后文证实的事实仅从证实章起用于翻译。',
     `含查证和重试最多 ${plan.max_calls} 次审核请求，可能产生费用。审核通过的记忆可用于翻译，无法核实的记录留给人工。`,
   ].join('\n')
 }

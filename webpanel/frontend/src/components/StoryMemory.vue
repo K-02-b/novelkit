@@ -42,7 +42,9 @@ const editor = ref(null)
 const editing = shallowRef(null)
 const issues = computed(() => result.value?.issues || [])
 const byId = computed(() => new Map(result.value.items.map((i) => [i.id, i])))
-const pending = computed(() => result.value?.items.filter((i) => i.status === 'pending').length || 0)
+const pending = computed(
+  () => result.value?.items.filter((i) => i.status === 'pending' && !i.resolved_by).length || 0,
+)
 const sections = computed(() => ({
   analysis: '提取剧情记忆',
   queue: '待审核 · ' + pending.value,
@@ -58,6 +60,7 @@ const items = computed(() => {
   const q = query.value.trim().toLowerCase()
   return base
     .filter((i) => {
+      if (i.resolved_by) return false
       if (view.value === 'preferences') return i.kind === 'preference'
       if (timeline ? i.status !== 'approved' : i.status !== (rejected.value ? 'rejected' : 'pending'))
         return false

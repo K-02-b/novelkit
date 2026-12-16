@@ -16,7 +16,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import groupby
 
-from . import memory, observer, storage, story, story_history, story_tools, story_tree
+from . import (
+    memory,
+    observer,
+    storage,
+    story,
+    story_clues,
+    story_history,
+    story_tools,
+    story_tree,
+)
 
 Error = memory.MemoryInputError
 BATCH_SIZE = 8
@@ -30,7 +39,10 @@ approve 采纳事实，reject 忽略明确错误、无长期价值或同一出�
 仅返回 JSON 对象 {"reviews":[{"id":"原草稿ID","decision":"approve","basis":"direct","evidence":"quote","reason":"简短中文理由"}]}。
 每条草稿恰好一项。basis 取 direct（明确叙述，包括释义）、verified（结合证据查明）、uncertain（存疑）。
 正向决定在 evidence 填 "quote" 表示整条原句，或原样摘录本条 quote 的相关部分。reason 最多 120 字。不得改写原文、身份主体、时间或知情范围。
-关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。"""
+关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。
+earlier_clues 是尚未证实的前文线索。仅当本章原文独立证实其中一条的完整事实时，在本条 approve 结论加
+confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。不得仅因同名、猜测重复或状态后来变化而关联。
+没有确证则省略 confirms_id，照常独立审核本章。绝不能用线索本身证明本章事实。"""
 _SMART = """智能审核。允许 approve、reject、merge、pending。明确的原文释义可以通过。
 复杂对白、别名、推断、冲突、状态变化、需要改写或调整生效时间的内容留给人工。仅自动采纳 direct。"""
 _FULL = """全自动审核。你有权决定草稿去留和版本关系。尽量在查证后直接做出决定，无法解决的矛盾和证据不足才交给人工。
@@ -76,6 +88,7 @@ class Verdict:
     value: str = ""
     basis: str = ""
     evidence: str = ""
+    confirms_id: str = ""
 
 
 def _pending(reason):
@@ -251,6 +264,7 @@ def _collect(work, *, mode, start, end, ids, force):
         if db is None or mode == "manual":
             return version, [], 0, 0
         manual = story_history.manual_ids(db)
+        resolved = story_clues.active(work, db)
         reviewed = set()
         if not force and _exists(db):
             reviewed = {
@@ -285,7 +299,7 @@ def _collect(work, *, mode, start, end, ids, force):
                 or not story._fresh(work, item, cache)
             ):
                 protected += 1
-            elif key in reviewed:
+            elif key in reviewed or key in resolved:
                 skipped += 1
             else:
                 selected.append(story_history.metadata({**item, "id": key}))
@@ -349,6 +363,7 @@ def _related(work, db, batch, sources):
     ]
     viewpoint = story._settings(db)["viewpoint"]
     active = list(story._visible(approved, chapter, viewpoint))
+    clues = story_clues.candidates(work, db, batch, sources=sources)
     cache = {}
     contexts = {}
     for item in batch:
@@ -387,6 +402,8 @@ def _related(work, db, batch, sources):
                 if len(related) == 3:
                     break
         contexts[item["id"]] = {"context": text, "related": related}
+        if clues[item["id"]]:
+            contexts[item["id"]]["earlier_clues"] = clues[item["id"]]
     return contexts
 
 
@@ -481,8 +498,17 @@ def _parse(reply, batch, ignored):
         ):
             raise Error(_BAD_REPLY)
         remaining.remove(key)
+        # Linking is optional. Malformed suggestions cannot invalidate an
+        # otherwise sound decision, nor identify a record outside the prompt.
+        confirms = raw.get("confirms_id")
         result[key] = Verdict(
-            action, reason.strip(), target, value.strip(), basis, evidence.strip()
+            action,
+            reason.strip(),
+            target,
+            value.strip(),
+            basis,
+            evidence.strip(),
+            confirms if isinstance(confirms, str) and len(confirms) <= 64 else "",
         )
     return result
 
@@ -572,7 +598,16 @@ def _decision(item, context, verdict, mode, peers):
         ):
             return _pending("请核实两个出处是否确实说明同一事实。")
     elif peers[item["node_id"]] > 1:
-        return _pending("同一主题存在其他记录，请区分新版本、补充或重复出处。")
+        # Smart mode counts pending peers. Only discount the specific clue
+        # attested by this verdict when both belong to the same node.
+        linked = (
+            mode == "smart"
+            and peers[item["node_id"]] == 2
+            and story_clues.attests(item, context, verdict)
+            and (item["kind"] not in ("event", "alias") or item["topic"])
+        )
+        if not linked:
+            return _pending("同一主题存在其他记录，请区分新版本、补充或重复出处。")
     return verdict
 
 
@@ -653,6 +688,8 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
             VALUES (?,?,?,?,?,?,?)""",
             (batch_id, key, *saved),
         )
+        if saved[0] == "approve":
+            story_clues.confirm(work, db, batch_id, item, contexts[key], decisions[key])
         counts[saved[0]] += 1
     story._changed(db)
     return counts

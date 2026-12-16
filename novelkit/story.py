@@ -398,7 +398,7 @@ def _items(db, *, through=None, include_pending=False):
 
 
 def _snapshot(work, db):
-    from . import story_review
+    from . import story_clues, story_review
     from .story_audit import audit
 
     items = _items(db)
@@ -410,7 +410,9 @@ def _snapshot(work, db):
         {**c, "stale": not memory.card_valid(work, c, anchors)}
         for c in memory.load(work)["cards"]
     ]
-    issues = audit(items, cards)
+    story_clues.attach(work, db, items)
+    listed = [item for item in items if not item.get("resolved_by")]
+    issues = audit(listed, cards)
     story_history.attach(db, items)
     reviews = story_review.snapshot(db, items)
     for item in items:
@@ -421,7 +423,7 @@ def _snapshot(work, db):
         **_settings(db),
         "items": items,
         "issues": issues,
-        "tree": story_tree.build(items),
+        "tree": story_tree.build(listed),
         **reviews,
     }
 

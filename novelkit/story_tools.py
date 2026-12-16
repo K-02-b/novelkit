@@ -11,7 +11,7 @@ import os
 import re
 from collections import defaultdict
 
-from . import align, llm, memory, storage, story
+from . import align, llm, memory, storage, story, story_clues
 
 MAX_ROUNDS = 4
 MAX_CALLS = MAX_ROUNDS + 1
@@ -96,10 +96,11 @@ class Index:
         through = chapter - 1
         with story._database(work) as db:
             self.viewpoint = story._settings(db)["viewpoint"]
+            resolved = story_clues.active(work, db, through=through)
             available = [
                 row
                 for row in story._items(db, through=chapter, include_pending=True)
-                if _eligible(row, chapter, self.viewpoint)
+                if _eligible(row, chapter, self.viewpoint) and row["id"] not in resolved
             ]
         # A forced rerun may already have an approved change in this chapter.
         # Only test target eligibility here, never expose those records.
