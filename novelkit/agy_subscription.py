@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .subscriptions import Error, environment, executable, validate_model
+from .subscriptions import EmptyResponse, Error, environment, executable, validate_model
 
 _FAILED = "agy 请求未完成，请检查登录、订阅用量、模型和 CLI 版本。未切换到付费 API。"
 _USAGE = "无法核实 agy 的五小时和每周订阅额度，已停止。请检查 agy usage --json。"
@@ -198,6 +198,8 @@ def complete(*, model, prompt, timeout):
             image=False,
         )
     response = result.get("response")
-    if not isinstance(response, str) or not response.strip():
+    if not isinstance(response, str):
         raise Error("agy 没有返回有效文本，请检查订阅用量和模型。")
+    if not response.strip():
+        raise EmptyResponse("agy 返回空文本。")
     return response

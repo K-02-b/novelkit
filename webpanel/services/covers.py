@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 
@@ -43,6 +44,16 @@ def _limits(cap):
     }
 
 
+def _summary_scope(group):
+    # A provider/URL change under the same profile ID must not transfer notes
+    # to another service. Rotating the key alone should allow a retry.
+    protocol = group["protocol"]
+    address = llm.resolve_base_url(group["base_url"], protocol)
+    return hashlib.sha256(
+        json.dumps([group["id"], protocol, address]).encode()
+    ).hexdigest()
+
+
 def view(work, query=None, *, data=None):
     with storage.locked():
         if data is None:
@@ -51,12 +62,15 @@ def view(work, query=None, *, data=None):
         if query and "profile_id" in query:
             choice = {k: query.get(k, [""])[0] for k in ("profile_id", "model")}
         try:
-            _, cap = _profile(choice)
+            group, cap = _profile(choice)
+            scope = _summary_scope(group)
         except Error:
-            cap = {}
+            scope, cap = "", {}
     estimate, error = None, ""
     try:
-        estimate = cover_summary.plan(work, **_limits(cap))
+        estimate = cover_summary.plan(
+            work, **_limits(cap), profile_id=scope, model=choice.get("model", "")
+        )
     except cover_summary.Error as exc:
         error = str(exc)
     source = data["source_version"]
@@ -132,13 +146,24 @@ def _start(work, data, body):
         if cap.get("text_input") is False or cap.get("text_output") is False:
             raise Error("总结模型需要支持文本输入和输出")
         limits = _limits(cap)
+        scope = _summary_scope(group)
         try:
-            estimate = cover_summary.plan(work, **limits)
+            estimate = cover_summary.plan(
+                work, **limits, profile_id=scope, model=choice["model"]
+            )
         except cover_summary.Error as exc:
             raise Error(str(exc)) from exc
         if body.get("source_version") != estimate["version"]:
             raise storage.Conflict("作品原文已变更，请重新估算整书总结")
-        task.update(**limits, source_version=estimate["version"])
+        completed = body.get("completed", estimate["completed"])
+        if type(completed) is not int or completed != estimate["completed"]:
+            raise storage.Conflict("总结断点已变更，请重新确认剩余请求次数")
+        task.update(
+            **limits,
+            source_version=estimate["version"],
+            summary_scope=scope,
+            completed=completed,
+        )
         label, kind = "整书总结", "cover-summary"
     else:
         source = store.field(body.get("source_id", ""), 32, "底图编号")

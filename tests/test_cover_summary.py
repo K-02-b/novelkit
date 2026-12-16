@@ -206,7 +206,10 @@ class CoverSummaryTests(unittest.TestCase):
                     raise Cancelled()
 
             with self.assertRaises(Cancelled):
-                self.summarize(progress=check, context_length=2048)
+                # Isolate cancellations, since earlier cases now persist progress.
+                self.summarize(
+                    progress=check, context_length=2048, model=f"case-{step}"
+                )
             self.assertEqual(len(self.client.calls), step // 2)
 
     def test_protocol_fallback_keeps_prompt_and_output_bound(self):
@@ -246,7 +249,190 @@ class CoverSummaryTests(unittest.TestCase):
         self.client.reply = lambda _: response({"summary": "乙" * 1800})
         with self.assertRaises(cover.Error):
             self.summarize(context_length=4096)
+        self.assertEqual(len(self.client.calls), 3)
+        self.assertEqual(
+            len({call["messages"][1]["content"] for call in self.client.calls}), 1
+        )
+
+    def test_retries_fix_format_with_bounded_prompts_and_no_raw_replay(self):
+        replies = iter(
+            [response(SECRET, reason="length"), response(""), response(FINAL)]
+        )
+        self.client.reply = lambda _: next(replies)
+        self.assertEqual(self.summarize(context_length=2048)["brief"], FINAL["brief"])
+        self.assertEqual(len(self.client.calls), 3)
+        systems = []
+        for call in self.client.calls:
+            size = sum(len(m["content"].encode()) for m in call["messages"])
+            self.assertLessEqual(size + call["max_tokens"] + 128, 2048)
+            self.assertEqual(call["messages"][1], self.client.calls[0]["messages"][1])
+            self.assertNotIn(SECRET, str(call))
+            systems.append(call["messages"][0]["content"])
+        self.assertEqual(len(set(systems)), 3)
+        self.assertIn("length", "".join(self.messages))
+        self.assertIn("空回复", "".join(self.messages))
+        self.assertNotIn(SECRET, "".join(self.messages))
+
+    def test_compatibility_probe_is_independent_of_reply_retries(self):
+        def invoke(call):
+            if "response_format" in call:
+                raise llm.ProtocolHTTPError(400, "response_format unsupported")
+            return response(SECRET + "{")
+
+        self.client.reply = invoke
+        with self.assertRaisesRegex(cover.Error, "JSON"):
+            self.summarize()
+        self.assertEqual(len(self.client.calls), 4)
+        self.assertEqual(
+            sum("response_format" in call for call in self.client.calls), 1
+        )
+        self.assertNotIn(SECRET, "".join(self.messages))
+
+    def test_refusals_and_request_failures_are_not_retried(self):
+        for reason in ("content_filter", "refusal"):
+            self.client.calls.clear()
+            self.client.reply = lambda _, reason=reason: response(FINAL, reason=reason)
+            with self.assertRaisesRegex(cover.Error, reason):
+                self.summarize()
+            self.assertEqual(len(self.client.calls), 1)
+        for status in (401, 429, 500):
+            self.client.calls.clear()
+
+            def invoke(_, status=status):
+                raise llm.ProtocolHTTPError(status, "response_format " + SECRET)
+
+            self.client.reply = invoke
+            with self.assertRaisesRegex(cover.Error, str(status)) as failed:
+                self.summarize()
+            self.assertNotIn(SECRET, str(failed.exception))
+            self.assertEqual(len(self.client.calls), 1)
+
+    def test_checkpoint_is_private_and_specific_to_source_and_settings(self):
+        self.chapter(2, "甲" * 2000)
+        options = {"model": "模型", "profile_id": "配置", "context_length": 2048}
+        key = "key-not-in-checkpoint"
+        replies = iter(
+            [
+                response({**FINAL, "extra": PRIVATE}),
+                response(SECRET + key, reason="content_filter"),
+            ]
+        )
+        self.client.reply = lambda _: next(replies)
+        with self.assertRaisesRegex(cover.Error, "content_filter"):
+            self.summarize(api_key=key, **options)
+        path = self.work / ".covers" / "summary-progress.json"
+        raw = path.read_text(encoding="utf-8")
+        for private in (key, SECRET, PRIVATE, "模型", "配置", FINAL["brief"]):
+            self.assertNotIn(private, raw)
+        if sys.platform != "win32":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(cover.plan(self.work, **options)["completed"], 1)
+        for change in (
+            {"model": "其他"},
+            {"profile_id": "其他"},
+            {"context_length": 4096},
+            {"max_output_tokens": 200},
+        ):
+            self.assertEqual(
+                cover.plan(self.work, **{**options, **change})["completed"], 0
+            )
+        self.chapter(3, "追加的新章节")
+        self.assertEqual(cover.plan(self.work, **options)["completed"], 0)
+        self.assertEqual(path.read_text(encoding="utf-8"), raw)
+        self.assertEqual(len(self.client.calls), 2)
+
+    def test_checkpoint_survives_merge_failure_then_final_save_conflict(self):
+        self.chapter(1, "甲" * 800)
+        options = {"model": "模型", "context_length": 2048}
+        plan = cover.plan(self.work, **options)
+        self.assertGreater(plan["calls"], plan["chunks"] + 2)
+        fail_at = plan["chunks"] + 2
+
+        def merge(call):
+            if len(self.client.calls) == fail_at:
+                return response(SECRET, reason="content_filter")
+            return response(FINAL)
+
+        self.client.reply = merge
+        with self.assertRaisesRegex(cover.Error, "合并笔记"):
+            self.summarize(**options)
+        failed = self.client.calls[-1]["messages"]
+        self.assertEqual(cover.plan(self.work, **options)["completed"], fail_at - 1)
+        self.client.calls.clear()
+        self.client.reply = lambda _: response(FINAL)
+
+        def reject(_):
+            raise cover.Error("保存冲突")
+
+        with self.assertRaisesRegex(cover.Error, "保存冲突"):
+            self.summarize(save_result=reject, **options)
+        self.assertEqual(self.client.calls[0]["messages"], failed)
+        self.assertEqual(len(self.client.calls), plan["calls"] - fail_at + 1)
+        self.assertEqual(
+            cover.plan(self.work, **options)["completed"], plan["calls"] - 1
+        )
+        last = self.client.calls[-1]["messages"]
+        self.client.calls.clear()
+        self.summarize(**options)
         self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(self.client.calls[0]["messages"], last)
+        self.assertFalse((self.work / ".covers" / "summary-progress.json").exists())
+
+    def test_rejects_sensitive_note_and_symlink_before_leaking_data(self):
+        self.chapter(2, "甲" * 2000)
+        self.client.reply = lambda _: response(
+            {"summary": "危险 key-not-in-checkpoint"}
+        )
+        with self.assertRaisesRegex(cover.Error, "敏感"):
+            self.summarize(context_length=2048, api_key="key-not-in-checkpoint")
+        path = self.work / ".covers" / "summary-progress.json"
+        self.assertFalse(path.exists())
+        path.parent.mkdir(exist_ok=True)
+        try:
+            path.symlink_to(self.work / "1_origin.txt")
+        except OSError:
+            self.skipTest("本机不能创建符号链接")
+        self.client.calls.clear()
+        with self.assertRaisesRegex(cover.Error, "符号链接"):
+            self.summarize(context_length=2048)
+        self.assertFalse(self.client.calls)
+        self.assertEqual(
+            (self.work / "1_origin.txt").read_text(encoding="utf-8"), PRIVATE
+        )
+
+    def test_damaged_checkpoint_cannot_silently_restart_paid_work(self):
+        self.chapter(2, "甲" * 2000)
+        options = {"model": "模型", "context_length": 2048}
+        replies = iter([response(FINAL), response("", reason="content_filter")])
+        self.client.reply = lambda _: next(replies)
+        with self.assertRaises(cover.Error):
+            self.summarize(**options)
+        path = self.work / ".covers" / "summary-progress.json"
+        data = json.loads(path.read_bytes())
+        data["notes"][0] = SECRET
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(cover.plan(self.work, **options)["completed"], 0)
+        self.client.calls.clear()
+        with self.assertRaisesRegex(cover.Error, "断点已变更"):
+            self.summarize(expected_completed=1, **options)
+        self.assertFalse(self.client.calls)
+        self.client.reply = lambda _: response(FINAL)
+        self.summarize(expected_completed=0, **options)
+        self.assertNotIn(SECRET, str(self.client.calls) + "".join(self.messages))
+
+    def test_checkpoint_write_error_stops_before_next_request(self):
+        self.chapter(2, "甲" * 2000)
+        with (
+            patch(
+                "novelkit.summary_progress.text.write_text_atomic",
+                side_effect=OSError(SECRET),
+            ),
+            self.assertRaisesRegex(cover.Error, "保存总结断点") as exc,
+        ):
+            self.summarize(context_length=2048)
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertNotIn(SECRET, str(exc.exception) + "".join(self.messages))
+        self.assertFalse((self.work / ".covers" / "summary-progress.json").exists())
 
     def test_invalid_or_interrupted_replies_are_not_accepted_or_logged(self):
         for outcome in (
