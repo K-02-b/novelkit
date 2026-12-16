@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import ModelCombobox from './ModelCombobox.vue'
-import { initialChoice, modelStatus } from '../cover'
+import { initialChoice, modelStatus } from '../taskModels'
 import { protocolInfo } from '../profiles'
 
 const props = defineProps({
@@ -14,7 +14,7 @@ const props = defineProps({
 const emit = defineEmits(['refresh'])
 const choice = defineModel({ type: Object, required: true })
 const image = computed(() => props.kind === 'image')
-const label = computed(() => (image.value ? '生图' : '总结'))
+const label = computed(() => ({ image: '生图', summary: '总结', analysis: '分析' })[props.kind])
 const group = computed(() => props.groups.find((g) => g.id === choice.value.profile_id))
 const subscription = computed(() => protocolInfo(group.value?.protocol).subscription)
 const status = computed(() => modelStatus(group.value, choice.value, props.kind, props.imageCount))

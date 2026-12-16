@@ -66,9 +66,13 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/memory/<n>/preview` | 传 `chapter_version`、可选 `rows`、`scope`（默认 `past`）、`semantic` 和 `no_memory`。返回记忆与译例、`matches`、`warnings`、字符数 `budget` 与裁剪后的 `rendered`。不会向模型提名。传入 `keyword` 时只查所选原文内的该词及已确认别名，最长 32 字符，不用向量检索 |
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
 | POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
+| POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
+| GET / POST | `/story` | 读取或审核本书的剧情记录，写入时带上最新的 `version` |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
+
+逐章分析时，同步传入已保存配置组的 `profile_id`、该组的 `model` 和配置接口返回的 `profile_version`（即 `/api/settings/credentials` 的 `version`）。省略这三项沿用当前配置。可选 `start`、`end` 限定章号，省略时分析全书。`force: true` 会重查未改动的章节。启动时沿用估算参数，另传 `consent: true` 和 `version: estimate.version`。配置、原文或分析进度已变化时需重新估算。
 
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
 

@@ -3,22 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ArrowRight, WandSparkles } from '@lucide/vue'
 import { fileData, notify, post, refreshWorks, request, useLoader, workPath } from '../api'
-import {
-  coverGroups,
-  initialChoice,
-  inputCount,
-  modelStatus,
-  summaryConsent,
-  summaryProgress,
-  summaryRetries,
-  summaryTransfer,
-  usageNotice,
-} from '../cover'
+import { taskGroups, initialChoice, modelStatus, usageNotice } from '../taskModels'
+import { inputCount, summaryConsent, summaryProgress, summaryRetries, summaryTransfer } from '../cover'
 import { protocolInfo, refreshNotice } from '../profiles'
 import { finished, job, running, startJob } from '../jobs'
 import CoverArt from '../components/CoverArt.vue'
 import CoverGallery from '../components/CoverGallery.vue'
-import CoverModel from '../components/CoverModel.vue'
+import TaskModel from '../components/TaskModel.vue'
 import CoverReferences from '../components/CoverReferences.vue'
 import LoadingState from '../components/LoadingState.vue'
 
@@ -33,7 +24,7 @@ watch(stage, revealTop)
 const endpoint = computed(() => workPath(props.work, '/cover'))
 const record = shallowRef(null)
 const credentials = shallowRef(null)
-const groups = computed(() => (credentials.value ? coverGroups(credentials.value) : []))
+const groups = computed(() => (credentials.value ? taskGroups(credentials.value) : []))
 const form = ref(null)
 const baseline = ref('')
 const current = ref('')
@@ -377,7 +368,7 @@ function launch(action, source) {
             <h2>提炼故事与视觉线索</h2>
             <p class="muted">根据全书原文生成总结和美术描述，也可以手动填写。</p>
           </div>
-          <CoverModel
+          <TaskModel
             v-model="form.settings.summary"
             kind="summary"
             :groups="groups"
@@ -435,7 +426,7 @@ function launch(action, source) {
             <h2>设计新封面</h2>
             <p class="muted">默认生成竖版封面，留出书名空间。如需排字，请写明文字和位置。</p>
           </div>
-          <CoverModel
+          <TaskModel
             v-model="form.settings.image"
             kind="image"
             :groups="groups"

@@ -19,7 +19,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from test_novelkit import FakeClient, FakeHTTPError, FakeResponse
 
 from novelkit import config, observer, storage, story
-from webpanel.services import jobs
+from webpanel.services import credentials, jobs
 from webpanel.services import observer as service
 
 SOURCE = "月色如水。\n\n阿九是林舟的妹妹。"
@@ -54,11 +54,16 @@ class ObserverTests(unittest.TestCase):
                 os.environ,
                 {
                     "API_KEY": "temporary",
+                    "API_PROTOCOL": "openai_chat",
                     "API_BASE_URL": "http://127.0.0.1:1/v1",
                     "API_MODEL": "observer-test",
                     "NOVELKIT_WORKSPACE": str(self.root),
                 },
             )
+        )
+        contexts.enter_context(patch.object(config, "_ENV_LOADED", True))
+        contexts.enter_context(
+            patch.object(credentials, "ENV_PATH", self.root / ".env")
         )
         contexts.enter_context(patch.object(jobs, "_JOB_DIR", self.root / "logs"))
         contexts.enter_context(patch.object(jobs, "_JOBS", {}))
@@ -181,6 +186,99 @@ class ObserverTests(unittest.TestCase):
                 service.request(self.work, payload)
             start.assert_not_called()
 
+    def saved_selection(self, **fields):
+        result = credentials.save(
+            {
+                "action": "save_profile",
+                "name": "剧情分析",
+                "version": credentials.status()["version"],
+                "model": "default-model",
+                "models": ["analysis-model", "observer-test"],
+                **fields,
+            }
+        )
+        self.assertTrue(result["ok"], result.get("error"))
+        status = result["status"]
+        return {
+            "profile_id": status["profiles"][-1]["id"],
+            "model": "analysis-model",
+            "profile_version": status["version"],
+        }
+
+    def test_confirmation_binds_group_model_and_credential_revision(self):
+        selection = self.saved_selection(api_key="private-key")
+        estimate = service.request(
+            self.work, {"action": "estimate", **selection, "model": "observer-test"}
+        )["estimate"]
+        self.assertEqual(estimate["model"], "observer-test")
+        self.assertNotIn("private-key", str(estimate))
+        start = {
+            "action": "start",
+            "version": estimate["version"],
+            "consent": True,
+        }
+        with patch.object(jobs, "start") as queue:
+            # Switching models, changing groups with the same model name, or
+            # dropping the entire selection must all require fresh consent.
+            for choice in (
+                selection,
+                dict(selection, profile_id="default", model="observer-test"),
+                {},
+            ):
+                with self.subTest(choice=choice), self.assertRaises(storage.Conflict):
+                    service.request(self.work, {**start, **choice})
+            updated = self.saved_selection(
+                id=selection["profile_id"], api_key="rotated-key"
+            )
+            for choice in (selection, updated):
+                with self.assertRaises(storage.Conflict):
+                    service.request(
+                        self.work, {**start, **choice, "model": "observer-test"}
+                    )
+            queue.assert_not_called()
+
+    def test_incomplete_unknown_or_image_only_selection_never_falls_back(self):
+        selection = self.saved_selection(
+            api_key="private-key",
+            capabilities={"observer-test": {"text_output": False}},
+        )
+        for change in (
+            {"profile_id": ""},
+            {"profile_id": "missing"},
+            {"model": "not-in-list"},
+            {"model": "observer-test"},
+            {"model": None},
+        ):
+            with self.subTest(change=change), self.assertRaises(observer.Error):
+                service.request(
+                    self.work, {"action": "estimate", **selection, **change}
+                )
+        with self.assertRaises(storage.Conflict):
+            service.request(
+                self.work, {"action": "estimate", **selection, "profile_version": None}
+            )
+
+    def test_subscription_workers_use_only_the_selected_cli(self):
+        for protocol in ("codex", "agy"):
+            with self.subTest(protocol=protocol), patch.object(jobs, "start") as queue:
+                choice = self.saved_selection(name=protocol, protocol=protocol)
+                estimate = service.request(self.work, {"action": "estimate", **choice})[
+                    "estimate"
+                ]
+                service.request(
+                    self.work,
+                    {
+                        "action": "start",
+                        "consent": True,
+                        "version": estimate["version"],
+                        **choice,
+                    },
+                )
+                packet = json.loads(queue.call_args.kwargs["private_input"])
+                self.assertEqual(packet["client"], {"protocol": protocol})
+                self.assertEqual(packet["selection"], choice)
+                self.assertEqual(config.get_model(), "observer-test")
+
     def test_translation_observer_requires_explicit_opt_in(self):
         with patch.object(jobs, "start") as start:
             jobs.start_translate("雾灯", "2")
@@ -260,6 +358,54 @@ class ObserverTests(unittest.TestCase):
         self.assertEqual(len(state.bodies), 4)
         self.assertEqual(story.book(self.work)["items"][0]["status"], "pending")
         self.assertEqual(translated.read_text(encoding="utf-8").splitlines(), lines)
+
+    @unittest.skipUnless(importlib.util.find_spec("openai"), "requires OpenAI client")
+    def test_worker_uses_the_selected_inactive_key_and_model_for_all_chapters(self):
+        from test_local_api import Handler, start_server
+
+        server, state, url = start_server("ok", reply=json.dumps({"facts": []}))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.work / "9_origin.txt").write_text("后文。", encoding="utf-8")
+        selection = self.saved_selection(api_key="story-secret", base_url=url)
+        before = credentials.status()
+        original = Handler.do_POST
+        authorized = []
+
+        def receive(handler):
+            authorized.append(
+                handler.headers.get("Authorization") == "Bearer story-secret"
+            )
+            return original(handler)
+
+        with patch.object(Handler, "do_POST", receive):
+            estimate = service.request(self.work, {"action": "estimate", **selection})[
+                "estimate"
+            ]
+            self.assertEqual(estimate["model"], "analysis-model")
+            self.assertEqual(estimate["calls"], 2)
+            self.assertEqual(state.bodies, [])
+            result = self.wait_job(
+                service.request(
+                    self.work,
+                    {
+                        "action": "start",
+                        "consent": True,
+                        "version": estimate["version"],
+                        **selection,
+                    },
+                )
+            )
+        self.assertEqual(result["state"], "done", result["log"])
+        self.assertEqual(authorized, [True, True])
+        self.assertEqual([b["model"] for b in state.bodies], ["analysis-model"] * 2)
+        self.assertEqual(credentials.status(), before)
+        self.assertEqual(config.get_model(), "observer-test")
+        self.assertNotIn("story-secret", str(result))
+        self.assertNotIn("story-secret", str(jobs._JOBS))
+        self.assertNotIn(
+            "story-secret", next((self.root / "logs").glob("*.log")).read_text()
+        )
 
     @unittest.skipUnless(importlib.util.find_spec("openai"), "requires OpenAI client")
     def test_subprocess_uses_confirmed_source_only(self):

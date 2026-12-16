@@ -49,6 +49,7 @@
 
 ![每张书卡右上角都有作品管理入口](../docs/images/overview.jpg)
 
+- **[全书逐章分析](../docs/story-memory.md#逐章分析原文)** 可独立选择分析配置组和模型，估算全书或指定章节的用量，确认后逐章提取剧情记忆。在同一页点「待审核」核对草稿。
 - **[总结与封面](../docs/covers.md)** 可为全书总结和封面生成分别指定配置组与模型。上传同品类封面作为版式参考，或用同内容原图和生成结果对比。选中任一候选图可下载、修改或设为正式封面。
 - **重命名作品**会同时修改作品目录名。输入新书名后点「保存名称」。如有同名作品，面板会提示换名。当前浏览器保留阅读进度。
 - **移至回收站**会先显示书名和影响范围。核对后点「确认移至回收站」，整部作品会移到工作区的 `.trash/` 目录。误操作时参见[找回修改](#找回修改)。
@@ -202,6 +203,7 @@ npm run build
 .venv/bin/python tests/browser_workflows.py
 .venv/bin/python tests/browser_continuity.py
 .venv/bin/python tests/browser_story.py
+.venv/bin/python tests/browser_analysis.py
 .venv/bin/python tests/browser_profiles.py
 .venv/bin/python tests/browser_cover.py
 .venv/bin/python tests/browser_work_management.py

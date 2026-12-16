@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { BookImage, BookOpen, ChevronRight, Pencil, Trash2, X } from '@lucide/vue'
+import { BookImage, BookOpen, BookOpenCheck, ChevronRight, Pencil, Trash2, X } from '@lucide/vue'
 import { notify, post, refreshWorks, remove, workPath } from '../api'
-import { bookRoute, remember, renameLocalBook } from '../book'
+import { bookRoute, remember, rememberAnalysis, renameLocalBook } from '../book'
 import { job, running } from '../jobs'
 
 const props = defineProps({ work: { type: Object, required: true } })
@@ -38,7 +38,10 @@ async function submit() {
       ? await post(workPath(old, '/rename'), { name: name.value.trim() })
       : await remove(workPath(old))
     if (rename) renameLocalBook(old, result.work)
-    else remember(old, null)
+    else {
+      remember(old, null)
+      rememberAnalysis(old, null)
+    }
     await refreshWorks()
     emit('changed', rename ? result.work : null)
     dialog.value?.close()
@@ -83,6 +86,9 @@ async function submit() {
         这部作品有任务正在运行，完成后才能重命名或移至回收站。
       </p>
       <div v-if="step === 'menu'" class="stack tight">
+        <RouterLink class="button" :to="bookRoute(work.name, 'analysis')">
+          <BookOpenCheck />全书逐章分析<ChevronRight />
+        </RouterLink>
         <RouterLink class="button" :to="bookRoute(work.name, 'cover')">
           <BookImage />总结与封面<ChevronRight />
         </RouterLink>

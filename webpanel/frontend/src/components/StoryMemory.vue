@@ -22,7 +22,7 @@ const view = ref('analysis')
 const query = ref('')
 const kind = ref('')
 const rejected = ref(false)
-const at = ref(props.chapter.num)
+const at = ref(props.chapter?.num)
 const viewpoint = ref('')
 const graph = ref(false)
 const all = ref(false)
@@ -197,7 +197,18 @@ function clearHistory() {
 <template>
   <div class="stack story-memory">
     <div v-if="!editing" class="row tight story-nav">
-      <label class="row flex"
+      <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
+        <button
+          v-for="key in ['analysis', 'queue']"
+          :key="key"
+          :aria-pressed="view === key"
+          :disabled="writing"
+          @click="change(key)"
+        >
+          {{ key === 'analysis' ? '逐章分析' : sections.queue }}
+        </button>
+      </div>
+      <label v-else class="row flex"
         >功能
         <select
           aria-label="剧情记忆功能"
@@ -209,7 +220,13 @@ function clearHistory() {
           <option v-for="(label, key) in sections" :key="key" :value="key">{{ label }}</option>
         </select>
       </label>
-      <button class="icon ghost" :disabled="busy" aria-label="刷新剧情记忆" @click="reload">
+      <button
+        v-if="chapter || view === 'queue'"
+        class="icon ghost"
+        :disabled="busy"
+        aria-label="刷新剧情记忆"
+        @click="reload"
+      >
         <RefreshCw :class="{ spin: reading }" />
       </button>
     </div>
@@ -234,13 +251,15 @@ function clearHistory() {
         <small v-if="!memoryEnabled" class="warn"
           >已在翻译选项暂停本书记忆，剧情和翻译偏好也会暂停使用。</small
         >
-        <small v-if="view === 'analysis' && !message && (pending || issues.length)" class="accent"
+        <small
+          v-if="chapter && view === 'analysis' && !message && (pending || issues.length)"
+          class="accent"
           >本书有 {{ pending }} 条待审核，{{ issues.length }} 条整理提示。切换上方功能即可查看。</small
         >
         <StoryAnalysis
           v-if="view === 'analysis'"
           :work="work"
-          :chapter="chapter.num"
+          :chapter="chapter?.num"
           @started="message = ''"
         />
         <div v-else-if="view === 'audit'" class="stack tight">
@@ -267,7 +286,9 @@ function clearHistory() {
           <div v-if="view === 'queue'" class="stack tight">
             <div class="row wrap between tight">
               <strong>{{ rejected ? '已忽略' : '核对草稿' }}</strong>
-              <button class="small" :disabled="busy" @click="edit()"><Plus />新增剧情记忆</button>
+              <button v-if="chapter" class="small" :disabled="busy" @click="edit()">
+                <Plus />新增剧情记忆
+              </button>
             </div>
             <small>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
           </div>

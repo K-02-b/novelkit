@@ -9,28 +9,16 @@ import sys
 from novelkit import config, cover_summary, llm, storage
 from novelkit import cover_store as store
 
-from . import credentials, jobs, profiles
+from . import credentials, jobs
 
 Error = store.Error
 
 
 def _profile(choice, *, version=None):
     try:
-        active, groups = credentials._groups(credentials._read_env())
+        return credentials.saved_model(choice, version=version)
     except ValueError as exc:
-        raise Error("请先检查模型配置组") from exc
-    if version is not None and profiles.public(active, groups)["version"] != version:
-        raise storage.Conflict("模型配置已变更，请刷新页面核对配置组后再试")
-    group = next((g for g in groups if g["id"] == choice.get("profile_id")), None)
-    model = choice.get("model")
-    if not group or not (config.is_subscription(group["protocol"]) or group["api_key"]):
-        raise Error("请先选择已配置的模型服务")
-    if not model or model not in [
-        *group["models"],
-        group["model"] or config.default_model(group["protocol"]),
-    ]:
-        raise Error("请选择该配置组中已保存的模型")
-    return group, group.get("capabilities", {}).get(model, {})
+        raise Error(str(exc)) from exc
 
 
 def _limits(cap):
@@ -134,14 +122,8 @@ def _start(work, data, body):
         "action": body["action"],
         "work": str(work),
         "model": choice["model"],
-        "client": {
-            "api_key": group["api_key"],
-            "protocol": protocol,
-            "base_url": llm.resolve_base_url(group["base_url"], protocol),
-        },
+        "client": credentials.client_options(group),
     }
-    if config.is_subscription(protocol):
-        task["client"] = {"protocol": protocol}
     if summary:
         if cap.get("text_input") is False or cap.get("text_output") is False:
             raise Error("总结模型需要支持文本输入和输出")

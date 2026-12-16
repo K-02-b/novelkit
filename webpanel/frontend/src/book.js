@@ -2,10 +2,29 @@ export function chapterTitle(n) {
   return Number(n) === 0 ? '简介' : `第 ${n} 章`
 }
 export function bookRoute(work, name = 'reader', num) {
-  return { name, params: { work, ...(name !== 'glossary' && name !== 'cover' && { num: num ?? '' }) } }
+  return { name, params: { work, ...(['reader', 'edit'].includes(name) && { num: num ?? '' }) } }
 }
 export function lastChapterKey(work) {
   return 'novelkit:last-chapter:' + work
+}
+const analysisKey = (work) => 'novelkit:analysis-model:' + work
+export function analysisChoice(work) {
+  try {
+    const { profile_id, model } = JSON.parse(localStorage.getItem(analysisKey(work)) || '{}')
+    if (typeof profile_id === 'string' && typeof model === 'string') return { profile_id, model }
+  } catch {
+    /* Ignore invalid or unavailable local preferences. */
+  }
+}
+export function rememberAnalysis(work, choice) {
+  try {
+    if (choice) {
+      const { profile_id, model } = choice
+      localStorage.setItem(analysisKey(work), JSON.stringify({ profile_id, model }))
+    } else localStorage.removeItem(analysisKey(work))
+  } catch {
+    /* The current selection still works without browser storage. */
+  }
 }
 const recentKey = 'novelkit:recent-work'
 export function recentWork() {
@@ -42,6 +61,8 @@ export function draftPrefix(work) {
 }
 export function renameLocalBook(oldName, newName) {
   if (oldName === newName) return
+  rememberAnalysis(newName, analysisChoice(oldName))
+  rememberAnalysis(oldName, null)
   try {
     const chapter = lastChapter(oldName)
     if (chapter != null) localStorage.setItem(lastChapterKey(newName), String(chapter))

@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,7 +100,9 @@ class Plan:
     estimate: dict
 
 
-def plan(work: Path, *, start=None, end=None, force=False, chapters=None) -> Plan:
+def plan(
+    work: Path, *, start=None, end=None, force=False, chapters=None, selection=None
+) -> Plan:
     """Freeze the source, destination and cost scope before the first request."""
     for bound in (start, end):
         if bound is not None and (
@@ -141,10 +144,18 @@ def plan(work: Path, *, start=None, end=None, force=False, chapters=None) -> Pla
             calls += 1
             rows += len(batch)
             characters += sum(map(len, batch.values()))
-    model = config.get_model()
+    if selection is None:
+        # Keep CLI and automatic post-translation extraction on the active model.
+        destination = [config.get_protocol(), config.get_base_url()]
+        model = config.get_model()
+    else:
+        # The panel version also identifies a change of key or endpoint. No
+        # credentials are kept in the estimate, chapter checkpoints, or plan.
+        destination = ["profile", selection["profile_id"], selection["profile_version"]]
+        model = selection["model"]
     version = _hash(
         json.dumps(
-            [book_id, config.get_protocol(), config.get_base_url(), model, _SYSTEM, force, pending, calls]
+            [book_id, *destination, model, _SYSTEM, force, pending, calls]
         ).encode()
     )
     return Plan(
@@ -316,14 +327,19 @@ def main():
     parser.add_argument("--chapters", help="限定章号，如 1-4,8")
     parser.add_argument("--force", action="store_true", help="重查原文未变化的章节")
     parser.add_argument("--version", help="传入上次预估的版本，确认发送原文并可能计费")
+    parser.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
+        # The panel passes a frozen selection and client options over a private
+        # pipe. Recheck the source and destination before opening the client.
+        profile = json.load(sys.stdin.buffer) if args.profile_stdin else None
         task = plan(
             config.resolve_work_dir(args.dir),
             start=args.start,
             end=args.end,
             chapters=text.parse_chapters(args.chapters) if args.chapters else None,
             force=args.force,
+            selection=profile["selection"] if args.profile_stdin else None,
         )
         estimate = task.estimate
         if args.version is None:
@@ -339,7 +355,11 @@ def main():
         if not task.pending:
             print("所选范围内没有待分析的原文")
             return 0
-        client = llm.create_client()
+        client = (
+            llm.create_client(**profile["client"])
+            if args.profile_stdin
+            else llm.create_client()
+        )
         try:
             added = run(task, client)
         finally:

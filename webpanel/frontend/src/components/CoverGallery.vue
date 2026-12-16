@@ -1,8 +1,9 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { Download, Check, Image, WandSparkles } from '@lucide/vue'
-import CoverModel from './CoverModel.vue'
-import { inputCount, modelStatus, usageNotice } from '../cover'
+import TaskModel from './TaskModel.vue'
+import { inputCount } from '../cover'
+import { modelStatus, usageNotice } from '../taskModels'
 
 const props = defineProps({
   items: Array,
@@ -114,7 +115,7 @@ function name(asset) {
             name(candidate)
           }}」为底图，连同总结、美术描述和所有参考图一起发送。新图单独保存。</small
         >
-        <CoverModel
+        <TaskModel
           v-model="choice"
           kind="image"
           :groups="groups"

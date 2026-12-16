@@ -46,6 +46,13 @@ if (location.pathname === '/login') {
         meta: { title: '作品术语库' },
       },
       {
+        path: '/work/:work/analysis',
+        name: 'analysis',
+        component: () => import('./views/BookAnalysis.vue'),
+        props: true,
+        meta: { title: '全书逐章分析' },
+      },
+      {
         path: '/work/:work/cover',
         name: 'cover',
         component: () => import('./views/CoverStudio.vue'),
