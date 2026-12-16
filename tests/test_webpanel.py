@@ -1924,6 +1924,10 @@ def test_tool_proxy_url_rewriting() -> None:
     expect(not error and target == "http://127.0.0.1:18423/api/status?a=1", (target, error))
     _, error = panel_server.proxy_target({"url": "not a url"}, "api", "")
     expect(error, "非法上游地址应被拒绝")
+    target, error = panel_server.proxy_target(tool, "书%20名%23.epub", "q=书&key=a%2Fb+z")
+    expect(not error and target.endswith("/%E4%B9%A6%20%E5%90%8D%23.epub?q=%E4%B9%A6&key=a%2Fb+z"), target)
+    for path in ("../x", "download/%2e%2e/x", "download%2F..%5Cx"):
+        expect(panel_server.proxy_target(tool, path, "")[1], path)
 
     # Origin 同源校验与 Referer 改写
     expect(panel_server.tool_origin_allowed("http://zjp.rainplay.cn:40804", "zjp.rainplay.cn:40804"))
@@ -1950,10 +1954,19 @@ def test_tool_proxy_url_rewriting() -> None:
 
 def test_tool_proxy_end_to_end() -> None:
     """真起一个"上游 WebUI"：面板 /tools/tomato/ 必须能转发并改写页面/接口/跳转/Cookie。"""
+    import http.client
+    import socket
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import quote
 
     import server as panel_server
+
+    filename = "中文全本.epub"
+    download = "/download/" + filename + "?q=中文&part=a%2Fb+z&tag=%23"
+    referer = "/搜索?q=书名&tag=%23"
+    disposition = "attachment; filename=book.epub; filename*=UTF-8''" + quote(filename)
+    binary = b'PK\x03\x04\x00\xff"/assets/image"' + bytes(range(256))
 
     class Upstream(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1982,6 +1995,13 @@ def test_tool_proxy_end_to_end() -> None:
                 self._send(200, b'{"ok":true,"self":"/api/status"}', "application/json")
             elif path == "/goto":
                 self._send(302, b"", "text/plain", [("Location", "/login")])
+            elif path == "/redirect-book":
+                self._send(302, b"", "text/plain", [("Location", download.encode().decode("latin-1"))])
+            elif path.startswith("/download/"):
+                self._send(200, binary, "application/epub+zip", [
+                    ("Content-Disposition", disposition), ("X-Path", self.path),
+                    ("X-Referer", self.headers.get("Referer", "")),
+                ])
             else:
                 self._send(404, b"nope", "text/plain")
 
@@ -2037,6 +2057,23 @@ def test_tool_proxy_end_to_end() -> None:
         status, headers, _ = _request_raw(f"{base}/tools/tomato/goto", follow=False)
         expect(status == 302 and headers.get("Location") == "/tools/tomato/login",
                (status, headers.get("Location")))
+
+        encoded = quote(download, safe="/?&=+%")
+        encoded_ref = quote(referer, safe="/?&=+%")
+        status, headers, _ = _request_raw(f"{base}/tools/tomato/redirect-book", follow=False)
+        expect(status == 302 and headers.get("Location") == "/tools/tomato" + encoded, headers)
+        # 用原始请求行覆盖裸 UTF-8，避免测试客户端主动转义或拒绝非 ASCII。
+        for url, ref in ((encoded, encoded_ref), (download, referer)):
+            with socket.create_connection(httpd.server_address, timeout=5) as sock:
+                sock.sendall((f"GET /tools/tomato{url} HTTP/1.1\r\nHost: {base[7:]}\r\n"
+                              f"Referer: {base}/tools/tomato{ref}\r\nConnection: close\r\n\r\n").encode())
+                with http.client.HTTPResponse(sock) as response:
+                    response.begin()
+                    expect(response.status == 200 and response.read() == binary, response.status)
+                    expect(response.getheader("Content-Disposition") == disposition, response.headers)
+                    expect(response.getheader("X-Path") == encoded, response.headers)
+                    expect(response.getheader("X-Referer") == f"http://127.0.0.1:{up_port}{encoded_ref}",
+                           response.headers)
 
         # 同源写请求经反代改写 Origin/Referer 后被上游放行
         status, _, raw = _request_raw(

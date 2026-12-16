@@ -41,7 +41,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, quote_from_bytes, unquote, urlparse, urlsplit
 
 _HERE = Path(__file__).resolve().parent
 _PROJECT_ROOT = _HERE.parent
@@ -105,6 +105,19 @@ def _proxy_prefix(tool_id: str) -> str:
     return "/tools/" + tool_id
 
 
+_PATH_SAFE = "/:@!$&'()*+,;=%"
+
+
+def _tool_uri(value: str, safe: str = _PATH_SAFE) -> str:
+    # 保留已经转义的字节。裸百分号是文件名的一部分。
+    return quote(re.sub(r"%(?![\da-fA-F]{2})", "%25", value), safe=safe)
+
+
+def _wire_uri(value: str) -> str:
+    # http.server 和 http.client 按 Latin-1 映射头部字节，避免把裸 UTF-8 编码两次。
+    return quote_from_bytes(value.encode("latin-1"), safe=_PATH_SAFE + "?#[]")
+
+
 def rewrite_tool_body(text: str, prefix: str, segments: List[str]) -> str:
     """把外部工具响应体里的**根绝对路径**改写到面板子路径下。
 
@@ -125,6 +138,7 @@ def rewrite_tool_location(value: str, base: str, prefix: str) -> str:
     """302/301 的 Location：站内相对路径加前缀，指向工具自身源站的绝对地址换成面板路径。"""
     if not value:
         return value
+    value = _tool_uri(value, _PATH_SAFE + "?#[]")
     if value.startswith("/"):
         return prefix + value
     root = base.rstrip("/")
@@ -205,7 +219,7 @@ def rewrite_tool_referer(referer: str, target_url: str, prefix: str) -> str:
     if not raw:
         return ""
     try:
-        pr = urlparse(raw)
+        pr = urlsplit(raw)
     except ValueError:
         return upstream_origin + "/"
     if pr.scheme not in ("http", "https") or not pr.hostname:
@@ -217,7 +231,7 @@ def rewrite_tool_referer(referer: str, target_url: str, prefix: str) -> str:
         sub = path[len(prefix):]
     else:
         sub = "/"
-    return f"{upstream_origin}{sub}" + (f"?{pr.query}" if pr.query else "")
+    return upstream_origin + _tool_uri(sub) + ("?" + _tool_uri(pr.query, _PATH_SAFE + "?[]") if pr.query else "")
 
 
 def proxy_target(tool: Dict[str, Any], subpath: str, query: str) -> Tuple[str, str]:
@@ -226,9 +240,13 @@ def proxy_target(tool: Dict[str, Any], subpath: str, query: str) -> Tuple[str, s
     parsed_base = urlparse(base)
     if parsed_base.scheme not in ("http", "https") or not parsed_base.hostname:
         return "", "外部工具地址无效"
-    target = base.rstrip("/") + "/" + subpath.lstrip("/")
+    # 只解码副本用于检查，转发时保留 %2F、%23、%3F 等文件名中的转义字符。
+    decoded = unquote(subpath)
+    if ".." in decoded.replace("\\", "/").split("/") or "\x00" in decoded:
+        return "", "外部工具路径非法"
+    target = base.rstrip("/") + "/" + _tool_uri(subpath.lstrip("/"))
     if query:
-        target += "?" + query
+        target += "?" + _tool_uri(query, _PATH_SAFE + "?[]")
     parsed = urlparse(target)
     # 只允许打到配置里那一台主机，防止用 ../ 或 // 把请求引到别处（SSRF）
     if (parsed.scheme, parsed.hostname, parsed.port) != (
@@ -1109,6 +1127,14 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     # -- 基础 ---------------------------------------------------------------
 
+    def parse_request(self) -> bool:
+        # 在标准库按 Unicode 空白拆分请求行前保护裸 UTF-8（如「全」含 0x85）。
+        if not self.raw_requestline.isascii() and b" /tools/" in self.raw_requestline:
+            self.raw_requestline = re.sub(
+                rb"[\x80-\xff]+", lambda m: quote_from_bytes(m[0]).encode("ascii"), self.raw_requestline
+            )
+        return super().parse_request()
+
     def log_message(self, fmt: str, *args: Any) -> None:  # 静音默认 access log
         if os.environ.get("PANEL_VERBOSE"):
             super().log_message(fmt, *args)
@@ -1261,28 +1287,33 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     # -- 外部工具反代 -------------------------------------------------------
 
-    def _proxy_tool(self, path: str, method: str) -> None:
+    def _proxy_tool(self, method: str) -> None:
         if not TOOL_PROXY_ENABLED:
             return _error(self, "面板的外部工具反代已关闭（--no-tool-proxy）", 403)
 
-        rest = path[len("/tools/"):]
+        uri = urlsplit(self.path)
+        if uri.path == "/tools":
+            return _error(self, "未知工具", 404)
+        if not uri.path.startswith("/tools/"):
+            return _error(self, "外部工具路径非法", 400)
+        rest = uri.path[len("/tools/"):]
         tool_id, _, subpath = rest.partition("/")
         tool = tools_service.get(tool_id)
         if tool is None:
             return _error(self, "未知工具", 404)
 
         # /tools/tomato → /tools/tomato/：有了结尾斜杠，页面的相对路径才解析正确
-        if not path.endswith("/") and not subpath:
-            tail = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
-            return self._redirect(path + "/" + tail)
+        if not uri.path.endswith("/") and not subpath:
+            tail = "?" + _tool_uri(uri.query, _PATH_SAFE + "?[]") if uri.query else ""
+            return self._redirect(uri.path + "/" + tail)
 
-        target, error = proxy_target(tool, subpath, self.path.split("?", 1)[1] if "?" in self.path else "")
+        target, error = proxy_target(tool, subpath, uri.query)
         if error:
             return _error(self, error, 400)
 
         prefix = _proxy_prefix(tool_id)
         incoming_origin = (self.headers.get("Origin") or "").strip()
-        incoming_referer = (self.headers.get("Referer") or "").strip()
+        incoming_referer = _wire_uri((self.headers.get("Referer") or "").strip(" \t"))
         req_host = self.headers.get("Host") or ""
         fwd_host = self.headers.get("X-Forwarded-Host") or ""
         if incoming_origin and not tool_origin_allowed(incoming_origin, req_host, fwd_host):
@@ -1338,7 +1369,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         ctype_full = reply_headers.get("Content-Type") or ""
         ctype = ctype_full.split(";")[0].strip().lower()
         encoding = (reply_headers.get("Content-Encoding") or "").strip().lower()
-        rewritten = ctype in _PROXY_TEXT_TYPES and encoding in ("", "identity")
+        attachment = reply_headers.get_content_disposition() == "attachment"
+        rewritten = not attachment and ctype in _PROXY_TEXT_TYPES and encoding in ("", "identity")
         body = raw
         if rewritten:
             charset = "utf-8"
@@ -1364,7 +1396,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", f"{ctype}; charset=utf-8")
         location = reply_headers.get("Location")
         if location:
-            self.send_header("Location", rewrite_tool_location(location, str(tool["url"]), prefix))
+            self.send_header("Location", rewrite_tool_location(_wire_uri(location), str(tool["url"]), prefix))
         for cookie in (reply_headers.get_all("Set-Cookie") or []):
             self.send_header("Set-Cookie", rewrite_tool_cookie(cookie, prefix))
         self.send_header("Content-Length", str(len(body)))
@@ -1399,7 +1431,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return _error(self, "通过反向代理访问面板前，请先设置 PANEL_TOKEN 并重启面板", 403)
 
         if path == "/tools" or path.startswith("/tools/"):
-            return self._proxy_tool(path if path != "/tools" else "/tools/", method)
+            return self._proxy_tool(method)
 
         if path.startswith("/api/"):
             body: Dict[str, Any] = {}
