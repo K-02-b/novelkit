@@ -193,3 +193,32 @@ export function mergeDiscovered(input, current, discovered) {
   }
   return { added, list: [...known].join('\n') }
 }
+
+export function filterModels(options, query = '', { filtering = true } = {}) {
+  const list = Array.isArray(options) ? options.filter(Boolean) : []
+  const keyword = String(query || '').trim()
+  if (!filtering || !keyword) return list
+  const low = keyword.toLowerCase()
+  return list.filter((item) => item.toLowerCase().includes(low))
+}
+
+export function highlightParts(text, query = '') {
+  const raw = String(text || '')
+  const keyword = String(query || '').trim()
+  if (!keyword) return [{ text: raw, match: false }]
+  const lowText = raw.toLowerCase()
+  const lowKey = keyword.toLowerCase()
+  const parts = []
+  let start = 0
+  while (start < raw.length) {
+    const idx = lowText.indexOf(lowKey, start)
+    if (idx === -1) {
+      parts.push({ text: raw.slice(start), match: false })
+      break
+    }
+    if (idx > start) parts.push({ text: raw.slice(start, idx), match: false })
+    parts.push({ text: raw.slice(idx, idx + keyword.length), match: true })
+    start = idx + keyword.length
+  }
+  return parts.length ? parts : [{ text: raw, match: false }]
+}

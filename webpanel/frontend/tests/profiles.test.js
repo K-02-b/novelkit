@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelList, mergeDiscovered, inspectEndpoint } from '../src/profiles.js'
+import {
+  modelList,
+  mergeDiscovered,
+  inspectEndpoint,
+  filterModels,
+  highlightParts,
+} from '../src/profiles.js'
 
 test('manual models retain the selected deployment and case-sensitive IDs', () => {
   assert.deepEqual(modelList('draft\r\n  DRAFT \n\n draft\nproof', 'proof'), ['proof', 'draft', 'DRAFT'])
@@ -47,4 +53,22 @@ test('inspectEndpoint previews endpoints and suggests fixes for DashScope / bare
   const anth = inspectEndpoint('https://api.anthropic.com', 'anthropic_messages')
   assert.equal(anth.chatUrl, 'https://api.anthropic.com/v1/messages')
   assert.equal(anth.modelsUrl, 'https://api.anthropic.com/v1/models')
+})
+
+test('filterModels performs case-insensitive substring matching and preserves full list when not filtering', () => {
+  const list = ['qwen-max', 'qwen3-coder-plus', 'deepseek-r1', 'MiniMax-M1']
+  assert.deepEqual(filterModels(list, 'qwen-max', { filtering: false }), list)
+  assert.deepEqual(filterModels(list, 'QWEN', { filtering: true }), ['qwen-max', 'qwen3-coder-plus'])
+  assert.deepEqual(filterModels(list, 'coder', { filtering: true }), ['qwen3-coder-plus'])
+  assert.deepEqual(filterModels(list, 'minimax', { filtering: true }), ['MiniMax-M1'])
+  assert.deepEqual(filterModels(list, 'nonexistent', { filtering: true }), [])
+})
+
+test('highlightParts splits all case-insensitive substring matches safely', () => {
+  assert.deepEqual(highlightParts('qwen3-coder-plus', 'CODER'), [
+    { text: 'qwen3-', match: false },
+    { text: 'coder', match: true },
+    { text: '-plus', match: false },
+  ])
+  assert.deepEqual(highlightParts('deepseek-r1', ''), [{ text: 'deepseek-r1', match: false }])
 })

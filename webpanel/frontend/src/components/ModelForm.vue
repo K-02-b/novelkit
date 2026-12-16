@@ -10,6 +10,7 @@ import {
   mergeDiscovered,
 } from '../profiles'
 import LoadingState from './LoadingState.vue'
+import ModelCombobox from './ModelCombobox.vue'
 
 const props = defineProps({ embedded: Boolean })
 const emit = defineEmits(['saved'])
@@ -58,6 +59,12 @@ const canDiscover = computed(
 )
 const models = computed(() => modelList(form.models, form.model))
 const choices = computed(() => models.value.filter((id) => form.model || id !== defaultModel.value))
+const comboboxOptions = computed(() => {
+  if (!form.model && defaultModel.value && !choices.value.includes(defaultModel.value)) {
+    return [defaultModel.value, ...choices.value]
+  }
+  return choices.value
+})
 const changed = computed(() => {
   const saved = profile.value
   return (
@@ -328,12 +335,13 @@ async function verify() {
         </label>
         <label v-if="configured || models.length"
           >当前模型
-          <select aria-label="当前模型" v-model="form.model">
-            <option v-if="!form.model" value="">{{ defaultModel }}</option>
-            <option v-for="id in choices" :key="id" :value="id">
-              {{ id }}
-            </option>
-          </select>
+          <ModelCombobox
+            aria-label="当前模型"
+            v-model="form.model"
+            :options="comboboxOptions"
+            :placeholder="defaultModel || '输入关键字搜索或填写模型 ID'"
+            :disabled="!!pending"
+          />
         </label>
       </div>
       <p v-if="configured" class="quiet">
@@ -402,18 +410,15 @@ async function verify() {
           <p v-if="newAddress" class="warn">服务地址已更改，请重新填写对应的密钥。</p>
           <label
             >模型 ID
-            <input
-              autocomplete="off"
-              spellcheck="false"
-              list="novelkit-model-suggestions"
-              v-model.trim="form.model"
-              maxlength="256"
+            <ModelCombobox
+              aria-label="模型 ID"
+              v-model="form.model"
+              :options="models"
               :placeholder="defaultModel"
+              :disabled="!!pending"
+              commit-on-input
             />
           </label>
-          <datalist id="novelkit-model-suggestions">
-            <option v-for="id in models" :key="id" :value="id" />
-          </datalist>
           <div v-if="active || changed || !configured" class="row wrap tight">
             <button
               type="button"
