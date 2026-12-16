@@ -93,15 +93,7 @@ def normalize_protocol(protocol: Optional[str] = None) -> str:
 def resolve_base_url(base_url: Optional[str], protocol: str = "openai_chat") -> str:
     """按协议规范化 Base URL（支持阿里云 DashScope 自动转到 /compatible-mode/v1）。"""
     proto = normalize_protocol(protocol)
-    raw = (base_url or "").strip()
-    if not raw:
-        raw = (
-            "https://api.anthropic.com"
-            if proto == "anthropic_messages"
-            else "https://dashscope.aliyuncs.com/compatible-mode/v1"
-            if proto == "dashscope"
-            else config.get_base_url()
-        )
+    raw = (base_url or "").strip() or config.default_base_url(proto)
     if "://" not in raw:
         raw = "https://" + raw
     parsed = urlsplit(raw)
@@ -429,7 +421,9 @@ def create_client(
     """
     proto = normalize_protocol(protocol)
     key = api_key or config.get_api_key()
-    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if base_url is None:
+        base_url = config.get_base_url(config.default_base_url(proto))
+    effective_url = resolve_base_url(base_url, proto)
     if proto in ("openai_responses", "anthropic_messages"):
         return _ProtocolSyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()
@@ -451,7 +445,9 @@ def create_async_client(
 ):
     proto = normalize_protocol(protocol)
     key = api_key or config.get_api_key()
-    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if base_url is None:
+        base_url = config.get_base_url(config.default_base_url(proto))
+    effective_url = resolve_base_url(base_url, proto)
     if proto in ("openai_responses", "anthropic_messages"):
         return _ProtocolAsyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()

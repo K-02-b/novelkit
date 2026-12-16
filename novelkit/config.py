@@ -116,9 +116,18 @@ def get_api_key(required: bool = True) -> Optional[str]:
     return None
 
 
+def default_base_url(protocol: str) -> str:
+    """Protocol defaults never inherit the address of another active profile."""
+    return {
+        "anthropic_messages": "https://api.anthropic.com/v1",
+        "dashscope": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "openai_responses": "https://api.openai.com/v1",
+    }.get(protocol, DEFAULT_BASE_URL)
+
+
 def get_base_url(default: Optional[str] = None) -> str:
     """API 地址：.env 的 API_BASE_URL 优先，其次内置默认。"""
-    return (get_env(ENV_BASE_URL) or "").strip() or (default or DEFAULT_BASE_URL)
+    return (get_env(ENV_BASE_URL) or "").strip() or (default or default_base_url(get_protocol()))
 
 
 def get_model(default: Optional[str] = None) -> str:

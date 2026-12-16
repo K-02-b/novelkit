@@ -72,3 +72,10 @@ test('highlightParts splits all case-insensitive substring matches safely', () =
   ])
   assert.deepEqual(highlightParts('deepseek-r1', ''), [{ text: 'deepseek-r1', match: false }])
 })
+
+test('blank addresses preview each protocol’s own service', () => {
+  assert.equal(inspectEndpoint('', 'anthropic_messages').normalized, 'https://api.anthropic.com/v1')
+  assert.equal(inspectEndpoint('', 'dashscope').normalized, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(inspectEndpoint('', 'openai_responses').normalized, 'https://api.openai.com/v1')
+  assert.equal(inspectEndpoint('', 'openai_chat').normalized, 'https://api.deepseek.com')
+})

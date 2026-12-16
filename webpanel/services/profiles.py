@@ -13,7 +13,7 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-from novelkit import config, storage
+from novelkit import config, llm, storage
 
 PREFIX = "# NOVELKIT_PROFILES_V1="
 _VERSION_KEY = secrets.token_bytes(32)
@@ -106,9 +106,9 @@ def read(text, current):
             {
                 "id": "default",
                 "name": "默认配置",
+                **current,
                 "protocol": _protocol(current.get("protocol")),
                 "models": [current["model"]] if current["model"] else [],
-                **current,
             }
         ]
     try:
@@ -156,10 +156,10 @@ def public(active, groups):
     }
 
 
-def retained_key(previous, base_url):
+def retained_key(previous, base_url, protocol):
     """Keep a saved key only when it will go to the same service."""
-    old = (previous["base_url"] or config.DEFAULT_BASE_URL).rstrip("/")
-    new = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
+    old = llm.resolve_base_url(previous["base_url"], _protocol(previous.get("protocol")))
+    new = llm.resolve_base_url(base_url, _protocol(protocol))
     if previous["api_key"] and old != new:
         raise ValueError("修改 API 地址时请重新输入该服务的密钥")
     return previous["api_key"]
@@ -200,7 +200,7 @@ def update(active, groups, payload):
         ):
             raise ValueError("配置组名称已存在")
         if not secret and previous:
-            group["api_key"] = retained_key(previous, group["base_url"])
+            group["api_key"] = retained_key(previous, group["base_url"], group["protocol"])
         if not group["api_key"]:
             raise ValueError("请填写本配置组的 API Key")
         rows[key] = group

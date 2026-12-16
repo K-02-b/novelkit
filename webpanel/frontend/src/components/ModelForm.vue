@@ -49,8 +49,8 @@ const endpointPreview = computed(() =>
 const newAddress = computed(
   () =>
     configured.value &&
-    (form.base_url || defaultUrl.value).replace(/\/+$/, '') !==
-      (profile.value.base_url || defaultUrl.value).replace(/\/+$/, ''),
+    endpointPreview.value.normalized !==
+      inspectEndpoint(profile.value.base_url, profile.value.protocol, defaultUrl.value).normalized,
 )
 const canDiscover = computed(
   () =>
@@ -444,7 +444,7 @@ async function verify() {
             />
           </label>
           <p class="quiet">
-            当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ defaultUrl }} 和 {{ defaultModel }}。
+            当前模型会自动保留。地址和模型 ID 留空时分别使用 {{ activeProtocol.placeholder }} 和 {{ defaultModel }}。
           </p>
           <div v-if="profile && !active && !changed && !conflict">
             <button type="button" class="ghost danger small" @click="drop">删除此配置组</button>

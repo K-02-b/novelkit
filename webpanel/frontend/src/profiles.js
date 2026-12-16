@@ -33,12 +33,7 @@ export function protocolInfo(id) {
 export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = 'https://api.deepseek.com') {
   const proto = PROTOCOLS.some((p) => p.id === protocol) ? protocol : 'openai_chat'
   const trimmed = String(rawUrl || '').trim()
-  const fallback =
-    proto === 'anthropic_messages'
-      ? 'https://api.anthropic.com'
-      : proto === 'dashscope'
-        ? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
-        : defaultUrl || 'https://api.deepseek.com'
+  const fallback = proto === 'openai_chat' ? defaultUrl || PROTOCOLS[0].placeholder : protocolInfo(proto).placeholder
   const candidate = trimmed || fallback
   const missingScheme = Boolean(trimmed) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
   const parseTarget = missingScheme ? 'https://' + candidate : candidate

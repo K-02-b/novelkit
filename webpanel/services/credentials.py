@@ -205,10 +205,14 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
     # 首次保存配置组前，旧版客户端也不能把原来的密钥带到另一个服务。
-    if API_BASE_URL in updates and API_KEY not in updates:
+    if API_KEY not in updates and (API_BASE_URL in updates or API_PROTOCOL in updates):
         _, groups = _groups(original)
         try:
-            profiles.retained_key(groups[0], updates[API_BASE_URL])
+            profiles.retained_key(
+                groups[0],
+                updates.get(API_BASE_URL, groups[0]["base_url"]),
+                updates.get(API_PROTOCOL, groups[0]["protocol"]),
+            )
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
     return _write(original, updates)
@@ -312,7 +316,6 @@ def verify_model_api(version=None) -> dict[str, Any]:
 
 def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
     """按表单当前输入的协议、地址与密钥拉取可用模型列表（支持保存前自动获取）。"""
-    from novelkit import config as nkconfig
     from novelkit import llm as nkllm
 
     payload = payload or {}
@@ -341,21 +344,11 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
             if not target or not target.get("api_key"):
                 return {"ok": False, "error": "请先填写 API Key 再获取模型列表"}
             try:
-                secret = profiles.retained_key(target, raw_url)
+                secret = profiles.retained_key(target, raw_url, protocol)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
 
-    effective_base = nkllm.resolve_base_url(
-        raw_url
-        or (
-            "https://api.anthropic.com"
-            if protocol == "anthropic_messages"
-            else "https://dashscope.aliyuncs.com/compatible-mode/v1"
-            if protocol == "dashscope"
-            else nkconfig.DEFAULT_BASE_URL
-        ),
-        protocol,
-    )
+    effective_base = nkllm.resolve_base_url(raw_url, protocol)
 
     try:
         client = nkllm.create_client(
