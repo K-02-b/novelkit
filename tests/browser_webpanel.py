@@ -150,6 +150,9 @@ def run(page, root, base, model):
     bell = button("任务通知")
     notifications = page.get_by_role("dialog", name="最近任务")
     entries = notifications.locator(".job-entry")
+    unread = entries.get_by_text("未读", exact=True)
+    mark_one = button("标为已读")
+    mark_all = button("全部已读")
 
     def expect_job(text, *, keep_open=False):
         # Neither starting nor completing a job should cover or resize the page.
@@ -158,6 +161,10 @@ def run(page, root, base, model):
         bell.click()
         expect(entries.first.get_by_role("status")).to_have_text(text)
         expect(entries.first.get_by_role("link", name="查看任务章节")).to_be_visible()
+        if text == "进行中":
+            expect(mark_one).not_to_be_visible()
+        else:
+            expect(mark_one).to_be_visible()
         if not keep_open:
             button("关闭任务通知").click()
             expect(notifications).not_to_be_visible()
@@ -174,6 +181,7 @@ def run(page, root, base, model):
     expect(page.locator(".topbar .task-bell")).to_be_visible()
     bell.press("Enter")
     expect(notifications).to_contain_text("暂无任务")
+    expect(mark_all).not_to_be_visible()
     page.keyboard.press("Escape")
     expect(bell).to_be_focused()
     for action in ["refine", "retranslate"]:
@@ -315,6 +323,16 @@ def run(page, root, base, model):
     expect_job("进行中")
     model.release.set()
     expect_job("已完成")
+    # Merely opening and closing the panel does not acknowledge a notification.
+    expect(bell).to_have_attribute("title", "任务通知 · 已完成（未读）")
+    bell.click()
+    expect(unread).to_have_count(1)
+    mark_one.click()
+    expect(mark_one).not_to_be_visible()
+    expect(mark_all).to_be_disabled()
+    expect(entries.first.get_by_text("已读", exact=True)).to_be_visible()
+    expect(entries.first.locator("pre")).to_be_visible()
+    button("关闭任务通知").click()
     expect(bell).to_have_attribute("title", "任务通知")
     expect(page.locator(".en p").first).to_have_text("A new chapter.")
     expect(button("选择段落")).to_be_visible()
@@ -352,8 +370,31 @@ def run(page, root, base, model):
     assert model.started.wait(12)
     button("停止").click()
     expect(entries.first.get_by_role("status")).to_have_text("已取消", timeout=20000)
+    # The cancellation happened with the panel open. It and both edits are unread.
+    expect(unread).to_have_count(3)
+    mark_one.click()
+    expect(unread).to_have_count(2)
     button("关闭任务通知").click()
     model.release.set()
+    expect(bell).to_have_attribute("title", "任务通知 · 已完成（未读）")
+    page.reload()
+    expect(bell).to_have_attribute("title", "任务通知 · 已完成（未读）")
+    bell.click()
+    expect(entries).to_have_count(4)
+    expect(unread).to_have_count(2)
+    expect(mark_one).not_to_be_visible()
+    mark_all.click()
+    expect(unread).to_have_count(0)
+    expect(mark_all).to_be_disabled()
+    button("关闭任务通知").click()
+    expect(bell).to_have_attribute("title", "任务通知")
+    page.reload()
+    bell.click()
+    expect(entries).to_have_count(4)
+    expect(unread).to_have_count(0)
+    expect(mark_all).to_be_disabled()
+    button("关闭任务通知").click()
+    print("PASS explicit single and bulk notification reads survive reload without clearing history")
     assert chapter.read_bytes() == saved_chapter
     assert not (root / "works/.pending").exists()
     print("PASS cancellation waits for the CLI to exit and keeps the original chapter")
@@ -374,6 +415,7 @@ def run(page, root, base, model):
     assert chapter.read_text() == "Concurrent edit."
     assert next((root / "works/.pending").glob("*.txt")).read_text() == "Late result."
     expect(entries).to_have_count(5)
+    expect(unread).to_have_count(1)
     expect(entries.nth(1).get_by_role("status")).to_have_text("已取消")
     with page.expect_response(re.compile(r"/api/jobs/[0-9a-f]+$")) as historical:
         entries.last.get_by_role("button").click()
@@ -457,6 +499,8 @@ def run(page, root, base, model):
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (width, path)
         bell.click()
         expect(entries).to_have_count(5)
+        expect(mark_all).to_be_enabled()
+        expect(mark_one).to_be_visible()
         assert notifications.evaluate("""el => el.getBoundingClientRect().left >= 0 &&
             el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth""")
         page.mouse.click(4, 4)

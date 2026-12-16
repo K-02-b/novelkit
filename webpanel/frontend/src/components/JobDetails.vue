@@ -1,12 +1,12 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowUpRight, Square } from '@lucide/vue'
+import { ArrowUpRight, Check, Square } from '@lucide/vue'
 import { request, useLoader, workspace } from '../api'
 import { bookRoute } from '../book'
 import { job, cancelJob } from '../jobs'
 
-const props = defineProps({ item: { type: Object, required: true } })
-defineEmits(['navigate'])
+const props = defineProps({ item: { type: Object, required: true }, unread: Boolean })
+defineEmits(['navigate', 'mark-read'])
 const pane = ref(null)
 const historicalLog = ref('')
 const { busy, error, load } = useLoader()
@@ -57,10 +57,13 @@ watch(text, scrollEnd, { flush: 'post' })
     <small v-if="item.state === 'failed'"
       >可用任务编号 <code>{{ item.id }}</code> 查找服务器日志。</small
     >
-    <div class="row wrap between" v-if="link || (latest && item.state === 'running')">
+    <div class="row wrap between" v-if="link || unread || (latest && item.state === 'running')">
       <RouterLink v-if="link" class="text-link" :to="link.to" @click="$emit('navigate')">
         {{ link.title }}<ArrowUpRight :size="15" />
       </RouterLink>
+      <button v-if="unread && item.state !== 'running'" class="small ghost" @click="$emit('mark-read')">
+        <Check :size="15" />标为已读
+      </button>
       <button v-if="latest && item.state === 'running'" class="danger small" @click="cancelJob">
         <Square :size="13" />停止
       </button>
