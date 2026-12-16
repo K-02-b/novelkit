@@ -17,6 +17,10 @@ class Error(ValueError):
     """Only sanitized messages may leave a CLI adapter."""
 
 
+class EmptyResponse(Error):
+    """A successful text turn that returned only whitespace or an empty string."""
+
+
 def executable(protocol: str) -> str:
     """Only deployment configuration, never a request field, chooses an executable."""
     if not config.is_subscription(protocol):
@@ -189,8 +193,10 @@ class Client:
             prompt=_prompt(kwargs),
             timeout=self.timeout,
         )
-        if not isinstance(result, str) or not result.strip():
+        if not isinstance(result, str):
             raise Error("订阅服务没有返回可用文本")
+        if not result.strip():
+            raise EmptyResponse("订阅服务返回空文本")
         return _build_chat_response(result.strip())
 
     def close(self):

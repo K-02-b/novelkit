@@ -1,6 +1,32 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { coverGroups, initialChoice, inputCount, modelStatus, usageNotice } from '../src/cover.js'
+import {
+  coverGroups,
+  initialChoice,
+  inputCount,
+  modelStatus,
+  summaryConsent,
+  summaryProgress,
+  usageNotice,
+} from '../src/cover.js'
+
+test('summary estimates count remaining calls, including merges and final synthesis', () => {
+  const plan = { chapters: 598, chars: 1269243, chunks: 149, calls: 166 }
+  const fresh = summaryConsent('长篇', plan)
+  assert.match(fresh, /全部原文/)
+  assert.match(fresh, /预计请求 166 次/)
+  assert.match(fresh, /自动保存/)
+  assert.match(fresh, /最多自动重试 2 次/)
+  assert.match(fresh, /兼容性重试另计/)
+  assert.match(fresh, /额外收费/)
+  const resumed = summaryConsent('长篇', { ...plan, completed: 32 })
+  assert.match(resumed, /已自动保存 32\/166 步/)
+  assert.match(resumed, /预计还需请求 134 次/)
+  assert.match(resumed, /从第 33 步继续/)
+  assert.doesNotMatch(resumed, /全部原文/)
+  assert.match(summaryProgress({ ...plan, completed: 165 }), /预计还需请求 1 次/)
+  assert.equal(summaryProgress({ calls: 1, completed: 0 }), '预计请求 1 次。')
+})
 
 test('a subscription profile uses CLI defaults and resets book image modes saved for an API', () => {
   const group = { id: 'a', protocol: 'agy', model: '', models: ['manual'], configured: true }

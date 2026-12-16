@@ -22,6 +22,29 @@ export function usageNotice(group) {
   return protocolInfo(group?.protocol).subscription ? '本次调用会消耗订阅额度。' : '服务方可能收取费用。'
 }
 
+export const summaryRetries = '回复无效时，每步最多自动重试 2 次。兼容性重试另计，重试可能额外收费。'
+
+export function summaryProgress({ calls, completed = 0 }) {
+  if (completed) return `已自动保存 ${completed}/${calls} 步，预计还需请求 ${calls - completed} 次。`
+  return `预计请求 ${calls} 次。` + (calls > 1 ? '每步自动保存，中断后可继续。' : '')
+}
+
+export function summaryTransfer(plan) {
+  return plan?.completed
+    ? `从第 ${plan.completed + 1} 步继续，发送剩余原文或阶段摘要。`
+    : '将向所选服务发送全部原文。'
+}
+
+export function summaryConsent(work, plan) {
+  const { chapters, chars, chunks, calls, completed = 0 } = plan
+  return [
+    `《${work}》共 ${chapters} 章（${chars.toLocaleString()} 字），分 ${chunks} 批。`,
+    summaryProgress(plan) + (!completed && calls > 1 ? '本书只保留最近一次进度。' : ''),
+    summaryTransfer(plan) + '成功后会替换现有总结和美术描述。',
+    summaryRetries,
+  ].join('\n')
+}
+
 export function inputCount(references, source) {
   const ids = new Set(references.map((a) => a.id))
   if (source) ids.add(source.id)

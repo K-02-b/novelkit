@@ -3,7 +3,17 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ArrowRight, WandSparkles } from '@lucide/vue'
 import { fileData, notify, post, refreshWorks, request, useLoader, workPath } from '../api'
-import { coverGroups, initialChoice, inputCount, modelStatus, usageNotice } from '../cover'
+import {
+  coverGroups,
+  initialChoice,
+  inputCount,
+  modelStatus,
+  summaryConsent,
+  summaryProgress,
+  summaryRetries,
+  summaryTransfer,
+  usageNotice,
+} from '../cover'
 import { protocolInfo } from '../profiles'
 import { finished, job, running, startJob } from '../jobs'
 import CoverArt from '../components/CoverArt.vue'
@@ -49,6 +59,32 @@ function group(kind) {
 function status(kind, source) {
   return modelStatus(group(kind), form.value.settings[kind], kind, inputCount(references.value, source))
 }
+
+// An estimate belongs to a specific profile and model. Keep it separate from the saved draft.
+const estimate = shallowRef(null)
+const preview = computed(() => estimate.value || record.value)
+const resumable = computed(() => !!estimate.value?.plan?.completed)
+const estimateFor = (choice, signal) =>
+  request(endpoint.value + '?' + new URLSearchParams(choice), { signal })
+watch([record, () => form.value?.settings.summary], async ([data, choice], [previous], cleanup) => {
+  estimate.value = null
+  if (!data || !canSummarize.value) return
+  const saved = data.settings?.summary
+  if (previous !== data && saved?.profile_id === choice.profile_id && saved.model === choice.model) {
+    estimate.value = data
+    return
+  }
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const latest = await estimateFor(choice, controller.signal)
+    if (!controller.signal.aborted && !estimate.value && latest.version === data.version)
+      estimate.value = latest
+  } catch {
+    // Recheck before confirmation even when the preview was unavailable.
+  }
+})
+
 const unsaved = computed(() => dirty.value || Object.values(notes.value).some((v) => v.trim()))
 function beforeExit(event) {
   if (!posting.value && !unsaved.value) return
@@ -210,29 +246,19 @@ function launch(action, source) {
     if (validation.error) throw new Error(validation.error)
     const choice = form.value.settings[kind]
     const service = group(kind)
-    let sourceVersion, message
+    let sourceVersion, completed, message
     if (summary) {
-      const latest = await request(endpoint.value + '?' + new URLSearchParams(choice))
+      const latest = await estimateFor(choice)
       if (latest.version !== record.value.version) {
         conflict.value = '本书封面已更改，请重新载入后再试。'
         return
       }
-      record.value = latest
+      estimate.value = latest
       const plan = latest.plan
       if (!plan) throw new Error(latest.plan_error || '当前没有可供总结的原文。')
       sourceVersion = plan.version
-      message =
-        '将发送《' +
-        props.work +
-        '》全部 ' +
-        plan.chapters +
-        ' 章原文（' +
-        plan.chars.toLocaleString() +
-        ' 字），分 ' +
-        plan.chunks +
-        ' 批，预计请求 ' +
-        plan.calls +
-        ' 次。成功后会替换现有总结和美术描述。'
+      completed = plan.completed ?? 0
+      message = summaryConsent(props.work, plan)
     } else {
       const genres = references.value.filter((a) => a.kind === 'genre').length
       message =
@@ -272,6 +298,7 @@ function launch(action, source) {
         version: record.value.version,
         profile_version: credentials.value.version,
         source_version: sourceVersion,
+        completed,
         source_id: source?.id || '',
         instruction: source ? notes.value[source.id].trim() : '',
         consent: true,
@@ -317,13 +344,13 @@ function launch(action, source) {
           job.current.kind === 'cover-summary' ? '生成全书总结' : '制作新封面'
         }}，完成后将自动更新。
       </p>
-      <p v-if="record.stale && record.plan" class="warn">原文有更新，请核对全书总结和美术描述。</p>
+      <p v-if="preview.stale && preview.plan" class="warn">原文有更新，请核对全书总结和美术描述。</p>
       <div v-if="stage === 0" class="workspace-grid">
         <CoverArt
           :work="work"
           :selected="official"
-          :plan="record.plan"
-          :plan-error="record.plan_error"
+          :plan="preview.plan"
+          :plan-error="preview.plan_error"
         />
         <section class="stack card section">
           <div class="stack tight">
@@ -336,6 +363,12 @@ function launch(action, source) {
             :groups="groups"
             :disabled="locked"
           />
+          <div v-if="estimate?.plan && !processing" class="stack tight" role="status">
+            <strong :class="{ accent: estimate.plan.completed }">{{
+              summaryProgress(estimate.plan)
+            }}</strong>
+            <small>{{ summaryRetries }}</small>
+          </div>
           <label>
             <span class="row between"
               >全书总结 <small>{{ form.summary.length }} / 12000</small></span
@@ -349,20 +382,19 @@ function launch(action, source) {
               placeholder="描述故事发生的时代、主角的外貌、关键场景和整体氛围…"
             />
           </label>
-          <small
-            >生成时会把整本原文发送给所选服务。{{
-              usageNotice(group('summary'))
-            }}新结果会替换本书的总结和美术描述。</small
-          >
+          <small v-if="!processing">
+            {{ summaryTransfer(estimate?.plan)
+            }}{{ usageNotice(group('summary')) }}新结果会替换本书的总结和美术描述。
+          </small>
           <div class="row wrap between actions">
             <button
-              :class="{ primary: !form.summary.trim() }"
+              :class="{ primary: resumable || !form.summary.trim() }"
               :disabled="locked || running || !canSummarize"
               @click="launch('summarize')"
             >
-              <WandSparkles />生成全书总结
+              <WandSparkles />{{ resumable ? '继续生成全书总结' : '生成全书总结' }}
             </button>
-            <button v-if="form.summary.trim()" class="primary" @click="stage = 1">
+            <button v-if="form.summary.trim()" :class="{ primary: !resumable }" @click="stage = 1">
               继续设计<ArrowRight />
             </button>
           </div>

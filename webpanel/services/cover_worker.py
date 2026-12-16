@@ -72,28 +72,32 @@ def run(task):
         data = store.checked(work, task["version"])
     if task["action"] == "generate":
         return _generate(work, data, task)
+
+    def save_result(result):
+        with storage.locked():
+            current = store.checked(work, task["version"])
+            if cover_summary.source_version(work) != result["version"]:
+                raise storage.Conflict("原文已改变，请重新总结")
+            current.update(
+                summary=result["summary"],
+                brief=result["brief"],
+                source_version=result["version"],
+            )
+            store.save(work, current)
+
     with closing(llm.create_client(**task["client"])) as client:
-        result = cover_summary.summarize(
+        cover_summary.summarize(
             work,
             client=client,
             model=task["model"],
             context_length=task["context_length"],
             max_output_tokens=task["max_output_tokens"],
             version=task["source_version"],
+            profile_id=task["summary_scope"],
+            expected_completed=task["completed"],
+            api_key=task["client"].get("api_key", ""),
+            save_result=save_result,
         )
-    key = task["client"].get("api_key", "")
-    if len(key) >= 8 and any(key in result[k] for k in ("summary", "brief")):
-        raise store.Error("总结结果含敏感信息，未保存")
-    with storage.locked():
-        current = store.checked(work, task["version"])
-        if cover_summary.source_version(work) != result["version"]:
-            raise storage.Conflict("原文已改变，请重新总结")
-        current.update(
-            summary=result["summary"],
-            brief=result["brief"],
-            source_version=result["version"],
-        )
-        store.save(work, current)
     print("整书总结和美术描述已保存，可编辑后再生成封面。")
 
 

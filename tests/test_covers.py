@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from novelkit import cover_store as store
-from novelkit import storage
+from novelkit import llm, storage
 from webpanel.services import cover_worker, covers, credentials, jobs, profiles
 
 
@@ -186,19 +186,50 @@ class CoverStudio(unittest.TestCase):
             "summary": "故事梗概",
             "brief": "风暴中的灯塔",
         }
-        with (
-            patch.object(cover_worker.llm, "create_client") as client,
-            patch.object(
-                cover_worker.cover_summary, "summarize", return_value=response
-            ),
-        ):
+        with patch.object(cover_worker.llm, "create_client") as client:
+            call = client.return_value.chat.completions.create
+            call.return_value = llm._build_chat_response(json.dumps(response))
             cover_worker.run(task)
+            self.assertEqual(call.call_count, plan["calls"])
             client.assert_called_once_with(**task["client"])
             client.return_value.close.assert_called_once()
         self.assertFalse(covers.view(self.work)["stale"])
         self.source.write_text("另一段原文", encoding="utf-8")
         self.assertTrue(covers.view(self.work)["stale"])
         self.assertEqual(covers.view(self.work)["summary"], "故事梗概")
+
+    def test_resume_consent_and_provider_scoping(self):
+        task = self.start("summarize", completed=0)
+        with patch.object(cover_worker.llm, "create_client") as client:
+            call = client.return_value.chat.completions.create
+            call.side_effect = [
+                llm._build_chat_response('{"summary":"灯塔开门"}'),
+                llm._build_chat_response("", finish_reason="content_filter"),
+            ]
+            with self.assertRaisesRegex(
+                cover_worker.cover_summary.Error, "content_filter"
+            ):
+                cover_worker.run(task)
+            self.assertEqual(call.call_count, 2)
+        view = covers.view(self.work)
+        self.assertEqual(view["plan"]["completed"], 1)
+        self.assertEqual(view["summary"], "海岛上的小说")
+        self.assertNotIn("灯塔开门", str(view))
+        for invalid in (0, True, "1"):
+            self.assertRaises(
+                storage.Conflict, self.start, "summarize", completed=invalid
+            )
+        self.groups[1]["api_key"] = "changed-key"
+        self.assertEqual(covers.view(self.work)["plan"]["completed"], 1)
+        self.groups[1]["base_url"] = "https://other.example/v1"
+        self.assertEqual(covers.view(self.work)["plan"]["completed"], 0)
+        self.groups[1]["base_url"] = "https://story.example/v1"
+        task = self.start("summarize", completed=1)
+        (self.work / ".covers" / "summary-progress.json").unlink()
+        with patch.object(cover_worker.llm, "create_client") as client:
+            with self.assertRaisesRegex(cover_worker.cover_summary.Error, "断点已变更"):
+                cover_worker.run(task)
+            client.return_value.chat.completions.create.assert_not_called()
 
     def test_prompt_orders_roles_deduplicates_and_preserves_selected(self):
         genre = self.upload("genre")

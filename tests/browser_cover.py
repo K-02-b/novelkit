@@ -57,6 +57,8 @@ class CoverModel(FakeModel):
         )
         self.server.received.append((self.path, valid))
         if self.path == "/text/v1/chat/completions":
+            if len(self.server.calls) == getattr(self.server, "fail_after", None):
+                self.server.result = {"brief": "缺少摘要"}
             return super().do_POST()
         if self.path != "/art/v1/images/edits":
             self.send_error(400)
@@ -160,12 +162,17 @@ def run(page, root, base, model):
             )
         )
 
-    def generate(name, *, summary=False):
+    def generate(name, *, summary=False, completed=0):
         confirmations.clear()
         with action("summarize" if summary else "generate") as event:
             button(name).click()
         response = event.value
         assert response.ok, response.text()[:240]
+        body = response.request.post_data_json
+        if summary:
+            assert body["completed"] == completed
+        else:
+            assert "completed" not in body
         job = wait_for_job(page, base, response.json()["job"])
         assert job["state"] == "done", job
         chosen = TEXT_MODEL if summary else IMAGE_MODEL
@@ -347,6 +354,45 @@ def run(page, root, base, model):
     print(
         "PASS download, revision history and selected cover survive reload without changing global settings"
     )
+
+    # Two source chunks and a synthesis. Fail the second chunk even on format retries.
+    for n, char in [(1, "甲"), (2, "乙")]:
+        (work / f"{n}_origin.txt").write_text(char * 6000, encoding="utf-8")
+    start = len(model.calls)
+    model.fail_after = start + 1
+    shelf_cover.click()
+    expect(studio.get_by_text("预计请求 3 次。", exact=False)).to_be_visible()
+    with action("summarize") as event:
+        button("生成全书总结").click()
+    response = event.value
+    assert response.ok and response.request.post_data_json["completed"] == 0
+    assert wait_for_job(page, base, response.json()["job"])["state"] == "failed"
+    assert len(model.calls) == start + 4
+    resume = "继续生成全书总结"
+    progress = studio.get_by_text("已自动保存 1/3 步，预计还需请求 2 次。")
+    expect(progress).to_be_visible()
+    expect(button(resume)).to_be_enabled()
+    expect(field("全书总结")).to_have_value(SUMMARY)
+    layouts("resume")
+    page.reload()
+    expect(progress).to_be_visible()
+    pick("总结", "text", "default-text")
+    expect(studio.get_by_text("预计请求 3 次。", exact=False)).to_be_visible()
+    expect(button(resume)).to_have_count(0)
+    pick("总结", "global", "translator")
+    expect(progress).to_have_count(0)
+    pick("总结", "text", TEXT_MODEL)
+    expect(progress).to_be_visible()
+    model.result = {"summary": "续跑成功", "brief": BRIEF}
+    result = generate(resume, summary=True, completed=1)
+    assert "从第 2 步继续" in confirmations[-1] and "重试 2 次" in confirmations[-1]
+    assert len(model.calls) == start + 6
+    assert "乙" * 100 in model.calls[-2]["messages"][1]["content"]
+    assert result["plan"]["completed"] == 0
+    expect(field("全书总结")).to_have_value("续跑成功")
+    expect(button("生成全书总结")).to_be_enabled()
+    assert not errors, errors
+    print("PASS summary resumes only the matching plan after a failed job and reload")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ from collections import deque
 from pathlib import Path
 
 from . import cover_store
-from .subscriptions import Error, environment, executable, validate_model
+from .subscriptions import EmptyResponse, Error, environment, executable, validate_model
 
 _BACKEND = "https://chatgpt.com/backend-api"
 _PROVIDER = _BACKEND + "/codex"
@@ -305,8 +305,14 @@ class _Server:
             and i.get("phase") in (None, "final_answer")
             and not i.get("delivery")
         ]
-        if not answers or not answers[-1].strip() or len(answers[-1]) > 2_000_000:
+        if (
+            not answers
+            or not isinstance(answers[-1], str)
+            or len(answers[-1]) > 2_000_000
+        ):
             raise Error("Codex 未返回有效的最终文本。")
+        if not answers[-1].strip():
+            raise EmptyResponse("Codex 返回空文本。")
         return answers[-1]
 
     async def completed(self, tid, turn_id):

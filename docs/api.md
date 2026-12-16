@@ -198,7 +198,7 @@ for number, row in enumerate(chapter["rows"], 1):
 
 ## 整书总结与封面
 
-`GET /api/works/<work>/cover` 返回封面版本 `version`、两步模型选择 `settings`、总结 `summary`、美术描述 `brief`、图片列表 `assets` 和正式封面编号 `selected_id`。传入 `?profile_id=...&model=...` 可按指定总结模型估算 `plan`，其中有章数、字数、批数、预计调用次数和原文版本。估算不调用模型。若无法估算，查看 `plan_error`。已生成总结的原文有变化时，`stale` 为真。
+`GET /api/works/<work>/cover` 返回封面版本 `version`、两步模型选择 `settings`、总结 `summary`、美术描述 `brief`、图片列表 `assets` 和正式封面编号 `selected_id`。传入 `?profile_id=...&model=...` 可按指定总结模型估算 `plan`，其中 `chapters`、`chars`、`chunks`、`calls` 和 `version` 分别为章数、字数、原文批数、含合并在内的总步骤和原文版本。`completed` 为当前书稿及总结配置可复用的已保存步数。预计还需请求 `calls - completed` 次，未计入无效回复每步最多 2 次的重试及兼容性重试。估算不调用模型，也不会返回中间笔记。若无法估算，查看 `plan_error`。已生成总结的原文有变化时，`stale` 为真。
 
 向同一路径 POST 操作时，带上最近一次读取的封面 `version` 和下表的 `action`。模型任务返回 `job`，完成后重新 GET。其他操作直接返回更新后的封面状态。
 
@@ -208,7 +208,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | `upload` | `kind` 选同品类 `genre` 或同内容 `content`，另传文件名 `name` 和无前缀的 Base64 `data` | 仅存到工作区 |
 | `select` | 图片 `id` | 选用同内容原图或生成图，书架返回 `cover_url` |
 | `remove` | 图片 `id` | 移除未被选为正式封面的图片 |
-| `summarize` | `source_version` 填估算时的 `plan.version` | 启动 `cover-summary` 任务 |
+| `summarize` | `source_version` 填估算时的 `plan.version`，`completed` 填 `plan.completed` | 启动或继续 `cover-summary` 任务。已确认步数变更时返回 409，旧客户端未传步数时按当前进度继续 |
 | `generate` | 修改时传底图 `source_id` 和要求 `instruction` | 启动 `cover-image` 任务并保留原版本 |
 
 两种模型任务都可带上 `save` 的字段。分别用 `settings.summary` 与 `settings.image` 指定 `profile_id` 和 `model`，生图另可传 `mode`，可选 `auto`、`images`、`chat` 或 `responses`。订阅组的 `mode` 只支持 `auto`。`agy` 两类参考图和修改底图按图片 ID 去重后合计最多 3 张。`codex` 最多 6 张参考图，另可加 1 张修改底图。任务必须传入配置接口的版本 `profile_version`，并在用户核对服务、发送内容和费用后传 `consent: true`。请勿提交密钥。具体发送范围与限制见[总结与封面](covers.md)。

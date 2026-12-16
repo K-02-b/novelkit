@@ -218,24 +218,35 @@ def _responses_payload(kwargs: Dict[str, Any]) -> Dict[str, Any]:
 def _parse_responses_body(data: Dict[str, Any]):
     text_parts = []
     reasoning_parts = []
-    if isinstance(data.get("output_text"), str) and data["output_text"]:
-        text_parts.append(data["output_text"])
-    else:
-        for item in data.get("output") or []:
-            if not isinstance(item, dict):
+    details = data.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, dict) else None
+    finish = "stop"
+    if reason == "content_filter":
+        finish = "content_filter"
+    elif data.get("error") or data.get("status") in ("failed", "cancelled"):
+        finish = "error"
+    elif details or data.get("status") == "incomplete":
+        finish = "length" if reason == "max_output_tokens" else "incomplete"
+    elif data.get("status") in ("queued", "in_progress"):
+        finish = "incomplete"
+    # A refusal can accompany the convenience output_text property.
+    for item in data.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "reasoning":
+            for s in item.get("summary") or []:
+                if isinstance(s, dict) and s.get("text"):
+                    reasoning_parts.append(str(s["text"]))
+        for block in item.get("content") or []:
+            if not isinstance(block, dict):
                 continue
-            itype = item.get("type")
-            if itype == "reasoning":
-                for s in item.get("summary") or []:
-                    if isinstance(s, dict) and s.get("text"):
-                        reasoning_parts.append(str(s["text"]))
-            for block in item.get("content") or []:
-                if not isinstance(block, dict):
-                    continue
-                if block.get("type") in ("output_text", "text") and block.get("text"):
-                    text_parts.append(str(block["text"]))
+            if block.get("type") == "refusal":
+                finish = "refusal"
+            elif block.get("type") in ("output_text", "text") and block.get("text"):
+                text_parts.append(str(block["text"]))
+    if isinstance(data.get("output_text"), str) and data["output_text"]:
+        text_parts = [data["output_text"]]
     usage = data.get("usage") or {}
-    finish = "length" if data.get("incomplete_details") else "stop"
     return _build_chat_response(
         "".join(text_parts),
         reasoning="\n".join(reasoning_parts),
@@ -285,7 +296,17 @@ def _parse_anthropic_body(data: Dict[str, Any]):
             reasoning_parts.append(str(block["thinking"]))
     usage = data.get("usage") or {}
     stop_reason = data.get("stop_reason") or "stop"
-    finish = "length" if stop_reason == "max_tokens" else "stop"
+    finish = "stop"
+    if data.get("error"):
+        finish = "error"
+    elif stop_reason == "max_tokens":
+        finish = "length"
+    elif stop_reason in ("refusal", "content_filter"):
+        finish = stop_reason
+    elif stop_reason == "model_context_window_exceeded":
+        finish = "context_length_exceeded"
+    elif stop_reason not in ("stop", "end_turn", "stop_sequence"):
+        finish = "incomplete"
     return _build_chat_response(
         "".join(text_parts),
         reasoning="\n".join(reasoning_parts),
