@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -24,6 +25,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -40,6 +42,11 @@ from novelkit import llm  # noqa: E402
 from novelkit import text as nktext  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
+
+
+def mock_protocol(test):
+    # 订阅协议会忽略本地模拟地址，转而调用已登录的 CLI。测试只用回环 HTTP。
+    return patch.dict(os.environ, API_PROTOCOL="openai_chat", API_MODEL="mock-model")(test)
 
 
 def check(name: str, func) -> None:
@@ -166,6 +173,7 @@ def build_translator(work_dir: str, base_url: str, extra: list[str]):
     return translator
 
 
+@mock_protocol
 def test_real_sdk_call_and_usage() -> None:
     server, state, base_url = start_server("always_ok")
     try:
@@ -182,6 +190,7 @@ def test_real_sdk_call_and_usage() -> None:
         server.shutdown()
 
 
+@mock_protocol
 def test_extra_body_flattened() -> None:
     """extra_body 里的自定义字段必须出现在请求体顶层。"""
     server, state, base_url = start_server("always_ok")
@@ -203,6 +212,7 @@ def test_extra_body_flattened() -> None:
         server.shutdown()
 
 
+@mock_protocol
 def test_param_degradation_with_real_sdk() -> None:
     server, state, base_url = start_server("json_unsupported")
     try:
@@ -221,6 +231,7 @@ def test_param_degradation_with_real_sdk() -> None:
         server.shutdown()
 
 
+@mock_protocol
 def test_retry_on_real_internal_server_error() -> None:
     server, state, base_url = start_server("always_ok", fail_first=2)
     try:
@@ -236,6 +247,7 @@ def test_retry_on_real_internal_server_error() -> None:
         server.shutdown()
 
 
+@mock_protocol
 def test_no_infinite_retry_on_auth_error() -> None:
     server, state, base_url = start_server("always_ok")
     try:
@@ -275,6 +287,7 @@ def test_no_infinite_retry_on_auth_error() -> None:
         server2.shutdown()
 
 
+@mock_protocol
 def test_full_cli_run() -> None:
     """通过 main.main() 完整跑一遍 CLI（真实 SDK + 本地假服务）。"""
     import translate as main_module
