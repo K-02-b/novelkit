@@ -1,0 +1,360 @@
+"""Offline browser test for a whole-book summary, reference images and cover history."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import shutil
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+from urllib.parse import quote
+
+from browser_continuity import wait_for_job
+from browser_webpanel import BOOK, TOKEN, FakeModel, fixture
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+
+LINES = ("港口的第一场雾。", "阿九在岸边拾到一把铜钥匙。", "她用钥匙打开了灯塔的门。")
+SUMMARY = "雾港的阿九拾起铜钥匙，终于推开灯塔的大门。"
+BRIEF = "雾蓝色的港口，前景一把铜钥匙，远处是亮着暖光的灯塔。"
+CHANGE = "在钥匙旁添一枚红色贝壳。"
+TEXT_MODEL = "gpt-4o-mini"
+IMAGE_MODEL = "gpt-image-1"
+KEYS = {group: "fixture-only-" + group for group in ("global", "text", "art")}
+COLORS = {
+    "genre": (224, 142, 34),
+    "original": (56, 92, 192),
+    "draft": (0, 150, 100),
+    "revised": (200, 45, 75),
+}
+
+
+def png(name):
+    data = io.BytesIO()
+    Image.new("RGB", (1024, 1536), COLORS[name]).save(data, format="PNG")
+    return data.getvalue()
+
+
+def identify(raw):
+    """Check actual pixels even when the service has re-encoded an upload."""
+    with Image.open(io.BytesIO(raw)) as image:
+        rgb = image.convert("RGB").getpixel((image.width // 2, image.height // 2))
+    for name, color in COLORS.items():
+        if max(abs(a - b) for a, b in zip(rgb, color)) <= 4:
+            return name
+    raise AssertionError(f"Unexpected test image color {rgb}")
+
+
+class CoverModel(FakeModel):
+    def do_POST(self):
+        group = self.path.split("/")[1]
+        valid = (
+            group in KEYS
+            and self.headers.get("Authorization") == "Bearer " + KEYS[group]
+        )
+        self.server.received.append((self.path, valid))
+        if self.path == "/text/v1/chat/completions":
+            return super().do_POST()
+        if self.path != "/art/v1/images/edits":
+            self.send_error(400)
+            return
+        header = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        message = BytesParser(policy=policy.default).parsebytes(header + body)
+        parts, images = {}, []
+        for part in message.iter_parts():
+            field = part.get_param("name", header="content-disposition")
+            if field in ("image[]", "image"):
+                images.append(identify(part.get_payload(decode=True)))
+            else:
+                parts[field] = part.get_payload(decode=True).decode("utf-8")
+        self.server.edits.append((parts, images))
+        image = png("draft" if len(self.server.edits) == 1 else "revised")
+        self.reply({"data": [{"b64_json": base64.b64encode(image).decode()}]})
+
+
+def profiles(page, endpoint, model):
+    """The book must be able to use two standby groups without activating either."""
+    state = page.request.get(endpoint).json()
+    ids = {}
+    for group, choice in (
+        ("global", "translator"),
+        ("text", TEXT_MODEL),
+        ("art", IMAGE_MODEL),
+    ):
+        response = page.request.post(
+            endpoint,
+            data={
+                "action": "save_profile",
+                "id": state["active_id"] if group == "global" else "",
+                "name": group,
+                "version": state["version"],
+                "activate": group == "global",
+                "base_url": f"http://127.0.0.1:{model.server_port}/{group}/v1",
+                "api_key": KEYS[group],
+                "protocol": "openai_chat",
+                "model": "default-" + group,
+                "models": ["default-" + group, choice],
+            },
+        )
+        assert response.ok
+        state = response.json()["status"]
+        ids[group] = next(
+            row["id"] for row in state["profiles"] if row["name"] == group
+        )
+    assert state["active_id"] == ids["global"]
+    return state, ids
+
+
+def run(page, root, base, model):
+    model.RequestHandlerClass = CoverModel
+    model.received, model.edits = [], []
+    model.result = {"summary": SUMMARY, "brief": BRIEF}
+    work = root / "works" / BOOK
+    for n, line in enumerate(LINES):
+        (work / f"{n}_origin.txt").write_text(line, encoding="utf-8")
+
+    credentials = base + "/api/settings/credentials"
+    api = base + "/api/works/" + quote(BOOK, safe="") + "/cover"
+    page.set_default_timeout(10000)
+    expect.set_options(timeout=10000)
+    errors, confirmations = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+
+    def confirm(dialog):
+        confirmations.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", confirm)
+    studio = page.locator(".cover-studio")
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def field(name):
+        return page.get_by_label(name, exact=True)
+
+    def pick(prefix, group, choice):
+        field(prefix + "配置组").select_option(ids[group])
+        selector = field(prefix + "模型")
+        selector.click()
+        selector.fill(choice[-4:])
+        page.locator(f'.combo-option[data-value="{choice}"]').click()
+        expect(selector).to_have_value(choice)
+
+    def state():
+        response = page.request.get(api)
+        assert response.ok and response.json()["ok"]
+        assert all(secret not in response.text() for secret in KEYS.values())
+        return response.json()
+
+    def action(name):
+        return page.expect_response(
+            lambda r: (
+                r.url == api
+                and r.request.method == "POST"
+                and r.request.post_data_json.get("action") == name
+            )
+        )
+
+    def generate(name, *, summary=False):
+        confirmations.clear()
+        with action("summarize" if summary else "generate") as event:
+            button(name).click()
+        response = event.value
+        assert response.ok, response.text()[:240]
+        job = wait_for_job(page, base, response.json()["job"])
+        assert job["state"] == "done", job
+        chosen = TEXT_MODEL if summary else IMAGE_MODEL
+        assert any(chosen in msg and "费用" in msg for msg in confirmations), (
+            confirmations
+        )
+        return state()
+
+    def upload(label, color):
+        filename = color + ".png"
+        with action("upload") as event:
+            field(label).set_input_files(
+                {"name": filename, "mimeType": "image/png", "buffer": png(color)}
+            )
+        assert event.value.ok, event.value.text()[:240]
+        expect(button("删除参考图 " + filename)).to_be_visible()
+
+    def layouts(name, *, compare=False):
+        for width in (320, 390, 1360):
+            page.set_viewport_size({"width": width, "height": 850})
+            assert page.evaluate(
+                "document.documentElement.scrollWidth <= innerWidth"
+            ), width
+            assert studio.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), width
+            if (folder := os.getenv("WORKFLOW_SHOTS")) and width != 320:
+                expect(page.locator(".notice")).to_have_count(0)
+                page.evaluate("window.scrollTo({ top: 0, behavior: 'instant' })")
+                page.screenshot(
+                    path=str(Path(folder) / f"cover-{name}-{width}.png"), full_page=True
+                )
+            if compare:
+                pair = studio.locator(".cover-pair")
+                expect(pair.locator("img")).to_have_count(2)
+                assert pair.evaluate("""el => {
+                    const [a,b] = [...el.querySelectorAll('img')].map(i => i.getBoundingClientRect())
+                    return a.width > 0 && b.width > 0 && a.right <= b.left + 1 &&
+                      Math.max(a.top,b.top) < Math.min(a.bottom,b.bottom)
+                }"""), width
+
+    page.goto(base)
+    page.locator("input[name=token]").fill(TOKEN)
+    button("进入面板").click()
+    expect(page.locator(".work")).to_have_count(2)
+    initial, ids = profiles(page, credentials, model)
+    page.locator(".work").filter(has_text=BOOK).get_by_role(
+        "button", name="作品管理"
+    ).click()
+    page.get_by_role("dialog").get_by_text("总结与封面", exact=True).click()
+    expect(studio).to_be_visible()
+    assert page.url.endswith("/cover")
+    pick("总结", "text", TEXT_MODEL)
+    layouts("new")
+    assert not model.received
+    result = generate("生成全书总结", summary=True)
+    assert result["summary"] == SUMMARY and result["brief"] == BRIEF
+    expect(field("全书总结")).to_have_value(SUMMARY)
+    assert model.received == [("/text/v1/chat/completions", True)]
+    (request,) = model.calls
+    assert request["model"] == TEXT_MODEL
+    prompt = json.dumps(request["messages"], ensure_ascii=False)
+    assert all(line in prompt for line in LINES) and "The door opened" not in prompt
+    print(
+        "PASS whole-book summary reads all original chapters with its own saved model"
+    )
+
+    layouts("summary")
+    button("封面设计").click()
+    expect(field("美术描述")).to_have_value(BRIEF)
+    pick("生图", "art", IMAGE_MODEL)
+    studio.locator("summary").filter(has_text="高级设置").click()
+    field("生图方式").select_option("images")
+    upload("上传同品类封面", "genre")
+    upload("上传同内容原图", "original")
+    layouts("references")
+    assert not model.edits
+    result = generate("生成封面")
+    parts, references = model.edits[0]
+    assert parts["model"] == IMAGE_MODEL and BRIEF in parts["prompt"]
+    assert sorted(references) == ["genre", "original"]
+    assets = {asset["kind"]: asset for asset in result["assets"]}
+    assert set(assets) == {"genre", "content", "generated"}
+    first = assets["generated"]["id"]
+    expect(field("查看封面")).to_have_value(first)
+    field("对比原图").select_option(assets["content"]["id"])
+    for alt, color in (("候选封面", "draft"), ("对比原图", "original")):
+        image = studio.locator(f'img[alt="{alt}"]')
+        expect(image).to_be_visible()
+        assert (
+            identify(page.request.get(image.evaluate("el => el.src")).body()) == color
+        )
+    layouts("compare", compare=True)
+    print(
+        "PASS both reference types reach the image model and phone comparison stays side by side"
+    )
+
+    original = assets["content"]["id"]
+    with action("select") as event:
+        button("选用这张原图").click()
+    assert event.value.ok and state()["selected_id"] == original
+    expect(field("查看封面")).to_have_value(first)
+    with action("select") as event:
+        button("设为正式封面").click()
+    assert event.value.ok and state()["selected_id"] == first
+    with page.expect_download() as download:
+        page.get_by_role("link", name="下载封面", exact=True).click()
+    assert identify(download.value.path().read_bytes()) == "draft"
+
+    studio.locator("summary").filter(has_text="在此图上修改").click()
+    field("修改要求").fill(CHANGE)
+    layouts("edits", compare=True)
+    result = generate("生成修改版")
+    parts, references = model.edits[1]
+    assert CHANGE in parts["prompt"] and parts["model"] == IMAGE_MODEL
+    assert sorted(references) == ["draft", "genre", "original"]
+    assert model.received[1:] == [("/art/v1/images/edits", True)] * 2
+    assert result["selected_id"] == first
+    generated = [a["id"] for a in result["assets"] if a["kind"] == "generated"]
+    assert len(generated) == 2 and first in generated
+    (second,) = [key for key in generated if key != first]
+    expect(field("查看封面")).to_have_value(second)
+    studio.locator("summary").filter(has_text="生成历史").click()
+    versions = studio.locator(".versions label")
+    expect(versions).to_have_count(2)
+    versions.first.click()
+    expect(field("查看封面")).to_have_value(first)
+    versions.last.click()
+    expect(field("查看封面")).to_have_value(second)
+    layouts("revised", compare=True)
+    with page.expect_download() as download:
+        page.get_by_role("link", name="下载封面", exact=True).click()
+    assert identify(download.value.path().read_bytes()) == "revised"
+    page.reload()
+    button("选用与修改").click()
+    for key in (first, second):
+        field("查看封面").select_option(key)
+    saved = state()
+    assert saved["selected_id"] == first
+    for stage, group, choice in (
+        ("summary", "text", TEXT_MODEL),
+        ("image", "art", IMAGE_MODEL),
+    ):
+        profile = saved["settings"][stage]
+        assert profile["profile_id"] == ids[group] and profile["model"] == choice
+    assert page.request.get(credentials).json() == initial
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(base + "/#/overview")
+    shelf_cover = page.locator(".work").filter(has_text=BOOK).locator(".book-cover img")
+    expect(shelf_cover).to_be_visible()
+    assert (
+        identify(page.request.get(shelf_cover.evaluate("el => el.src")).body())
+        == "draft"
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    shelf_cover.click()
+    expect(studio).to_be_visible()
+    assert page.url.endswith("/cover")
+    button("选用与修改").click()
+    field("查看封面").select_option(original)
+    with action("select") as event:
+        button("设为正式封面").click()
+    assert event.value.ok
+    expect(
+        studio.locator(".cover-pair").get_by_text("正式封面", exact=True)
+    ).to_be_visible()
+    page.reload()
+    expect(studio.locator('img[alt="当前正式封面"]')).to_be_visible()
+    assert state()["selected_id"] == original
+    page.goto(base + "/#/overview")
+    expect(shelf_cover).to_be_visible()
+    assert (
+        identify(page.request.get(shelf_cover.evaluate("el => el.src")).body())
+        == "original"
+    )
+    expect(page.locator(".work .book-cover")).to_have_count(1)
+    if folder := os.getenv("WORKFLOW_SHOTS"):
+        page.screenshot(path=str(Path(folder) / "cover-shelf-390.png"), full_page=True)
+    assert len(model.received) == 3
+    assert not errors, errors
+    print(
+        "PASS download, revision history and selected cover survive reload without changing global settings"
+    )
+
+
+if __name__ == "__main__":
+    with fixture() as installation, sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=os.getenv("CHROMIUM") or shutil.which("chromium")
+        )
+        try:
+            run(browser.new_page(), *installation)
+        finally:
+            browser.close()

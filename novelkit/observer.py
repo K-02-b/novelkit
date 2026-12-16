@@ -144,7 +144,7 @@ def plan(work: Path, *, start=None, end=None, force=False, chapters=None) -> Pla
     model = config.get_model()
     version = _hash(
         json.dumps(
-            [book_id, config.get_base_url(), model, _SYSTEM, force, pending, calls]
+            [book_id, config.get_protocol(), config.get_base_url(), model, _SYSTEM, force, pending, calls]
         ).encode()
     )
     return Plan(

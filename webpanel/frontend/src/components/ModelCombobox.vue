@@ -1,11 +1,12 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { Check } from '@lucide/vue'
-import { filterModels, highlightParts } from '../profiles'
+import { filterModels, highlightParts, capabilitySummary } from '../profiles'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
   options: { type: Array, default: () => [] },
+  capabilities: { type: Object, default: () => ({}) },
   placeholder: { type: String, default: '输入关键字搜索或填写模型 ID' },
   ariaLabel: { type: String, default: '当前模型' },
   disabled: { type: Boolean, default: false },
@@ -36,8 +37,9 @@ watch(
   },
 )
 
-const filtered = computed(() =>
-  filterModels(props.options, query.value, { filtering: editing.value }),
+const filtered = computed(() => filterModels(props.options, query.value, { filtering: editing.value }))
+const hints = computed(() =>
+  Object.fromEntries(props.options.map((id) => [id, capabilitySummary(props.capabilities[id], true)])),
 )
 const trimmedQuery = computed(() => query.value.trim())
 const showCustomOption = computed(
@@ -167,8 +169,7 @@ function onKeydown(event) {
       return
     }
     if (!entries.value.length) return
-    activeIndex.value =
-      activeIndex.value <= 0 ? entries.value.length - 1 : activeIndex.value - 1
+    activeIndex.value = activeIndex.value <= 0 ? entries.value.length - 1 : activeIndex.value - 1
     scrollActiveIntoView()
   } else if (event.key === 'Enter') {
     if (!open.value) return
@@ -267,13 +268,11 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
         @mouseenter="activeIndex = idx"
       >
         <span class="combo-label">
-          <template
-            v-for="(part, pIdx) in highlightParts(item, editing ? query : '')"
-            :key="pIdx"
-          >
+          <template v-for="(part, pIdx) in highlightParts(item, editing ? query : '')" :key="pIdx">
             <mark v-if="part.match" class="combo-mark">{{ part.text }}</mark>
             <template v-else>{{ part.text }}</template>
           </template>
+          <small v-if="hints[item]" class="combo-meta">{{ hints[item] }}</small>
         </span>
         <Check v-if="item === modelValue" :size="15" class="combo-check" />
       </div>
@@ -292,7 +291,9 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
         @click.prevent.stop
         @mouseenter="activeIndex = filtered.length"
       >
-        <span class="combo-label">使用自定义模型：<strong>{{ trimmedQuery }}</strong></span>
+        <span class="combo-label"
+          >使用自定义模型：<strong>{{ trimmedQuery }}</strong></span
+        >
       </div>
     </div>
   </div>
@@ -395,6 +396,13 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
   min-width: 0;
   flex: 1;
   overflow-wrap: anywhere;
+}
+.combo-meta {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
 }
 .combo-check {
   flex: none;

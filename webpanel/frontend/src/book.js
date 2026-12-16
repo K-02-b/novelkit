@@ -2,7 +2,7 @@ export function chapterTitle(n) {
   return Number(n) === 0 ? '简介' : `第 ${n} 章`
 }
 export function bookRoute(work, name = 'reader', num) {
-  return { name, params: { work, ...(name !== 'glossary' && { num: num ?? '' }) } }
+  return { name, params: { work, ...(name !== 'glossary' && name !== 'cover' && { num: num ?? '' }) } }
 }
 export function lastChapterKey(work) {
   return 'novelkit:last-chapter:' + work

@@ -105,7 +105,7 @@ def fixture(*, empty=False):
                 json.dumps({"fixed_terms": {"树叶": "leaves"}}), encoding="utf-8")
         create_epub(root / "倒序.epub")
         env = os.environ.copy()
-        for key in ("API_KEY", "API_MODEL", "API_BASE_URL", "NOVELKIT_WORKSPACE", "PANEL_TOKEN"):
+        for key in ("API_KEY", "API_MODEL", "API_BASE_URL", "API_PROTOCOL", "NOVELKIT_WORKSPACE", "PANEL_TOKEN"):
             env.pop(key, None)
         env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
         with ThreadingHTTPServer(("127.0.0.1", 0), FakeModel) as model:

@@ -12,7 +12,7 @@ document.title = '登录 · NovelKit'
       </div>
       <div>
         <h1>登录小说英译工作台</h1>
-        <p class="muted">请输入面板访问令牌。模型 API Key 请在登录后的「设置」页填写。</p>
+        <p class="muted">请输入面板访问令牌。登录后可在「设置」中配置模型订阅或 API Key。</p>
       </div>
       <input type="hidden" name="next" :value="next" />
       <label

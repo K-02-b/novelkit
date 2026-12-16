@@ -24,21 +24,64 @@ export const PROTOCOLS = [
     hint: '支持填 compatible-mode/v1、/api/v1 或阿里云域名，自动规范化到对应的兼容接口端点。',
     placeholder: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   },
+  {
+    id: 'agy',
+    label: 'agy 订阅（Antigravity CLI）',
+    subscription: {
+      login: 'agy login',
+      defaultModel: 'gemini-4-hydrogen-low',
+      maxReferences: 3,
+    },
+  },
+  {
+    id: 'codex',
+    label: 'Codex 订阅（ChatGPT 登录）',
+    hint: '请用官方 Codex CLI 登录 ChatGPT。可用模型和图片权限取决于账号，额外用量按账号设置结算。',
+    subscription: {
+      login: 'codex login',
+      defaultModel: 'gpt-5.4',
+      maxReferences: 7,
+    },
+  },
 ]
 
 export function protocolInfo(id) {
   return PROTOCOLS.find((p) => p.id === id) || PROTOCOLS[0]
 }
 
-export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = 'https://api.deepseek.com') {
-  const proto = PROTOCOLS.some((p) => p.id === protocol) ? protocol : 'openai_chat'
+// A subscription uses the panel user's CLI session and its own model catalog.
+export function protocolChange(previous, protocol) {
+  const next = protocolInfo(protocol).subscription
+  if (previous === protocol || (!next && !protocolInfo(previous).subscription)) return { protocol }
+  return { protocol, base_url: '', api_key: '', model: next?.defaultModel || '', models: '' }
+}
+
+export function connectionFields({ protocol, base_url, api_key }) {
+  if (protocolInfo(protocol).subscription) return { protocol }
+  return { protocol, base_url, api_key: api_key.trim() }
+}
+
+export function inspectEndpoint(
+  rawUrl,
+  protocol = 'openai_chat',
+  defaultUrl = 'https://api.deepseek.com',
+) {
+  const info = protocolInfo(protocol)
+  if (info.subscription) {
+    return {
+      valid: true,
+      normalized: '',
+      chatUrl: '',
+      modelsUrl: '',
+      warning: '',
+      suggestion: '',
+      suggestedProtocol: '',
+    }
+  }
+  const proto = info.id
   const trimmed = String(rawUrl || '').trim()
   const fallback =
-    proto === 'anthropic_messages'
-      ? 'https://api.anthropic.com'
-      : proto === 'dashscope'
-        ? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
-        : defaultUrl || 'https://api.deepseek.com'
+    proto === 'openai_chat' ? defaultUrl || PROTOCOLS[0].placeholder : protocolInfo(proto).placeholder
   const candidate = trimmed || fallback
   const missingScheme = Boolean(trimmed) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
   const parseTarget = missingScheme ? 'https://' + candidate : candidate
@@ -57,7 +100,13 @@ export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = '
       suggestedProtocol: '',
     }
   }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.search || parsed.hash) {
+  if (
+    !['http:', 'https:'].includes(parsed.protocol) ||
+    !parsed.hostname ||
+    parsed.username ||
+    parsed.search ||
+    parsed.hash
+  ) {
     return {
       valid: false,
       normalized: '',
@@ -88,7 +137,8 @@ export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = '
       warning = '检测到缺少 https:// 协议头，建议一键补全为标准阿里云兼容地址。'
       suggestion = normalized
     } else if (/^\/api\/v1(?:\/|$)/i.test(lowPath) || !lowPath) {
-      warning = '已按阿里云 DashScope 规则自动映射到 OpenAI 兼容端点（/compatible-mode/v1），也可点击下方按钮直接写回输入框。'
+      warning =
+        '已按阿里云 DashScope 规则自动映射到 OpenAI 兼容端点（/compatible-mode/v1），也可点击下方按钮直接写回输入框。'
       suggestion = normalized
     }
     return {
@@ -106,9 +156,10 @@ export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = '
     const stripped = path.replace(/\/(?:chat\/completions|models)$/i, '')
     const base = `${parsed.origin}${stripped}`
     if (missingScheme) {
-      const targetPath = isDashscopeHost && (!stripped || /^\/api\/v1(?:\/|$)/i.test(stripped))
-        ? '/compatible-mode/v1'
-        : stripped || '/v1'
+      const targetPath =
+        isDashscopeHost && (!stripped || /^\/api\/v1(?:\/|$)/i.test(stripped))
+          ? '/compatible-mode/v1'
+          : stripped || '/v1'
       warning = '请填写完整的 https:// 地址，不要只填裸域名 API Host。'
       suggestion = `${parsed.origin}${targetPath}`
       if (isDashscopeHost) suggestedProtocol = 'dashscope'
@@ -221,4 +272,67 @@ export function highlightParts(text, query = '') {
     start = idx + keyword.length
   }
   return parts.length ? parts : [{ text: raw, match: false }]
+}
+
+const features = ['image_input', 'image_output', 'text_input', 'text_output']
+const limits = ['context_length', 'max_input_tokens', 'max_output_tokens']
+const capabilityFields = [...features, ...limits]
+
+// Keep only metadata for IDs in this profile. Missing flags mean unknown and
+// must not be treated as false or inferred from a model's name.
+export function capabilityRecords(raw, models) {
+  const entries = []
+  for (const id of models) {
+    if (!raw || !Object.hasOwn(raw, id) || !raw[id]) continue
+    const row = raw[id]
+    const record = {}
+    for (const flag of features) record[flag] = typeof row[flag] === 'boolean' ? row[flag] : null
+    for (const key of limits) {
+      record[key] = Number.isSafeInteger(row[key]) && row[key] > 0 ? row[key] : null
+    }
+    entries.push([id, record])
+  }
+  return Object.fromEntries(entries)
+}
+
+// An unannotated /models reply shouldn't make an old profile dirty. A missing
+// field which used to carry a concrete limit or flag is a meaningful change.
+export function capabilitiesChanged(previous, next, models) {
+  return models.some((id) =>
+    capabilityFields.some((key) => (previous?.[id]?.[key] ?? null) !== (next?.[id]?.[key] ?? null)),
+  )
+}
+
+function tokens(value, compact) {
+  if (!value) return '未知'
+  if (compact && value % 1000 === 0) return value / 1000 + 'K'
+  return value.toLocaleString('en-US') + (compact ? '' : ' token')
+}
+
+export function capabilitySummary(record, compact = false) {
+  const cap = record || {}
+  if (compact) {
+    return [
+      cap.image_input == null ? '' : cap.image_input ? '可识图' : '不支持识图',
+      cap.image_output == null ? '' : cap.image_output ? '可生图' : '不支持生图',
+      cap.context_length && '上下文 ' + tokens(cap.context_length, true),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  if (!capabilityFields.some((key) => cap[key] != null)) {
+    return '模型能力未知，暂无服务商提供的说明。'
+  }
+  const flag = (value) => (value == null ? '未知' : value ? '支持' : '不支持')
+  return [
+    '图像输入 ' + flag(cap.image_input),
+    '图像输出 ' + flag(cap.image_output),
+    '上下文 ' + tokens(cap.context_length),
+    cap.text_input != null && '文本输入 ' + flag(cap.text_input),
+    cap.text_output != null && '文本输出 ' + flag(cap.text_output),
+    cap.max_input_tokens && '输入上限 ' + tokens(cap.max_input_tokens),
+    cap.max_output_tokens && '输出上限 ' + tokens(cap.max_output_tokens),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }

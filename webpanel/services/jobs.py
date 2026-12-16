@@ -50,13 +50,13 @@ def active_job() -> Optional[Dict[str, Any]]:
     return None
 
 
-def _launch(argv, handle):
+def _launch(argv, handle, *, pipe=False):
     return subprocess.Popen(
         argv,
         cwd=str(_PROJECT_ROOT),
         stdout=handle,
         stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
         start_new_session=True,  # 便于整组终止
     )
 
@@ -64,7 +64,8 @@ def _launch(argv, handle):
 def start(kind: str, argv: List[str], *, label: str = "",
           work: str = "", chapter: Optional[int] = None,
           after_success: Optional[List[str]] = None,
-          expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
+          expected_versions: Optional[Dict[int, str]] = None,
+          private_input: Optional[bytes] = None) -> Dict[str, Any]:
     """启动一个后台任务。若已有任务在跑则拒绝（返回 ok=False）。"""
     with _LOCK:
         running = active_job()
@@ -99,7 +100,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
             handle.write(f"[面板] 命令: {' '.join(argv)}\n")
             handle.write(f"[面板] 工作目录: {_PROJECT_ROOT}\n")
             handle.write("-" * 60 + "\n")
-            process = _launch(argv, handle)
+            process = _launch(argv, handle) if private_input is None else _launch(argv, handle, pipe=True)
         except Exception as exc:  # noqa: BLE001
             handle.write(f"[面板] 启动失败: {type(exc).__name__}: {exc}\n")
             handle.close()
@@ -136,15 +137,21 @@ def start(kind: str, argv: List[str], *, label: str = "",
                 _JOBS[oldest] = stale
                 break
 
-        threading.Thread(target=_wait, args=(job_id,), daemon=True).start()
+        threading.Thread(target=_wait, args=(job_id, private_input), daemon=True).start()
         return {"ok": True, "job": public(job)}
 
 
-def _wait(job_id: str) -> None:
+def _wait(job_id: str, private_input: Optional[bytes] = None) -> None:
     job = _JOBS.get(job_id)
     if job is None:
         return
-    code = job["_process"].wait()
+    proc = job["_process"]
+    if private_input is None:
+        code = proc.wait()
+    else:
+        # The selected profile goes only to the child, never argv, a file or the job record.
+        proc.communicate(input=private_input)
+        code = proc.returncode
     # Keep the same job, log and cancellation boundary, even between processes.
     # An optional extraction failure must never undo a completed translation.
     incomplete = False

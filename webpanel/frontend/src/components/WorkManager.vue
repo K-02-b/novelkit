@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { BookOpen, ChevronRight, Pencil, Trash2, X } from '@lucide/vue'
+import { BookImage, BookOpen, ChevronRight, Pencil, Trash2, X } from '@lucide/vue'
 import { notify, post, refreshWorks, remove, workPath } from '../api'
-import { remember, renameLocalBook } from '../book'
+import { bookRoute, remember, renameLocalBook } from '../book'
 import { job, running } from '../jobs'
 
 const props = defineProps({ work: { type: Object, required: true } })
@@ -70,14 +70,22 @@ async function submit() {
         </button>
       </div>
       <div class="row">
-        <div class="book" :class="'cover-' + work.cover" aria-hidden="true"><BookOpen :size="21" /></div>
+        <img v-if="work.cover_url" :src="work.cover_url" class="book" alt="" />
+        <div v-else class="book" :class="'cover-' + work.cover" aria-hidden="true">
+          <BookOpen :size="21" />
+        </div>
         <div class="flex">
           <h3 id="managed-book">{{ work.name }}</h3>
           <p class="muted">共 {{ work.chapters }} 章 · 已译 {{ work.chapters - work.pending }} 章</p>
         </div>
       </div>
-      <p v-if="inUse" class="alert" role="status">这部作品有任务正在运行，请等任务结束后再操作。</p>
+      <p v-if="inUse" class="alert" role="status">
+        这部作品有任务正在运行，完成后才能重命名或移至回收站。
+      </p>
       <div v-if="step === 'menu'" class="stack tight">
+        <RouterLink class="button" :to="bookRoute(work.name, 'cover')">
+          <BookImage />总结与封面<ChevronRight />
+        </RouterLink>
         <button :disabled="inUse" @click="choose('rename')"><Pencil />重命名作品<ChevronRight /></button>
         <button class="danger" :disabled="inUse" @click="choose('trash')">
           <Trash2 />移至回收站<ChevronRight />
@@ -125,11 +133,16 @@ async function submit() {
 .work-manager .muted {
   font-size: 13px;
 }
-.work-manager .tight button {
+.work-manager img.book {
+  height: auto;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+}
+.work-manager .tight :is(button, .button) {
   min-height: 48px;
   gap: 12px;
 }
-.work-manager .tight button svg:last-child {
+.work-manager .tight svg:last-child {
   margin-left: auto;
   color: var(--muted);
 }

@@ -54,7 +54,7 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
-from services import continuity, observer, style_library  # noqa: E402
+from services import continuity, covers, observer, style_library  # noqa: E402
 from novelkit import memory, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
@@ -333,6 +333,39 @@ def api_chapter(handler, match, body, query) -> None:
     data["ok"] = True
     data["work"] = work.name
     _json_response(handler, data)
+
+
+def api_cover(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    if handler.command == "GET":
+        return _json_response(handler, covers.view(work, query))
+    result = covers.update(work, body)
+    _json_response(handler, result, 200 if result.get("ok") else 409)
+
+
+def api_cover_asset(handler, match, body, query) -> None:
+    work = _work_dir(match.group("work"))
+    if work is None:
+        return _error(handler, "作品不存在", 404)
+    token = match.group("asset")
+    download = query.get("download") == ["1"]
+    try:
+        raw, mime, ext = covers.asset(work, token, not download and query.get("thumb") == ["1"])
+    except covers.Error:
+        return _error(handler, "未找到封面图片", 404)
+    handler.send_response(200)
+    handler.send_header("Content-Type", mime)
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.send_header("Cache-Control", "private, no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+    handler.send_header("Cross-Origin-Resource-Policy", "same-origin")
+    if download:
+        handler.send_header("Content-Disposition", f'attachment; filename="cover-{token}.{ext}"')
+    handler.end_headers()
+    handler.wfile.write(raw)
 
 
 def api_story(handler, match, body, query) -> None:
@@ -997,7 +1030,12 @@ def api_chapter_save(handler, match, body, query) -> None:
 
 
 _REVIEW = re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<num>\d{1,9})/(?P<token>[a-f0-9]{12})$")
+_COVER = re.compile(r"^/api/works/(?P<work>[^/]+)/cover$")
+_COVER_ASSET = re.compile(r"^/api/works/(?P<work>[^/]+)/cover/assets/(?P<asset>[0-9a-f]{32})$")
 ROUTES: List[Route] = [
+    ("GET", _COVER, api_cover),
+    ("POST", _COVER, api_cover),
+    ("GET", _COVER_ASSET, api_cover_asset),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story)$"), api_story),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
@@ -1391,7 +1429,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                     return view(self, match, body, query)
                 except storage.Conflict as exc:
                     return _error(self, str(exc), 409)
-                except (RequestError, styles.StyleError, memory.MemoryInputError,
+                except (RequestError, covers.Error, styles.StyleError, memory.MemoryInputError,
                         editor_service.EditorError, epub_service.EpubError) as exc:
                     return _error(self, str(exc), 400)
                 except (BrokenPipeError, ConnectionResetError):

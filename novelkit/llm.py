@@ -93,15 +93,9 @@ def normalize_protocol(protocol: Optional[str] = None) -> str:
 def resolve_base_url(base_url: Optional[str], protocol: str = "openai_chat") -> str:
     """按协议规范化 Base URL（支持阿里云 DashScope 自动转到 /compatible-mode/v1）。"""
     proto = normalize_protocol(protocol)
-    raw = (base_url or "").strip()
-    if not raw:
-        raw = (
-            "https://api.anthropic.com"
-            if proto == "anthropic_messages"
-            else "https://dashscope.aliyuncs.com/compatible-mode/v1"
-            if proto == "dashscope"
-            else config.get_base_url()
-        )
+    if config.is_subscription(proto):
+        return ""
+    raw = (base_url or "").strip() or config.default_base_url(proto)
     if "://" not in raw:
         raw = "https://" + raw
     parsed = urlsplit(raw)
@@ -141,6 +135,8 @@ def resolve_base_url(base_url: Optional[str], protocol: str = "openai_chat") -> 
 def endpoint_preview(base_url: Optional[str], protocol: str = "openai_chat") -> Dict[str, str]:
     proto = normalize_protocol(protocol)
     effective = resolve_base_url(base_url, proto)
+    if config.is_subscription(proto):
+        return {"protocol": proto, "base_url": "", "chat_url": "", "models_url": ""}
     if proto == "openai_responses":
         return {
             "protocol": proto,
@@ -428,8 +424,14 @@ def create_client(
     因此这里固定为 0，避免两层重试互相叠加。
     """
     proto = normalize_protocol(protocol)
+    if config.is_subscription(proto):
+        from .subscriptions import Client
+
+        return Client(proto, timeout=timeout)
     key = api_key or config.get_api_key()
-    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if base_url is None:
+        base_url = config.get_base_url(config.default_base_url(proto))
+    effective_url = resolve_base_url(base_url, proto)
     if proto in ("openai_responses", "anthropic_messages"):
         return _ProtocolSyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()
@@ -450,8 +452,14 @@ def create_async_client(
     max_retries: int = 0,
 ):
     proto = normalize_protocol(protocol)
+    if config.is_subscription(proto):
+        from .subscriptions import AsyncClient
+
+        return AsyncClient(proto, timeout=timeout)
     key = api_key or config.get_api_key()
-    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if base_url is None:
+        base_url = config.get_base_url(config.default_base_url(proto))
+    effective_url = resolve_base_url(base_url, proto)
     if proto in ("openai_responses", "anthropic_messages"):
         return _ProtocolAsyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()

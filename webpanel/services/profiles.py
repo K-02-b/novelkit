@@ -7,17 +7,20 @@ The public projection is an explicit allow-list. Never log a profile.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import re
 import secrets
 from urllib.parse import urlsplit
 
-from novelkit import config, storage
+from novelkit import config, llm, storage, subscriptions
+
+from . import model_capabilities as caps
 
 PREFIX = "# NOVELKIT_PROFILES_V1="
 _VERSION_KEY = secrets.token_bytes(32)
-MAX_MODELS = 500
+MAX_MODELS = caps.MAX_MODELS
 
 
 def _field(value, limit, label, *, required=False):
@@ -83,16 +86,48 @@ def _protocol(value):
     return raw
 
 
+def capability_source(protocol, base_url):
+    """Stable across restarts. A changed endpoint or protocol drops stale hints."""
+    endpoint = (
+        ""
+        if config.is_subscription(protocol)
+        else llm.resolve_base_url(base_url, protocol)
+    )
+    return hashlib.sha256(f"{protocol}\n{endpoint}".encode()).hexdigest()
+
+
+def reject_api_fields(payload):
+    """A CLI subscription uses its own login, never user-supplied API credentials."""
+    for name in ("api_key", "base_url", "API_KEY", "API_BASE_URL"):
+        value = payload.get(name, "")
+        if not isinstance(value, str) or value.strip():
+            raise ValueError("订阅配置不接受 API Key 或 API 地址，请清空后重试")
+
+
 def _profile(raw):
-    key = _token(raw.get("api_key", ""), 4096, "API Key")
+    protocol = _protocol(raw.get("protocol"))
     model = _token(raw.get("model", ""), 256, "模型 ID")
+    if config.is_subscription(protocol):
+        # Ignore stray environment overrides and stale fields in old records.
+        key = base_url = ""
+        model = model or config.default_model(protocol)
+    else:
+        key = _token(raw.get("api_key", ""), 4096, "API Key")
+        base_url = _url(raw.get("base_url", ""))
+    models = _models(raw.get("models", []), model)
+    source = capability_source(protocol, base_url)
+    metadata = caps.validated(raw.get("capabilities", {}), models)
     return {
         "id": _field(raw["id"], 32, "配置组编号", required=True),
         "name": _field(raw["name"], 48, "配置组名称", required=True),
-        "protocol": _protocol(raw.get("protocol")),
-        "base_url": _url(raw.get("base_url", "")),
+        "protocol": protocol,
+        "base_url": base_url,
         "model": model,
-        "models": _models(raw.get("models", []), model),
+        "models": models,
+        "capabilities": metadata
+        if raw.get("capabilities_source", source) == source
+        else {},
+        "capabilities_source": source,
         "api_key": key,
     }
 
@@ -102,13 +137,20 @@ def read(text, current):
         line[len(PREFIX) :] for line in text.splitlines() if line.startswith(PREFIX)
     ]
     if not lines:
+        protocol = _protocol(current.get("protocol"))
+        if config.is_subscription(protocol):
+            return "default", [
+                _profile({"id": "default", "name": "默认配置", **current})
+            ]
         return "default", [
             {
                 "id": "default",
                 "name": "默认配置",
-                "protocol": _protocol(current.get("protocol")),
-                "models": [current["model"]] if current["model"] else [],
                 **current,
+                "protocol": protocol,
+                "models": [current["model"]] if current["model"] else [],
+                "capabilities": {},
+                "capabilities_source": capability_source(protocol, current["base_url"]),
             }
         ]
     try:
@@ -149,17 +191,24 @@ def public(active, groups):
                 "model": row["model"],
                 "base_url": row["base_url"],
                 "models": row["models"],
-                "configured": bool(row["api_key"]),
+                "capabilities": row.get("capabilities", {}),
+                "capabilities_source": row.get("capabilities_source", ""),
+                "configured": config.is_subscription(row["protocol"])
+                or bool(row["api_key"]),
             }
             for row in groups
         ],
     }
 
 
-def retained_key(previous, base_url):
+def retained_key(previous, base_url, protocol):
     """Keep a saved key only when it will go to the same service."""
-    old = (previous["base_url"] or config.DEFAULT_BASE_URL).rstrip("/")
-    new = (base_url or config.DEFAULT_BASE_URL).rstrip("/")
+    if config.is_subscription(protocol) or config.is_subscription(previous["protocol"]):
+        return ""
+    old = llm.resolve_base_url(
+        previous["base_url"], _protocol(previous.get("protocol"))
+    )
+    new = llm.resolve_base_url(base_url, _protocol(protocol))
     if previous["api_key"] and old != new:
         raise ValueError("修改 API 地址时请重新输入该服务的密钥")
     return previous["api_key"]
@@ -179,6 +228,18 @@ def update(active, groups, payload):
             if len(rows) >= 50:
                 raise ValueError("最多保存 50 组配置")
             key = secrets.token_hex(12)
+        prior = previous or {}
+        protocol = _protocol(payload.get("protocol", prior.get("protocol")))
+        subscription = config.is_subscription(protocol)
+        if subscription:
+            reject_api_fields(payload)
+        if (
+            previous
+            and previous["protocol"] != protocol
+            and (subscription or config.is_subscription(previous["protocol"]))
+        ):
+            # Never inherit an HTTP key, address or model catalog across this boundary.
+            prior = {}
         secret = (
             _field(payload.get("api_key", ""), 4096, "API Key")
             .removeprefix("API_KEY=")
@@ -186,28 +247,35 @@ def update(active, groups, payload):
         )
         group = _profile(
             {
-                **(previous or {}),
+                **prior,
                 **payload,
                 "id": key,
                 "name": payload.get("name"),
                 "api_key": secret,
             }
         )
+        if subscription:
+            for model in group["models"]:
+                subscriptions.validate_model(model)
         if any(
             row["name"].casefold() == group["name"].casefold()
             for row in groups
             if row["id"] != key
         ):
             raise ValueError("配置组名称已存在")
-        if not secret and previous:
-            group["api_key"] = retained_key(previous, group["base_url"])
-        if not group["api_key"]:
+        if not secret and previous and not subscription:
+            group["api_key"] = retained_key(
+                previous, group["base_url"], group["protocol"]
+            )
+        if not subscription and not group["api_key"]:
             raise ValueError("请填写本配置组的 API Key")
         rows[key] = group
         if payload.get("activate") is True:
             active = key
     elif action == "activate_profile" and previous:
-        if not previous["api_key"]:
+        if config.is_subscription(previous["protocol"]):
+            reject_api_fields(payload)
+        elif not previous["api_key"]:
             raise ValueError("请先配置本组的 API Key")
         if "model" in payload:
             model = _token(payload["model"], 256, "模型 ID")
@@ -224,7 +292,12 @@ def update(active, groups, payload):
     current = rows[active]
     # Avoid a second, potentially stale copy of the live credentials.
     stored = [
-        {k: row[k] for k in ("id", "name", "models")} if k == active else row
+        {
+            k: row[k]
+            for k in ("id", "name", "models", "capabilities", "capabilities_source")
+        }
+        if k == active
+        else row
         for k, row in rows.items()
     ]
     comment = PREFIX + json.dumps(
@@ -233,22 +306,36 @@ def update(active, groups, payload):
     return current, comment
 
 
-def discovered(response, secret):
-    """Only import IDs, never provider metadata or exception bodies."""
-    data = (
-        response.get("data")
-        if isinstance(response, dict)
-        else getattr(response, "data", [])
-    )
-    models = {}
-    for row in data or []:
-        value = row.get("id") if isinstance(row, dict) else getattr(row, "id", None)
-        try:
-            model = _token(value, 256, "模型 ID")
-        except ValueError:
-            continue
-        if model and secret not in model:
-            models[model] = None
-        if len(models) == MAX_MODELS:
+def catalog(response, secret):
+    """Retain only validated IDs and allow-listed primitive capability fields."""
+    data = response
+    for _ in range(2):
+        if isinstance(data, (list, tuple)):
             break
-    return list(models)
+        data = next(
+            (
+                v
+                for key in ("data", "models", "list")
+                if (v := caps.field(data, key)) is not None
+            ),
+            None,
+        )
+    records = {}
+    if isinstance(data, (list, tuple)):
+        for row in data:
+            value = row if isinstance(row, str) else caps.field(row, "id")
+            try:
+                model = _token(value, 256, "模型 ID")
+            except ValueError:
+                continue
+            if not model or (secret and secret in model) or model in records:
+                continue
+            records[model] = caps.extract(row)
+            if len(records) == MAX_MODELS:
+                break
+    return list(records), records
+
+
+def discovered(response, secret):
+    """Keep the original ID-only interface for existing callers."""
+    return catalog(response, secret)[0]

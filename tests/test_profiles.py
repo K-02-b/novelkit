@@ -27,7 +27,7 @@ class ModelProfiles(unittest.TestCase):
         ):
             change.start()
             self.addCleanup(change.stop)
-        for name in ("API_BASE_URL", "API_KEY", "API_MODEL"):
+        for name in ("API_BASE_URL", "API_KEY", "API_MODEL", "API_PROTOCOL"):
             os.environ.pop(name, None)
         self.path.write_text(
             "# keep this\nOTHER=yes\nAPI_KEY=old-secret\nAPI_MODEL=old\nAPI_BASE_URL=https://old.test/v1\n",
@@ -70,7 +70,7 @@ class ModelProfiles(unittest.TestCase):
         self.assertEqual(config.get_base_url(), "https://old.test/v1")
         self.assertEqual(config.get_model(), "old")
         self.change("activate_profile", id=new, model="plus")
-        for name in ("API_BASE_URL", "API_KEY", "API_MODEL"):
+        for name in ("API_BASE_URL", "API_KEY", "API_MODEL", "API_PROTOCOL"):
             os.environ.pop(name)
         config.load_env(self.path)
         self.assertEqual(config.get_api_key(), "new-secret")
@@ -158,6 +158,45 @@ class ModelProfiles(unittest.TestCase):
             with self.assertRaises(storage.Conflict):
                 credentials.verify_model_api(current["version"])
             create.assert_called_once()
+
+    def test_protocol_defaults_and_key_isolation(self):
+        from novelkit import llm
+        from unittest.mock import MagicMock
+
+        for protocol, url in [
+            ("anthropic_messages", "https://api.anthropic.com/v1"),
+            ("dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            ("openai_responses", "https://api.openai.com/v1"),
+        ]:
+            with self.subTest(protocol=protocol), patch.dict(
+                os.environ, API_PROTOCOL=protocol, API_BASE_URL="", API_KEY="fake"
+            ):
+                self.assertEqual(config.get_base_url(), url)
+                for asynchronous in (False, True):
+                    ctor = "_ProtocolAsyncClient" if asynchronous else "_ProtocolSyncClient"
+                    factory = llm.create_async_client if asynchronous else llm.create_client
+                    sdk = MagicMock()
+                    with patch.object(llm, ctor) as adapter, patch.object(llm, "_import_openai", return_value=sdk):
+                        factory()
+                        if protocol == "dashscope":
+                            call = sdk.AsyncOpenAI if asynchronous else sdk.OpenAI
+                            self.assertEqual(call.call_args.kwargs["base_url"], url)
+                        else:
+                            self.assertEqual(adapter.call_args.args[2], url)
+                with patch.object(llm, "create_client") as create:
+                    create.return_value.models.list.return_value = {"data": []}
+                    self.assertTrue(credentials.verify_model_api()["ok"])
+                    self.assertEqual(create.call_args.kwargs["base_url"], url)
+                    self.assertTrue(credentials.discover_models({"protocol": protocol})["ok"])
+                    self.assertEqual(create.call_args.kwargs["base_url"], url)
+                    self.assertFalse(credentials.discover_models({"protocol": "openai_chat"})["ok"])
+                    self.assertEqual(create.call_count, 2)
+                self.assertFalse(credentials.save({"API_PROTOCOL": "openai_chat"})["ok"])
+                self.assertFalse(credentials.save({
+                    "action": "save_profile", "id": "default", "name": "same",
+                    "version": credentials.status()["version"], "protocol": "openai_chat",
+                })["ok"])
+                self.assertEqual(llm.resolve_base_url("", "openai_chat"), config.DEFAULT_BASE_URL)
 
     def test_damaged_groups_fail_closed(self):
         self.path.write_text(profiles.PREFIX + "{broken", encoding="utf-8")

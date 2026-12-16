@@ -24,13 +24,26 @@ class ProfileModel(FakeModel):
 
     def do_GET(self):
         group = self.check_group()
+        quick = {"id": group + "-quick", "object": "model"}
+        long_model = {"id": group + "-long", "object": "model"}
+        if group == "draft":
+            long_model.update(
+                architecture={
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                },
+                context_length=self.server.draft_context,
+                max_input_tokens=120000,
+                max_output_tokens=8000,
+            )
+        else:
+            quick["capabilities"] = {"image_generation": True}
+        # The same ID has different capabilities on the two services.
+        shared = {"id": "shared", "image_output": group == "proof"}
         self.reply(
             {
                 "object": "list",
-                "data": [
-                    {"id": group + "-" + name, "object": "model"}
-                    for name in ("quick", "long", "quick")
-                ],
+                "data": [quick, long_model, quick, shared],
             }
         )
 
@@ -42,6 +55,7 @@ class ProfileModel(FakeModel):
 def run(page, root, base, model):
     model.RequestHandlerClass = ProfileModel
     model.received = []
+    model.draft_context = 128000
     api = base + "/api/settings/credentials"
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -135,6 +149,7 @@ def run(page, root, base, model):
     form = page.locator("form").filter(has=password)
     groups = label("配置组")
     models = label("当前模型")
+    summary = form.locator(".model-capabilities")
     expect(form).to_be_visible()
     fill("draft", "原文初译")
     layouts()
@@ -142,11 +157,26 @@ def run(page, root, base, model):
     expect(groups).to_have_value(first)
     assert not model.received
     assert status()["keys"]["API_BASE_URL"]["value"] == model_url("draft")
-    submit("验证连接", verify=True)
+    draft = submit("验证连接", verify=True)
+    assert all(v is None for v in draft["capabilities"]["draft-quick"].values())
+    assert draft["capabilities"]["draft-long"] == {
+        "image_input": True,
+        "image_output": False,
+        "text_input": True,
+        "text_output": True,
+        "context_length": 128000,
+        "max_input_tokens": 120000,
+        "max_output_tokens": 8000,
+    }
+    expect(summary).to_contain_text("模型能力未知")
     # Initial focus shows all models; case-insensitive substring filters and highlights
     models.click()
     expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
     expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(1)
+    expect(combo_menu().locator('[data-value="draft-quick"] .combo-meta')).to_have_count(0)
+    expect(combo_menu().locator('[data-value="draft-long"] .combo-meta')).to_have_text(
+        "可识图 · 不支持生图 · 上下文 128K"
+    )
     models.fill("LONG")
     expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
     expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(0)
@@ -154,9 +184,37 @@ def run(page, root, base, model):
     # Pick via click and save
     combo_menu().locator('[role="option"][data-value="draft-long"]').click()
     expect(models).to_have_value("draft-long")
+    expect(summary).to_contain_text("图像输入 支持 · 图像输出 不支持 · 上下文 128,000 token")
+    expect(summary).to_contain_text("输入上限 120,000 token · 输出上限 8,000 token")
     submit("保存更改")
     assert model.received == [("/draft/v1/models", True)]
     print("PASS model discovery, deduplication and key isolation during initial setup")
+
+    page.reload()
+    expect(summary).to_contain_text("上下文 128,000 token")
+    saved = status()["profiles"][0]
+    assert saved["capabilities"] == draft["capabilities"]
+    assert saved["capabilities_source"] == draft["capabilities_source"]
+    # Metadata changes alone must be saveable without changing any models.
+    expand()
+    label("接口协议").select_option("openai_responses")
+    expect(summary).to_contain_text("模型能力未知")
+    label("接口协议").select_option("openai_chat")
+    expect(summary).to_contain_text("上下文 128,000 token")
+    label("API 地址").fill(model_url("proof"))
+    expect(summary).to_contain_text("模型能力未知")
+    label("API 地址").fill(model_url("draft"))
+    expect(summary).to_contain_text("上下文 128,000 token")
+    expect(button("保存更改")).not_to_be_visible()
+    model.draft_context = 256000
+    button("刷新模型列表").click()
+    expect(summary).to_contain_text("上下文 256,000 token")
+    updated = submit("保存更改")["status"]["profiles"][0]
+    assert updated["models"] == saved["models"]
+    assert updated["capabilities"]["draft-long"]["context_length"] == 256000
+    page.reload()
+    expect(summary).to_contain_text("上下文 256,000 token")
+    print("PASS model capability hints, refresh-only changes and reload persistence")
 
     groups.select_option("")
     fill("proof", "逐章校对")
@@ -167,6 +225,7 @@ def run(page, root, base, model):
     page.reload()
     expect(groups).to_have_value(second)
     expect(models).to_have_value("proof-quick")
+    expect(summary).to_contain_text("模型能力未知")
     combo_has("proof-narrative", 1)
     combo_has("draft-long", 0)
     expect(password).to_have_value("")
@@ -181,14 +240,22 @@ def run(page, root, base, model):
     assert status()["keys"]["API_BASE_URL"]["value"] == model_url("proof")
     submit("验证连接", verify=True)
     assert model.received[-1] == ("/proof/v1/models", True)
+    expect(summary).to_have_text("图像输入 未知 · 图像输出 支持 · 上下文 未知")
     submit("保存更改")
+    pick_model("shared")
+    expect(summary).to_contain_text("图像输出 支持")
     groups.select_option(first)
     expect(models).to_have_value("draft-long")
+    expect(summary).to_contain_text("上下文 256,000 token")
+    pick_model("shared")
+    expect(summary).to_contain_text("图像输出 不支持")
+    pick_model("draft-long")
     assert status()["active_id"] == second
     submit("启用此配置组")
     page.reload()
     expect(groups).to_have_value(first)
     expect(models).to_have_value("draft-long")
+    expect(summary).to_contain_text("上下文 256,000 token")
     assert len(status()["profiles"]) == 2
     print(
         "PASS independent model lists, explicit switching, persistence and compact mobile layout"
@@ -212,6 +279,7 @@ def run(page, root, base, model):
         mobile_models = phone.get_by_label("当前模型", exact=True)
         expect(mobile_groups).to_have_value(first)
         expect(mobile_models).to_have_value("draft-long")
+        expect(phone.locator(".model-capabilities")).to_contain_text("上下文 256,000 token")
 
         # Save a change to a standby group without switching every other device.
         mobile_groups.select_option(second)
@@ -245,6 +313,7 @@ def run(page, root, base, model):
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(groups).to_have_value(second)
         expect(models).to_have_value("proof-quick")
+        expect(summary).to_contain_text("图像输出 支持")
         combo_has("proof-dialogue", 1)
         combo_has("draft-long", 0)
         expect(password).to_have_value("")
@@ -252,6 +321,7 @@ def run(page, root, base, model):
         print("PASS desktop refocus picks up the phone's active group and model list")
 
         pick_model("proof-dialogue", search_text="dial")
+        expect(summary).to_contain_text("模型能力未知")
         expect(button("保存更改")).to_be_visible()
         old_version = status()["version"]
         activate_on_phone(first)
@@ -339,6 +409,7 @@ def run(page, root, base, model):
     label("API 地址").fill(model_url("proof"))
     password.fill(KEYS["proof"])
     expect(models).to_have_value("proof-quick")
+    expect(summary).to_have_text("图像输入 未知 · 图像输出 支持 · 上下文 未知")
     combo_has("proof-long", 1)
     combo_has("proof-quick", 1)
     assert model.received[-1] == ("/proof/v1/models", True)
@@ -350,6 +421,7 @@ def run(page, root, base, model):
     models.press("ArrowDown")
     models.press("Enter")
     expect(models).to_have_value("proof-long")
+    expect(summary).to_contain_text("模型能力未知")
     # Typing an unmatched substring shows "无匹配模型" + "使用自定义模型" and supports Enter selection
     models.click()
     models.fill("my-custom-qwen")

@@ -145,7 +145,17 @@ const stats = computed(() => [
     <div v-if="works.length" class="shelf">
       <article class="card work" v-for="w in works" :key="w.name" :aria-label="w.name">
         <div class="row">
-          <div class="book" :class="'cover-' + w.cover" aria-hidden="true"><BookOpen :size="21" /></div>
+          <RouterLink
+            v-if="w.cover_url"
+            class="book-cover"
+            :to="bookRoute(w.name, 'cover')"
+            :title="'《' + w.name + '》总结与封面'"
+          >
+            <img :src="w.cover_url" :alt="'《' + w.name + '》封面'" loading="lazy" decoding="async" />
+          </RouterLink>
+          <div v-else class="book" :class="'cover-' + w.cover" aria-hidden="true">
+            <BookOpen :size="21" />
+          </div>
           <div class="flex">
             <RouterLink class="book-title" :to="bookRoute(w.name)">{{ w.name }}</RouterLink>
             <RouterLink
@@ -234,3 +244,24 @@ const stats = computed(() => [
   </p>
   <WorkManager v-if="managed" :work="managed" @close="managed = null" @changed="afterChange" />
 </template>
+
+<style scoped>
+.book-cover {
+  flex: none;
+  width: clamp(44px, 6vw, 58px);
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: 3px 6px 6px 3px;
+  background: var(--lift);
+  box-shadow: 0 2px 7px #0003;
+}
+.book-cover:hover {
+  outline: 2px solid var(--accent);
+}
+.book-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+</style>

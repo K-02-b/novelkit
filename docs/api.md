@@ -196,14 +196,40 @@ for number, row in enumerate(chapter["rows"], 1):
 
 选择条目使用扫描结果中每项的 `index`，与导入后的章号分开。导入成功后检查 `written` 和 `missing_chapters`。扫描已过期或服务已重启时，需要先重新上传。
 
+## 整书总结与封面
+
+`GET /api/works/<work>/cover` 返回封面版本 `version`、两步模型选择 `settings`、总结 `summary`、美术描述 `brief`、图片列表 `assets` 和正式封面编号 `selected_id`。传入 `?profile_id=...&model=...` 可按指定总结模型估算 `plan`，其中有章数、字数、批数、预计调用次数和原文版本。估算不调用模型。若无法估算，查看 `plan_error`。已生成总结的原文有变化时，`stale` 为真。
+
+向同一路径 POST 操作时，带上最近一次读取的封面 `version` 和下表的 `action`。模型任务返回 `job`，完成后重新 GET。其他操作直接返回更新后的封面状态。
+
+| action | 其他参数 | 结果 |
+| --- | --- | --- |
+| `save` | 任选 `settings`、`summary`、`brief` | 保存本书设置与草稿 |
+| `upload` | `kind` 选同品类 `genre` 或同内容 `content`，另传文件名 `name` 和无前缀的 Base64 `data` | 仅存到工作区 |
+| `select` | 图片 `id` | 选用同内容原图或生成图，书架返回 `cover_url` |
+| `remove` | 图片 `id` | 移除未被选为正式封面的图片 |
+| `summarize` | `source_version` 填估算时的 `plan.version` | 启动 `cover-summary` 任务 |
+| `generate` | 修改时传底图 `source_id` 和要求 `instruction` | 启动 `cover-image` 任务并保留原版本 |
+
+两种模型任务都可带上 `save` 的字段。分别用 `settings.summary` 与 `settings.image` 指定 `profile_id` 和 `model`，生图另可传 `mode`，可选 `auto`、`images`、`chat` 或 `responses`。订阅组的 `mode` 只支持 `auto`。`agy` 两类参考图和修改底图按图片 ID 去重后合计最多 3 张。`codex` 最多 6 张参考图，另可加 1 张修改底图。任务必须传入配置接口的版本 `profile_version`，并在用户核对服务、发送内容和费用后传 `consent: true`。请勿提交密钥。具体发送范围与限制见[总结与封面](covers.md)。
+
+`GET /api/works/<work>/cover/assets/<id>` 返回原始图片，追加 `?thumb=1` 读取缩略图或 `?download=1` 下载原件。图片与作品 API 使用相同的登录会话。
+
 ## 登录与设置
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET / POST | `/login` | 登录页与表单提交。表单字段为 `token` 和可选的 `next` |
 | GET | `/logout` | 清除登录 Cookie |
-| GET / POST | `/api/settings/credentials` | 读取配置状态，或更新 `API_KEY`、`API_BASE_URL`、`API_MODEL`。接口不返回密钥原值 |
-| POST | `/api/settings/credentials/verify` | 用已保存的配置请求模型列表 |
+| GET / POST | `/api/settings/credentials` | 读取配置状态，或保存、启用、删除配置组。也可更新 `API_KEY`、`API_BASE_URL`、`API_MODEL`、`API_PROTOCOL`。接口不返回密钥原值 |
+| POST | `/api/settings/credentials/verify` | 用已启用的配置请求模型列表 |
+| POST | `/api/settings/credentials/models` | 按协议发现模型。API 组使用地址和密钥，已保存的组可传 `id`、`version` 并沿用同一地址的密钥 |
 | GET / POST | `/api/tools` | 列出外部工具，或用 `id` 和 `url` 更新目标地址 |
+
+模型列表同时返回 ID 数组 `models`、按模型 ID 索引的 `capabilities` 和来源标识 `capabilities_source`。每个模型记录 `image_input`、`image_output`、`text_input`、`text_output`、`context_length`、`max_input_tokens` 和 `max_output_tokens`，未知为 `null`。通过 `action: "save_profile"` 保存配置组时一并提交上述三项和配置版本 `version`。切换服务地址或协议后应重新请求。
+
+[agy 和 Codex 订阅](subscriptions.md) 使用面板主机上的官方 CLI 登录。向 `/api/settings/credentials/models` 提交 `{"protocol":"agy"}` 或 `{"protocol":"codex"}` 即可发现模型。保存组时沿用对应的 `protocol`，省略 `base_url` 和 `api_key`。CLI 路径由部署环境指定。`configured` 和 `all_set` 仅反映配置状态。
+
+发现模型和验证连接时，两种订阅都会检查账号并读取模型列表。`agy` 还会检查五小时和每周额度。`codex` 要求 ChatGPT 登录，在实际生成前检查 CLI 报告的用量限制。验证成功无法确认生图权限、剩余额度或是否会消耗额外 Credits。
 
 登录凭证属于面板。模型凭证保存在运行面板的机器上。不要在请求示例、工单或日志中公开它们。
