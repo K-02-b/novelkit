@@ -142,6 +142,84 @@ def rewrite_tool_cookie(value: str, prefix: str) -> str:
     return re.sub(r"(?i)(;\s*Path=)/", lambda m: m.group(1) + prefix + "/", value)
 
 
+def _normalized_authority(host: str, scheme: str) -> str:
+    raw = (host or "").strip()
+    if not raw or any(c.isspace() for c in raw) or "/" in raw or "@" in raw:
+        return ""
+    try:
+        parsed = urlparse(f"{scheme}://{raw}")
+    except ValueError:
+        return ""
+    if not parsed.hostname:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    hostname = parsed.hostname.lower()
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is None or port == default_port:
+        return hostname
+    return f"{hostname}:{port}"
+
+
+def tool_origin_allowed(origin: str, host: str, forwarded_host: str = "") -> bool:
+    """校验浏览器的 Origin 与当前面板外部 Host / X-Forwarded-Host 同源。"""
+    raw = (origin or "").strip()
+    if not raw:
+        return True
+    if raw.lower() == "null":
+        return False
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    origin_auth = _normalized_authority(parsed.netloc, parsed.scheme)
+    if not origin_auth:
+        return False
+    allowed = set()
+    for candidate in (host, (forwarded_host or "").split(",")[0]):
+        auth = _normalized_authority(candidate, parsed.scheme)
+        if auth:
+            allowed.add(auth)
+    return origin_auth in allowed
+
+
+def rewrite_tool_referer(referer: str, target_url: str, prefix: str) -> str:
+    """把发往上游工具的 Referer 改写为上游工具自身的 origin 与子路径。"""
+    pt = urlparse(target_url)
+    upstream_origin = f"{pt.scheme}://{pt.netloc}"
+    raw = (referer or "").strip()
+    if not raw:
+        return ""
+    try:
+        pr = urlparse(raw)
+    except ValueError:
+        return upstream_origin + "/"
+    if pr.scheme not in ("http", "https") or not pr.hostname:
+        return upstream_origin + "/"
+    path = pr.path or "/"
+    if path == prefix:
+        sub = "/"
+    elif path.startswith(prefix + "/"):
+        sub = path[len(prefix):]
+    else:
+        sub = "/"
+    return f"{upstream_origin}{sub}" + (f"?{pr.query}" if pr.query else "")
+
+
 def proxy_target(tool: Dict[str, Any], subpath: str, query: str) -> Tuple[str, str]:
     """由工具配置 + 子路径拼出上游 URL；返回 (url, 错误)。"""
     base = str(tool.get("url") or "")
@@ -1165,11 +1243,41 @@ class PanelHandler(BaseHTTPRequestHandler):
             return _error(self, error, 400)
 
         prefix = _proxy_prefix(tool_id)
+        incoming_origin = (self.headers.get("Origin") or "").strip()
+        incoming_referer = (self.headers.get("Referer") or "").strip()
+        req_host = self.headers.get("Host") or ""
+        fwd_host = self.headers.get("X-Forwarded-Host") or ""
+        if incoming_origin and not tool_origin_allowed(incoming_origin, req_host, fwd_host):
+            return _error(self, "跨站请求已被拒绝：Origin 与当前面板地址不一致", 403)
+        if not incoming_origin and incoming_referer and method in ("POST", "PUT", "PATCH", "DELETE"):
+            ref_parts = urlparse(incoming_referer)
+            ref_origin = (
+                f"{ref_parts.scheme}://{ref_parts.netloc}"
+                if ref_parts.scheme in ("http", "https") and ref_parts.netloc
+                else "null"
+            )
+            if not tool_origin_allowed(ref_origin, req_host, fwd_host):
+                return _error(self, "跨站请求已被拒绝：Referer 与当前面板地址不一致", 403)
+
+        parsed_target = urlparse(target)
+        upstream_origin = f"{parsed_target.scheme}://{parsed_target.netloc}"
+        skip_req_headers = _HOP_BY_HOP | {
+            "origin",
+            "referer",
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+        }
         headers: Dict[str, str] = {}
         for key, value in self.headers.items():
-            if key.lower() in _HOP_BY_HOP:
+            if key.lower() in skip_req_headers:
                 continue
             headers[key] = value
+        if incoming_origin:
+            headers["Origin"] = upstream_origin
+        if incoming_referer:
+            headers["Referer"] = rewrite_tool_referer(incoming_referer, target, prefix)
         # 上游可能按 gzip 返回，压缩后的字节没法做前缀改写，所以显式要 identity
         headers["Accept-Encoding"] = "identity"
 

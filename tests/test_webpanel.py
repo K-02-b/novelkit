@@ -1785,7 +1785,14 @@ def _request(url: str, method: str = "GET", payload=None, *, headers=None):
             return exc.code, {"raw": raw}
 
 
-def _request_raw(url: str, method: str = "GET", *, follow: bool = True):
+def _request_raw(
+    url: str,
+    method: str = "GET",
+    *,
+    follow: bool = True,
+    data=None,
+    headers=None,
+):
     """原始请求：返回 (状态, 响应头, 字节体)，用于验证反代的 HTML/JS/跳转/Cookie。"""
     import urllib.error
     import urllib.request
@@ -1795,7 +1802,7 @@ def _request_raw(url: str, method: str = "GET", *, follow: bool = True):
             return None
 
     opener = urllib.request.build_opener() if follow else urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, method=method)
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
     try:
         with opener.open(req, timeout=10) as res:
             return res.status, dict(res.headers), res.read()
@@ -1918,6 +1925,28 @@ def test_tool_proxy_url_rewriting() -> None:
     _, error = panel_server.proxy_target({"url": "not a url"}, "api", "")
     expect(error, "非法上游地址应被拒绝")
 
+    # Origin 同源校验与 Referer 改写
+    expect(panel_server.tool_origin_allowed("http://zjp.rainplay.cn:40804", "zjp.rainplay.cn:40804"))
+    expect(panel_server.tool_origin_allowed("https://novel.example", "127.0.0.1:8897", "novel.example:443"))
+    expect(not panel_server.tool_origin_allowed("https://evil.example", "zjp.rainplay.cn:40804"))
+    expect(not panel_server.tool_origin_allowed("null", "zjp.rainplay.cn:40804"))
+    expect(
+        panel_server.rewrite_tool_referer(
+            "http://zjp.rainplay.cn:40804/tools/tomato/search?q=1",
+            "http://localhost:18423/api/jobs",
+            "/tools/tomato",
+        )
+        == "http://localhost:18423/search?q=1"
+    )
+    expect(
+        panel_server.rewrite_tool_referer(
+            "http://zjp.rainplay.cn:40804/tools/tomato",
+            "http://127.0.0.1:18423/api/jobs",
+            "/tools/tomato",
+        )
+        == "http://127.0.0.1:18423/"
+    )
+
 
 def test_tool_proxy_end_to_end() -> None:
     """真起一个"上游 WebUI"：面板 /tools/tomato/ 必须能转发并改写页面/接口/跳转/Cookie。"""
@@ -1956,6 +1985,21 @@ def test_tool_proxy_end_to_end() -> None:
             else:
                 self._send(404, b"nope", "text/plain")
 
+        def do_POST(self):  # noqa: N802
+            origin = self.headers.get("Origin") or ""
+            expected = f"http://{self.headers.get('Host')}"
+            if origin and origin != expected:
+                return self._send(403, b"request origin is not allowed", "text/plain; charset=utf-8")
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b""
+            payload = json.dumps({
+                "ok": True,
+                "origin": origin,
+                "referer": self.headers.get("Referer") or "",
+                "body": body.decode("utf-8", errors="replace"),
+            }).encode("utf-8")
+            self._send(200, payload, "application/json")
+
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     upstream.daemon_threads = True
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
@@ -1993,6 +2037,34 @@ def test_tool_proxy_end_to_end() -> None:
         status, headers, _ = _request_raw(f"{base}/tools/tomato/goto", follow=False)
         expect(status == 302 and headers.get("Location") == "/tools/tomato/login",
                (status, headers.get("Location")))
+
+        # 同源写请求经反代改写 Origin/Referer 后被上游放行
+        status, _, raw = _request_raw(
+            f"{base}/tools/tomato/api/jobs",
+            method="POST",
+            data=b'{"book_id":"123"}',
+            headers={
+                "Content-Type": "application/json",
+                "Origin": base,
+                "Referer": f"{base}/tools/tomato/",
+            },
+        )
+        post_data = json.loads(raw.decode())
+        expect(status == 200 and post_data["ok"] is True, (status, post_data))
+        expect(post_data["origin"] == f"http://127.0.0.1:{up_port}", post_data)
+        expect(post_data["referer"] == f"http://127.0.0.1:{up_port}/", post_data)
+
+        # 跨站恶意 Origin 直接被 NovelKit 反代拦截返回 403
+        status, _, raw = _request_raw(
+            f"{base}/tools/tomato/api/jobs",
+            method="POST",
+            data=b'{"book_id":"123"}',
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "https://evil.example",
+            },
+        )
+        expect(status == 403, (status, raw))
 
         # 未注册的工具 id 不能借反代打到别处
         status, _, _ = _request_raw(f"{base}/tools/nope/")
