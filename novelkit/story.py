@@ -398,7 +398,7 @@ def _items(db, *, through=None, include_pending=False):
 
 
 def _snapshot(work, db):
-    from . import story_clues, story_review
+    from . import story_clues, story_dependencies, story_progress, story_review
     from .story_audit import audit
 
     items = _items(db)
@@ -415,12 +415,20 @@ def _snapshot(work, db):
     issues = audit(listed, cards)
     story_history.attach(db, items)
     reviews = story_review.snapshot(db, items)
+    suggestions = (
+        {row[0] for row in db.execute("SELECT fact_id FROM recheck_drafts")}
+        if story_progress._exists(db, "recheck_drafts")
+        else set()
+    )
     for item in items:
+        if item["id"] in suggestions:
+            item["recheck_draft"] = True
         # Bind an action to the exact card the reader saw, including its
         # provenance and any intervening approve / restore cycles.
         item["revision"] = _digest(json.dumps(item, sort_keys=True, ensure_ascii=False))
     return {
         **_settings(db),
+        "recheck_chapters": sorted(story_dependencies.pending(db)),
         "items": items,
         "issues": issues,
         "tree": story_tree.build(listed),
@@ -433,7 +441,7 @@ def book(work):
         return _snapshot(work, db)
 
 
-def _change_status(work, db, action, ids, *, actor="human"):
+def _validate_ids(ids):
     if (
         not isinstance(ids, list)
         or not 1 <= len(ids) <= 500
@@ -441,6 +449,10 @@ def _change_status(work, db, action, ids, *, actor="human"):
         or len(set(ids)) != len(ids)
     ):
         raise memory.MemoryInputError("请选择 1 至 500 条不同的记录")
+
+
+def _change_status(work, db, action, ids, *, actor="human"):
+    _validate_ids(ids)
     target = {"approve": "approved", "reject": "rejected", "restore": "pending"}[action]
     cache = {}
     for key in ids:
@@ -629,18 +641,32 @@ def _check_revisions(work, db, body, version):
 
 @storage.locked()
 def update(work, body):
+    from . import story_dependencies
+
     with _database(work, write=True) as db:
         current = _settings(db)
         _check_revisions(work, db, body, current["version"])
         action = body.get("action")
         if action in ("approve", "reject", "restore"):
-            _change_status(work, db, action, body.get("ids"))
+            ids = body.get("ids")
+            _validate_ids(ids)
+            before = story_dependencies.items(db, ids)
+            _change_status(work, db, action, ids)
+            story_dependencies.changed(
+                work, db, before, story_dependencies.items(db, ids)
+            )
         elif action == "undo_review":
             from . import story_review
 
             story_review.undo(work, db, body.get("batch_id"))
         elif action == "edit":
+            if not isinstance(body.get("id"), str):
+                raise memory.MemoryInputError("请检查修改内容")
+            before = story_dependencies.items(db, [body["id"]])
             _edit(work, db, body)
+            story_dependencies.changed(
+                work, db, before, story_dependencies.items(db, before)
+            )
         elif action == "create":
             raw = body.get("item")
             if not isinstance(raw, dict) or raw.get("kind") == "preference":
@@ -652,6 +678,7 @@ def update(work, body):
                 raise memory.MemoryInputError("此条记忆已存在，请在列表中核对")
             story_history.record(db, keys[0], "create")
             _check_size(db)
+            story_dependencies.changed(work, db, {}, story_dependencies.items(db, keys))
         elif action == "settings":
             learning = body.get("learning", current["learning"])
             if type(learning) is not bool:

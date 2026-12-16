@@ -72,7 +72,22 @@ export function reviewConsent(plan, group) {
 }
 
 export function hasAnalysisWork(plan) {
-  return plan?.calls > 0 || plan?.resume_drafts > 0
+  return (
+    plan?.calls > 0 ||
+    plan?.resume_drafts > 0 ||
+    (plan?.recheck?.pending > 0 && plan.recheck.max_calls > 0)
+  )
+}
+
+export function validRecheckBudget(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 100
+}
+
+export function matchesRecheck(budget, choice, plan) {
+  // Older servers have no recheck preview. They can still run ordinary analysis.
+  if (!plan) return budget === 0
+  if (plan.budget !== budget || plan.max_calls !== budget) return false
+  return budget === 0 || (validRecheckBudget(budget) && plan.model === choice.model)
 }
 
 export function analysisConsent(work, plan, analysis, review) {
@@ -88,6 +103,14 @@ export function analysisConsent(work, plan, analysis, review) {
     lines.push(
       `继续审核《${work}》中 ${plan.resume_chapters} 章的 ${plan.resume_drafts} 条未审草稿，无需重新提取。`,
     )
-  lines.push(plan.review ? reviewConsent(plan.review, review) : '结果需审核后才能用于翻译。')
+  if (plan.review?.max_calls) lines.push(reviewConsent(plan.review, review))
+  else if (plan.calls) lines.push('结果需审核后才能用于翻译。')
+  if (plan.recheck?.max_calls) {
+    const { model, max_calls, pending } = plan.recheck
+    lines.push(
+      `增量复核将《${work}》受影响章节的相关原文片段、本章记忆和前文证据发送给「${analysis.name}」的 ${model}（${analysis.recipient}）。`,
+      `所选范围内当前待复核 ${pending} 章。任务还会检查运行期间新增的受影响章节，额外最多 ${max_calls} 次复核请求，可能产生费用。新建议只保存为待审草稿，不改动原有记忆和译文。`,
+    )
+  }
   return lines.join('\n')
 }

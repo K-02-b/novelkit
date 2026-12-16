@@ -5,7 +5,7 @@ import sys
 import uuid
 from contextlib import ExitStack, closing
 
-from novelkit import config, llm, observer, storage, story_review
+from novelkit import config, llm, observer, storage, story_recheck, story_review
 
 
 def run(packet):
@@ -43,12 +43,17 @@ def run(packet):
             return
         profile = packet["analysis"]
         task = observer.plan(
-            work, selection=profile["selection"], linked=True, **packet["options"]
+            work,
+            selection=profile["selection"],
+            linked=reviewer is not None,
+            **packet["options"],
         )
+        budget = packet.get("recheck_budget", 0)
+        story_recheck.estimate(task, budget)
         if task.estimate["version"] != packet["version"]:
             raise storage.Conflict("作品或进度已变化，请重新估算")
         analyst = None
-        if task.pending:
+        if task.pending or budget:
             analyst = stack.enter_context(
                 closing(llm.create_client(**profile["client"]))
             )
@@ -61,8 +66,13 @@ def run(packet):
             # Never sweep in pre-existing drafts, including from the same chapter.
             review(start=number, end=number, ids=ids)
 
-        added = observer.run(task, analyst, after_chapter=after_chapter)
-        print(f"分析完成，新增 {added} 条记录")
+        if task.pending or task.resume:
+            added = observer.run(
+                task, analyst, after_chapter=after_chapter if reviewer else None
+            )
+            print(f"分析完成，新增 {added} 条记录")
+        if budget:
+            story_recheck.run(task, analyst)
 
 
 def main():

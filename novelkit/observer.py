@@ -23,6 +23,7 @@ from . import (
     memory,
     storage,
     story,
+    story_dependencies,
     story_progress,
     story_tools,
     text,
@@ -366,6 +367,13 @@ def _extract(client, model, chapter, batch, usage, index, *, shown=None):
         usage=usage,
         session=session,
     )
+    drafts = _drafts(obj, chapter, batch, session)
+    if shown is not None:
+        shown.update(session.shown)
+    return drafts
+
+
+def _drafts(obj, chapter, batch, session):
     facts = obj.get("facts")
     if not isinstance(facts, list):
         raise Error("模型未返回 facts 数组")
@@ -380,8 +388,6 @@ def _extract(client, model, chapter, batch, usage, index, *, shown=None):
     dropped = len(proposals) - len(drafts) + max(0, len(facts) - MAX_FACTS)
     if dropped:
         print(f"忽略 {dropped} 条超限、版本不符或依据不足的草稿")
-    if shown is not None:
-        shown.update(session.shown)
     return drafts
 
 
@@ -475,6 +481,7 @@ def _analyze(task, number, source, client, usage, linked):
 
     def checkpoint(db, keys):
         story_progress.complete(db, number, digest, keys if linked else [])
+        story_dependencies.record(work, db, number, digest, evidence, source)
 
     inserted = []
     with storage.locked():
@@ -491,12 +498,9 @@ def _analyze(task, number, source, client, usage, linked):
                 for key in targets
             ):
                 raise _Paused(f"第 {number} 章关联的原记忆已变动")
-        if linked or len(parts) > 1:
-            count = story.add_drafts(
-                work, drafts, inserted_ids=inserted, on_insert=checkpoint
-            )
-        else:
-            count = story.add_drafts(work, drafts) if drafts else 0
+        count = story.add_drafts(
+            work, drafts, inserted_ids=inserted, on_insert=checkpoint
+        )
         task.database_id = _database_id(work)
         completed[str(number)] = digest
         text.write_text_atomic(str(work / PROGRESS), json.dumps(completed), mode=0o600)

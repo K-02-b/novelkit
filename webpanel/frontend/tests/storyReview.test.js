@@ -5,13 +5,49 @@ import { modelStatus, taskLabels } from '../src/taskModels.js'
 import {
   analysisConsent,
   hasAnalysisWork,
+  matchesRecheck,
   matchesReview,
   reviewConsent,
   reviewOptions,
   reviewRange,
   reviewSummary,
   reviewDecisions,
+  validRecheckBudget,
 } from '../src/storyReview.js'
+
+test('incremental rechecks require an explicit matching model and independent request limit', () => {
+  const choice = { model: 'reader' }
+  const plan = { pending: 3, chapters: [2, 3, 4], model: 'reader', budget: 5, max_calls: 5 }
+  assert.ok(matchesRecheck(0, choice, undefined))
+  assert.ok(matchesRecheck(0, choice, { ...plan, budget: 0, max_calls: 0 }))
+  assert.equal(matchesRecheck(0, choice, plan), false)
+  assert.equal(matchesRecheck(5, choice, undefined), false)
+  assert.equal(matchesRecheck(5, choice, { ...plan, model: 'changed' }), false)
+  assert.equal(matchesRecheck(5, choice, { ...plan, max_calls: 6 }), false)
+  assert.equal(matchesRecheck(5, choice, { ...plan, budget: 4 }), false)
+  assert.ok(matchesRecheck(5, choice, plan))
+  for (const n of [1, 5, 100]) assert.ok(validRecheckBudget(n))
+  for (const n of [null, '', '5', -1, 0, 2.5, 101, Infinity]) assert.equal(validRecheckBudget(n), false)
+})
+
+test('only enabled, nonempty rechecks start independently and consent covers later changes', () => {
+  const recheck = { pending: 3, model: 'reader', budget: 5, max_calls: 5 }
+  const plan = { calls: 0, resume_drafts: 0, recheck, review: { max_calls: 0 } }
+  assert.equal(hasAnalysisWork(plan), true)
+  assert.equal(hasAnalysisWork({ ...plan, recheck: { ...recheck, pending: 0 } }), false)
+  const off = { ...plan, recheck: { ...recheck, budget: 0, max_calls: 0 } }
+  assert.equal(hasAnalysisWork(off), false)
+  const analysis = { name: '分析组', recipient: 'https://read.example' }
+  const message = analysisConsent('原书', plan, analysis)
+  assert.match(message, /增量复核.*原书.*原文片段.*本章记忆.*前文证据.*分析组.*reader.*read.example/)
+  assert.match(message, /3 章.*运行期间.*5 次复核请求.*待审草稿.*原有记忆和译文/)
+  assert.doesNotMatch(message, /基础请求|审核请求/)
+  const mixed = { ...plan, calls: 3, characters: 2000, chapters: 3, model: 'reader', max_attempts: 21 }
+  const combined = analysisConsent('原书', { ...mixed, recheck: { ...recheck, pending: 0 } }, analysis)
+  assert.match(combined, /21 次/)
+  assert.match(combined, /待复核 0 章.*5 次复核请求/)
+  assert.doesNotMatch(analysisConsent('原书', { ...mixed, recheck: off.recheck }, analysis), /复核请求/)
+})
 
 test('resume-only plans offer the remaining review without resending chapters for extraction', () => {
   assert.equal(hasAnalysisWork(null), false)

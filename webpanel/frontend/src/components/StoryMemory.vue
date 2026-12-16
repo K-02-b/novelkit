@@ -363,6 +363,10 @@ function clearHistory() {
               >任务运行中，列表自动刷新。可以随时处理草稿，人工决定优先。</small
             >
             <small v-else>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
+            <small v-if="result.recheck_chapters?.length" class="accent">
+              前文记忆有变，{{ result.recheck_chapters.length }}
+              章受影响。可在逐章分析里勾选「复核受影响章节」。
+            </small>
             <StoryReview
               :open-reviews="openReviews"
               :work="work"

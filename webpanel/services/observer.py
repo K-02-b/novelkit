@@ -5,7 +5,7 @@ import json
 import math
 import sys
 
-from novelkit import config, observer, storage, story_review
+from novelkit import config, observer, storage, story_recheck, story_review
 
 from . import credentials, jobs
 
@@ -55,6 +55,10 @@ def _prepare(work, body, options):
         linked="review" in body,
         **options,
     )
+    budget = body.get("recheck_budget", 0)
+    if budget and not profile:
+        raise observer.Error("请为增量复核选择已保存的分析模型")
+    story_recheck.estimate(task, budget)
     if "review" not in body:
         return task, profile, None, task.estimate
 
@@ -109,17 +113,23 @@ def request(work, body):
         task, profile, review, estimate = _prepare(work, body, options)
         if body.get("version") != estimate["version"]:
             raise storage.Conflict("作品、进度或模型配置已变化，请重新估算")
-        if not task.pending and not task.resume:
-            raise observer.Error("没有待分析的章节")
+        recheck = estimate["recheck"]
+        chapters = len(task.pending.keys() | task.resume.keys())
+        if not chapters and not (recheck["budget"] and recheck["pending"]):
+            raise observer.Error("没有待分析的章节或已启用的复核任务")
         if profile is None and not config.model_configured():
             raise observer.Error("请先在设置中配置模型订阅或 API Key")
-        if review:
+        if review or recheck["budget"]:
+            label = "分析并审核剧情记忆" if review else "分析剧情记忆"
+            if not chapters:
+                label, chapters = "增量复核剧情记忆", recheck["pending"]
             return _start(
                 work,
-                f"分析并审核剧情记忆 · {work.name} · {len(set(task.pending) | set(task.resume))} 章",
+                f"{label} · {work.name} · {chapters} 章",
                 review,
                 analysis=profile,
                 options=options,
+                recheck_budget=recheck["budget"],
                 version=task.estimate["version"],
             )
         argv = jobs.observer_command(task, **options)

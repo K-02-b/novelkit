@@ -85,6 +85,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 `resume_chapters`、`resume_drafts`、`resume_calls` 表示有联动审核断点的章数、草稿数和批数。即使 `calls` 为零也可单独恢复审核，其请求已计入 `review.max_calls`。`cached_calls` 是可复用的分析分段数，实际复用前会重新核验。
 
+`/observer` 的可选 `recheck_budget` 为 0（关闭，默认）或 1 至 100 的整数，启用时须选择已保存的分析模型。估算与启动需传入相同的范围、模型、配置版本、预算及审核选项。`estimate.recheck` 提供当前受影响的 `pending` 章数、前 10 个 `chapters`、`model`、`budget`、`max_calls`。重新提取的章节不重复计入待复核数。此上限独立于提取及审核请求，含运行期间新增的受影响章节，单次复核最多处理一章的 8 条前文变更。`/story` 的 `recheck_chapters` 列出全书已排队章号，复核新增的记录带 `recheck_draft: true`。发布新草稿与消费队列在同一事务中完成。
+
 `/story` 的每条记录含 `revision`。确认、忽略、恢复及编辑可随 `version` 传 `expected: {"记录ID":"revision"}`，必须覆盖全部操作对象。其他条目变化不会挡住本次操作，任一目标变化则整批返回 409。省略时仍校验全书版本。
 
 `/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。

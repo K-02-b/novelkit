@@ -22,6 +22,7 @@ from . import (
     storage,
     story,
     story_clues,
+    story_dependencies,
     story_history,
     story_tools,
     story_tree,
@@ -678,6 +679,7 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
     ).fetchone() != (model, mode, 0):
         raise storage.Conflict("审核批次已变更或已撤销")
     decisions = _resolve(db, batch, contexts, verdicts, mode)
+    before = story_dependencies.items(db, (row["id"] for row in batch))
     counts = Counter()
     for item in batch:
         key = item["id"]
@@ -691,6 +693,7 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
         if saved[0] == "approve":
             story_clues.confirm(work, db, batch_id, item, contexts[key], decisions[key])
         counts[saved[0]] += 1
+    story_dependencies.changed(work, db, before, story_dependencies.items(db, before))
     story._changed(db)
     return counts
 
@@ -922,6 +925,16 @@ class _Review:
                 counts = _commit(
                     work, db, self.batch_id, self.model, mode, batch, contexts, results
                 )
+                story_dependencies.record_reads(
+                    db,
+                    batch[0]["chapter"],
+                    [
+                        key
+                        for key, row in sources.items()
+                        if row["chapter"] < batch[0]["chapter"]
+                    ],
+                    work=work,
+                )
                 self.revision = _Revision.read(db)
                 return counts
 
@@ -969,6 +982,7 @@ def undo(work, db, batch_id):
     ).fetchall()
     if not rows:
         raise storage.Conflict("此审核批次不存在或已撤销")
+    before = story_dependencies.items(db, (row[1] for row in rows))
     manual = story_history.manual_ids(db)
     parents = {
         parent
@@ -1003,3 +1017,4 @@ def undo(work, db, batch_id):
         if payload:
             story.undo_revision(db, key, payload, old, actor="ai")
     db.execute("UPDATE review_batches SET undone=1 WHERE id=?", (batch_id,))
+    story_dependencies.changed(work, db, before, story_dependencies.items(db, before))

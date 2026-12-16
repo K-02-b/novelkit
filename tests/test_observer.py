@@ -113,7 +113,11 @@ class ObserverTests(unittest.TestCase):
         client = FakeClient([FakeHTTPError("response_format unsupported", 400), result])
         with patch.object(story, "add_drafts", return_value=1) as persist:
             self.assertEqual(observer.run(observer.plan(self.work), client), 1)
-            persist.assert_called_once_with(self.work, [dict(FACT, chapter=2)])
+            persist.assert_called_once()
+            self.assertEqual(
+                persist.call_args.args, (self.work, [dict(FACT, chapter=2)])
+            )
+            self.assertTrue(callable(persist.call_args.kwargs["on_insert"]))
         calls = client.chat.completions.calls
         self.assertNotIn("response_format", calls[1])
         self.assertEqual(
@@ -236,6 +240,65 @@ class ObserverTests(unittest.TestCase):
                         self.work, {**start, **choice, "model": "observer-test"}
                     )
             queue.assert_not_called()
+
+    def test_recheck_budget_is_independently_bound_to_authorized_range(self):
+        from novelkit import story_recheck
+
+        profile = self.saved_selection(api_key="private-key")
+        for n in (3, 4):
+            (self.work / f"{n}_origin.txt").write_text(
+                "林舟和阿九在船头相遇。", encoding="utf-8"
+            )
+        observer.run(
+            observer.plan(self.work), FakeClient([reply(FACT), reply(), reply()])
+        )
+        first = story.book(self.work)
+        story.update(
+            self.work,
+            {
+                "version": first["version"],
+                "action": "approve",
+                "ids": [first["items"][0]["id"]],
+            },
+        )
+        params = dict(profile, action="estimate", recheck_budget=1)
+        estimate = service.request(self.work, params)["estimate"]
+        self.assertEqual(estimate["recheck"]["chapters"], [3, 4])
+        self.assertEqual(estimate["recheck"]["max_calls"], 1)
+        self.assertEqual(estimate["calls"], 0)
+        for bad in (True, -1, 101, 1.5, "1", None):
+            with self.subTest(bad=bad), self.assertRaises(observer.Error):
+                service.request(self.work, dict(params, recheck_budget=bad))
+        with self.assertRaises(observer.Error):
+            service.request(self.work, {"action": "estimate", "recheck_budget": 1})
+        start = dict(params, action="start", version=estimate["version"], consent=True)
+        with patch.object(jobs, "start") as queue:
+            for change in ({"end": 3}, {"recheck_budget": 2}, {"recheck_budget": 0}):
+                with self.assertRaises(storage.Conflict):
+                    service.request(self.work, {**start, **change})
+            queue.assert_not_called()
+
+        def run(budget, client, **scope):
+            task = observer.plan(self.work, selection=profile, **scope)
+            story_recheck.estimate(task, budget)
+            return story_recheck.run(task, client)
+
+        client = FakeClient([reply()])
+        run(0, client)
+        self.assertFalse(client.chat.completions.calls)
+        run(1, client)
+        self.assertEqual(len(client.chat.completions.calls), 1)
+        self.assertEqual(story.book(self.work)["recheck_chapters"], [4])
+        run(10, client, end=3)
+        self.assertEqual(len(client.chat.completions.calls), 1)
+        failed = FakeClient([FakeHTTPError("private-key", 503)])
+        with self.assertRaises(observer.Error) as result:
+            run(1, failed)
+        self.assertNotIn("private-key", str(result.exception))
+        self.assertEqual(len(failed.chat.completions.calls), 1)
+        self.assertEqual(story.book(self.work)["recheck_chapters"], [4])
+        run(1, FakeClient([reply()]))
+        self.assertFalse(story.book(self.work)["recheck_chapters"])
 
     def test_automatic_review_requires_separate_unchanged_consent(self):
         profile = self.saved_selection(api_key="review-secret")
