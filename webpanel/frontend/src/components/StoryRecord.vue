@@ -1,8 +1,16 @@
 <script setup>
 import { chapterTitle } from '../book'
-import { kindLabels } from '../story'
-defineProps({ item: Object, busy: Boolean, batch: Boolean })
-defineEmits(['jump', 'edit', 'change'])
+import { kindLabels, operations } from '../story'
+import StoryHistory from './StoryHistory.vue'
+defineProps({
+  item: Object,
+  target: Object,
+  versions: Array,
+  bounded: Boolean,
+  busy: Boolean,
+  batch: Boolean,
+})
+defineEmits(['jump', 'edit', 'change', 'inspect'])
 </script>
 
 <template>
@@ -11,6 +19,9 @@ defineEmits(['jump', 'edit', 'change'])
       <div class="row tight wrap">
         <slot />
         <span class="badge">{{ kindLabels[item.kind] }}</span>
+        <span v-if="item.operation && item.operation !== 'create'" class="badge">{{
+          operations[item.operation]
+        }}</span>
         <strong>{{ item.subject || '本书' }}{{ item.object ? ' → ' + item.object : '' }}</strong>
       </div>
       <span v-if="item.stale" class="warn">依据有变 · 已停用</span>
@@ -18,7 +29,11 @@ defineEmits(['jump', 'edit', 'change'])
         { approved: '已确认', pending: '待审核', rejected: '已忽略' }[item.status]
       }}</small>
     </div>
+    <p v-if="item.topic" class="tip">主题 · {{ item.topic }}</p>
     <p>{{ item.value }}</p>
+    <p v-if="!bounded && target && item.operation !== 'merge'" class="tip">
+      上版 · {{ chapterTitle(target.revealed) }} · {{ target.value }}
+    </p>
     <p class="tip">
       {{ chapterTitle(item.revealed)
       }}{{ item.until == null ? '起' : ' 至 ' + chapterTitle(item.until) }} ·
@@ -52,6 +67,13 @@ defineEmits(['jump', 'edit', 'change'])
         </button>
       </div>
     </div>
+    <StoryHistory
+      v-if="!bounded && (versions?.length > 1 || item.revisions?.length)"
+      :item="item"
+      :versions="versions"
+      @jump="$emit('jump', $event)"
+      @inspect="$emit('inspect', $event)"
+    />
     <div v-if="!batch" class="row wrap between tight">
       <button
         v-if="item.status === 'rejected'"
@@ -84,6 +106,19 @@ defineEmits(['jump', 'edit', 'change'])
         <details class="record-menu">
           <summary>{{ item.status === 'approved' && !item.stale ? '管理记录' : '更多操作' }}</summary>
           <div class="row wrap tight">
+            <button
+              v-if="
+                item.status === 'approved' &&
+                !item.stale &&
+                item.kind !== 'preference' &&
+                !['archive', 'merge'].includes(item.operation)
+              "
+              class="small"
+              :disabled="busy"
+              @click="$emit('edit', { parent: item })"
+            >
+              新增版本
+            </button>
             <button v-if="!item.stale" class="small" :disabled="busy" @click="$emit('edit', item)">
               编辑
             </button>

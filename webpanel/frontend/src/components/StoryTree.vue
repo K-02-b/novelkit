@@ -13,7 +13,10 @@ const kind = ref('')
 const selected = ref('')
 const names = ref(30)
 const topics = ref(15)
-const rows = ref(6)
+const version = ref('')
+function activeRecord(node) {
+  return props.byId.get(node.ids.includes(version.value) ? version.value : node.ids.at(-1))
+}
 
 const entries = computed(() => filterTree(props.tree, props.byId, query.value, status.value))
 watch([query, status], () => {
@@ -27,17 +30,23 @@ watch(kind, () => {
   topics.value = 15
   selected.value = ''
 })
-watch(selected, () => {
-  rows.value = 6
+watch([name, kind, selected], () => {
+  version.value = ''
 })
 </script>
 
 <template>
   <section class="stack story-tree" aria-label="记忆树">
-    <div class="row tight filters">
+    <div class="row tight tree-filters">
       <label class="search flex">
         <Search />
-        <input type="search" aria-label="搜索记忆树" v-model="query" placeholder="名称、事实或原句" />
+        <input
+          type="search"
+          aria-label="搜索记忆树"
+          v-model="query"
+          placeholder="名称或内容"
+          title="搜索名称、事实或原句"
+        />
       </label>
       <select aria-label="记忆树状态" v-model="status">
         <option value="">全部状态</option>
@@ -46,7 +55,10 @@ watch(selected, () => {
       </select>
     </div>
     <p class="tip" v-if="entries.length">
-      {{ entries.length }} 个名称 · 显示全书记录，可能包含后文。人物关系可从双方查看。
+      {{ entries.length }} 个名称 ·
+      {{
+        status || query.trim() ? '仅显示匹配版本' : '显示全书记录'
+      }}，可能包含后文。人物关系可从双方查看。
     </p>
     <p v-else class="pair muted">
       {{ tree.length ? '没有匹配的记忆。' : '暂无剧情记忆，可先从原文提取草稿。' }}
@@ -89,20 +101,18 @@ watch(selected, () => {
                 <strong v-else-if="node.title !== kindLabels[branch.kind]" class="only-topic">{{
                   node.title
                 }}</strong>
-                <template v-if="branch.nodes.length === 1 || selected === node.id">
-                  <StoryRecord
-                    v-for="id in node.ids.slice(-rows).reverse()"
-                    :key="id"
-                    :item="byId.get(id)"
-                    :busy="busy"
-                    @change="(action, ids) => emit('change', action, ids)"
-                    @edit="emit('edit', $event)"
-                    @jump="emit('jump', $event)"
-                  />
-                  <button class="small" v-if="node.ids.length > rows" @click="rows += 10">
-                    较早的记录 · 还有 {{ node.ids.length - rows }} 条
-                  </button>
-                </template>
+                <StoryRecord
+                  v-if="branch.nodes.length === 1 || selected === node.id"
+                  :key="activeRecord(node).id"
+                  :item="activeRecord(node)"
+                  :versions="node.ids.map((id) => byId.get(id))"
+                  :target="byId.get(activeRecord(node).target_id)"
+                  :busy="busy"
+                  @inspect="version = $event"
+                  @change="(action, ids) => emit('change', action, ids)"
+                  @edit="emit('edit', $event)"
+                  @jump="emit('jump', $event)"
+                />
               </div>
               <button class="small" v-if="branch.nodes.length > topics" @click="topics += 15">
                 更多主题 · 还有 {{ branch.nodes.length - topics }} 个
@@ -123,11 +133,13 @@ watch(selected, () => {
   gap: 10px;
   overflow-wrap: anywhere;
 }
-.filters select {
+.tree-filters select {
+  flex: none;
   width: auto;
-  max-width: 44%;
+  min-width: 6.75em;
+  padding-inline: 8px;
 }
-.filters .search {
+.tree-filters .search {
   min-width: 0;
 }
 ul {

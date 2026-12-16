@@ -2,13 +2,17 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowLeft } from '@lucide/vue'
 import { request, useLoader, workPath } from '../api'
-import { kindLabels, isEdge } from '../story'
+import { kindLabels, isEdge, operations } from '../story'
 
 const props = defineProps({ work: String, item: Object, busy: Boolean })
 const emit = defineEmits(['save', 'cancel'])
 const current = props.item
 const preference = current.kind === 'preference'
+const parent = current.parent
+const locked = !!parent || current.fixed
 const form = ref({
+  ...(parent && { operation: 'update', target_id: parent.id }),
+  ...(!preference && { topic: current.topic || '' }),
   subject: current.subject || '',
   value: current.value || '',
   revealed: current.revealed,
@@ -24,8 +28,14 @@ const form = ref({
   ...(!current.id && { kind: current.kind }),
 })
 const kind = computed(() => (current.id ? current.kind : form.value.kind))
+const operation = computed(() => (parent ? form.value.operation : current.operation))
+const merge = computed(() => operation.value === 'merge')
+const archive = computed(() => operation.value === 'archive')
+const firstChapter = parent ? Math.max(parent.chapter, parent.revealed) : 0
 const edge = computed(() => isEdge({ kind: kind.value }))
-const earliest = computed(() => (preference ? current.chapter + 1 : form.value.chapter))
+const earliest = computed(() =>
+  preference ? current.chapter + 1 : Math.max(form.value.chapter, parent?.revealed ?? 0),
+)
 const initial = JSON.stringify(form.value)
 defineExpose({ dirty: () => JSON.stringify(form.value) !== initial })
 
@@ -40,7 +50,9 @@ watch(
     original.value = []
     revision.value = ''
     if (preference) return
-    if (form.value.revealed === previous) form.value.revealed = n
+    if (form.value.revealed === previous) form.value.revealed = earliest.value
+    if (parent && parent.known_from != null && form.value.known_from === previous)
+      form.value.known_from = Math.max(parent.known_from, form.value.revealed)
     load(
       (signal) =>
         Number.isInteger(n) && n >= 0 && n <= 999999999
@@ -66,8 +78,9 @@ function save() {
       .split(/[、,，]/)
       .map((name) => name.trim())
       .filter(Boolean),
-    until: form.value.until === '' ? null : form.value.until,
+    until: archive.value || form.value.until === '' ? null : form.value.until,
   }
+  if (merge.value) values.value = parent?.value ?? current.value
   if (!preference && !edge.value) values.object = ''
   if (!preference && values.known_from === '') values.known_from = null
   const body = current.id
@@ -83,10 +96,32 @@ function save() {
     <fieldset class="stack" :disabled="busy">
       <div class="row between wrap tight">
         <button type="button" class="small ghost" @click="$emit('cancel')"><ArrowLeft />返回</button>
-        <strong>{{ item.id ? '编辑' + kindLabels[kind] : '新增剧情记忆' }}</strong>
+        <strong>{{ parent ? '新增版本' : item.id ? '编辑' + kindLabels[kind] : '新增剧情记忆' }}</strong>
+      </div>
+      <div v-if="parent" class="stack tight">
+        <p class="tip">上版 · 第 {{ parent.chapter }} 章 · {{ parent.value }}</p>
+        <label class="row tight"
+          >变更类型
+          <select aria-label="变更类型" class="flex" v-model="form.operation">
+            <option v-for="key in ['update', 'append', 'archive', 'merge']" :key="key" :value="key">
+              {{ operations[key] }}
+            </option>
+          </select>
+        </label>
+        <small
+          >{{
+            {
+              update: '写明变化后的状态。旧版本仍可供早期章节使用。',
+              append: '填写补充后的完整事实，保留仍然有效的旧信息。',
+              archive: '说明事实从何时起失效。确认后旧状态将停止用于后续翻译。',
+              merge: '为相同事实补充新的原文出处，保留原有说明。',
+            }[form.operation]
+          }}
+          请引用后续章节或同章更靠后的段落。</small
+        >
       </div>
       <div class="fields">
-        <label v-if="!item.id"
+        <label v-if="!item.id && !parent"
           >类别
           <select v-model="form.kind">
             <template v-for="(title, key) in kindLabels" :key="key">
@@ -98,6 +133,7 @@ function save() {
           >{{ preference ? '限人物（留空应用于全书）' : '人物或设定名称' }}
           <input
             v-model.trim="form.subject"
+            :readonly="locked"
             maxlength="32"
             :required="!preference"
             placeholder="如 九爷"
@@ -107,24 +143,39 @@ function save() {
           >{{ kind === 'alias' ? '另一个称呼' : '关系对象' }}
           <input
             v-model.trim="form.object"
+            :readonly="locked"
             maxlength="32"
             required
             :placeholder="kind === 'alias' ? '如 阿九' : '如 船主'"
           />
         </label>
       </div>
+      <label v-if="!preference && (!locked || form.topic)"
+        >主题（可选）
+        <input
+          v-model.trim="form.topic"
+          maxlength="32"
+          :readonly="locked"
+          placeholder="如 职位、魔女契约"
+        />
+      </label>
       <div v-if="preference" class="pair en">{{ item.before }} → {{ item.after || '删去' }}</div>
       <div v-else class="stack tight">
         <div class="bounds">
           <label
-            >来源章号<input v-model.number="form.chapter" type="number" required min="0" max="999999999"
+            >来源章号<input
+              v-model.number="form.chapter"
+              type="number"
+              required
+              :min="firstChapter"
+              max="999999999"
           /></label>
           <label
             >原文段号<input
               v-model.number="form.paragraph"
               type="number"
               required
-              min="1"
+              :min="parent && form.chapter === parent.chapter ? parent.paragraph + 1 : 1"
               max="999999999"
           /></label>
         </div>
@@ -159,7 +210,7 @@ function save() {
         </div>
         <small v-else>没有找到这段原文。每个非空行算一段，本章共 {{ original.length }} 段。</small>
       </div>
-      <label
+      <label v-if="!merge"
         >{{ preference ? '翻译偏好和适用情形' : '事实说明' }}
         <textarea
           v-model.trim="form.value"
@@ -169,6 +220,7 @@ function save() {
           :placeholder="preference ? '如 面对长辈时，保留敬称' : '如 九爷是船主的女儿'"
         />
       </label>
+      <p class="pair" v-else-if="!parent">{{ item.value }}</p>
       <div class="stack tight">
         <div class="bounds">
           <label
@@ -181,7 +233,7 @@ function save() {
               required
             />
           </label>
-          <label
+          <label v-if="!archive"
             >结束章（含）
             <input
               v-model.number="form.until"
@@ -199,7 +251,7 @@ function save() {
               v-model.number="form.known_from"
               type="number"
               :min="form.revealed"
-              :max="form.until || 999999999"
+              :max="archive ? 999999999 : form.until || 999999999"
               placeholder="同读者"
             />
           </label>

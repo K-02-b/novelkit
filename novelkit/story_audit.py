@@ -112,6 +112,18 @@ def audit(items, cards):
     states = defaultdict(list)
     edits = defaultdict(lambda: defaultdict(list))
     repeated = defaultdict(list)
+    # A linked change or closure ends its predecessor for that audience.
+    # Additional citations share the state they prove, not a second claim.
+    successors = {}
+    for change in items:
+        if (
+            change["status"] == "approved"
+            and change.get("target_id")
+            and change.get("operation") != "merge"
+            and not change.get("stale")
+        ):
+            key = change["target_id"], tuple(sorted(change["known_by"]))
+            successors[key] = min(successors.get(key, _LAST), change["revealed"] - 1)
     for item in items:
         if item["status"] == "rejected":
             continue
@@ -126,11 +138,18 @@ def audit(items, cards):
             issues.append(_issue("stale", [key], message))
             continue
 
+        if item.get("operation") in ("merge", "archive"):
+            continue
         viewers = tuple(sorted(item["known_by"]))
         start = item["revealed"]
-        end = item["until"] if item["until"] is not None else _LAST
+        end = min(
+            item["until"] if item["until"] is not None else _LAST,
+            successors.get((key, viewers), _LAST),
+        )
+        if end < start:
+            continue
         value = " ".join(item["value"].split()).rstrip("。")
-        group = (kind, subject, obj)
+        group = (kind, subject, obj, item.get("topic", ""))
         if kind == "alias":
             aliases[obj].append(_Span(start, end, subject, viewers, key))
         elif kind in _STATES:
@@ -155,7 +174,7 @@ def audit(items, cards):
                 f"「{alias}」在同一时期指向不同人物。请核对本书记忆卡和别名的有效章节。"
             )
             issues.append(_issue("alias", ids, message))
-    for (kind, subject, obj), spans in states.items():
+    for (kind, subject, obj, _), spans in states.items():
         if ids := _collisions(spans):
             label = f"{subject}与{obj}" if obj else subject
             message = f"{label}的{_STATES[kind]}有多种描述同时生效。请核对引文，合并或错开章节。"

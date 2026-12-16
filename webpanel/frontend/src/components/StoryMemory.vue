@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, useLoader } from '../api'
 import { finished } from '../jobs'
-import { kindLabels, visibleAt } from '../story'
+import { kindLabels, versionDraft, visibleAt } from '../story'
 import StoryAnalysis from './StoryAnalysis.vue'
 import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
@@ -134,12 +134,19 @@ function change(key) {
   emit('top')
 }
 function edit(item) {
-  editing.value = item || {
-    kind: 'identity',
-    chapter: props.chapter.num,
-    paragraph: 1,
-    revealed: props.chapter.num,
-  }
+  if (item?.parent) editing.value = versionDraft(item.parent, props.chapter?.num)
+  else if (item)
+    editing.value = {
+      ...item,
+      fixed: !!item.target_id || result.value.items.some((i) => i.target_id === item.id),
+    }
+  else
+    editing.value = {
+      kind: 'identity',
+      chapter: props.chapter.num,
+      paragraph: 1,
+      revealed: props.chapter.num,
+    }
   message.value = ''
   error.value = ''
   emit('top')
@@ -444,6 +451,8 @@ function clearHistory() {
               v-for="item in page"
               :key="item.id"
               :batch="!!selected.length"
+              :target="byId.get(item.target_id)"
+              :bounded="view === 'timeline' && !all"
               :item="item"
               :busy="busy"
               @jump="$emit('jump', $event)"
