@@ -49,6 +49,26 @@ def identify(raw):
 
 
 class CoverModel(FakeModel):
+    def do_GET(self):
+        group = self.path.split("/")[1]
+        if (
+            group not in ("text", "art")
+            or self.path != f"/{group}/v1/models"
+            or self.headers.get("Authorization") != "Bearer " + KEYS[group]
+        ):
+            self.send_error(403)
+            return
+        selected = TEXT_MODEL if group == "text" else IMAGE_MODEL
+        self.reply(
+            {
+                "data": [
+                    {"id": "default-" + group},
+                    {"id": selected, "context_length": 131072},
+                    {"id": group + "-new"},
+                ]
+            }
+        )
+
     def do_POST(self):
         group = self.path.split("/")[1]
         valid = (
@@ -393,6 +413,69 @@ def run(page, root, base, model):
     expect(button("生成全书总结")).to_be_enabled()
     assert not errors, errors
     print("PASS summary resumes only the matching plan after a failed job and reload")
+
+    # Refresh the saved standby services in place, independently of book edits.
+    def refresh_models(prefix, group, choice):
+        version = page.request.get(credentials).json()["version"]
+        with page.expect_response(credentials + "/refresh") as event:
+            button("重新拉取" + prefix + "模型列表").click()
+        response = event.value
+        assert response.ok
+        assert response.request.post_data_json == {"id": ids[group], "version": version}
+        assert all(secret not in response.text() for secret in KEYS.values())
+        assert response.json()["status"]["active_id"] == ids["global"]
+        selector = field(prefix + "模型")
+        expect(selector).to_be_enabled()
+        expect(selector).to_have_value(choice)
+        selector.click()
+        expect(
+            studio.locator(f'.combo-option[data-value="{group}-new"]')
+        ).to_be_visible()
+        selector.press("Escape")
+
+    version_before = state()["version"]
+    draft = "只在本页编辑，暂不保存。"
+    field("全书总结").fill(draft)
+    refresh_models("总结", "text", TEXT_MODEL)
+    expect(field("全书总结")).to_have_value(draft)
+    # The new context limit fits both chapters in one call.
+    expect(studio.get_by_text("预计请求 1 次。", exact=False)).to_be_visible()
+    button("封面设计").click()
+    field("美术描述").fill(draft)
+    refresh_models("生图", "art", IMAGE_MODEL)
+    expect(field("美术描述")).to_have_value(draft)
+    expect(studio.get_by_alt_text("original.png")).to_be_visible()
+    expect(studio.get_by_alt_text("genre.png")).to_be_visible()
+    button("选用与修改").click()
+    field("查看封面").select_option(second)
+    studio.locator("summary").filter(has_text="在此图上修改").click()
+    field("修改要求").fill(CHANGE)
+    refresh_models("生图", "art", IMAGE_MODEL)
+    expect(field("查看封面")).to_have_value(second)
+    expect(field("修改要求")).to_have_value(CHANGE)
+
+    # On another device's profile change, require an explicit reload of the draft.
+    external = page.request.post(
+        credentials,
+        data={
+            "action": "activate_profile",
+            "id": ids["global"],
+            "model": "translator",
+            "version": page.request.get(credentials).json()["version"],
+        },
+    )
+    assert external.ok
+    with page.expect_response(credentials + "/refresh") as event:
+        button("重新拉取生图模型列表").click()
+    assert event.value.status == 409
+    expect(button("重新载入")).to_be_visible()
+    expect(field("修改要求")).to_have_value(CHANGE)
+    assert state()["version"] == version_before
+    assert len(model.calls) == start + 6 and len(model.edits) == 2
+    assert not errors, errors
+    print(
+        "PASS refreshing cover models preserves unsaved drafts and recalculates the estimate"
+    )
 
 
 if __name__ == "__main__":

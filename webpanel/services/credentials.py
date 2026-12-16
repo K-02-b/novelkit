@@ -13,13 +13,14 @@ from __future__ import annotations
 import datetime
 import os
 import re
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from novelkit import config, storage, subscriptions
 from novelkit import text as nktext
 
-from . import profiles
+from . import jobs, profiles
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = _PROJECT_ROOT / ".env"
@@ -310,30 +311,30 @@ def _write(original, updates, comment=None):
     }
 
 
-def _model_catalog(client, api_key):
+def _model_response(client):
     # Some compatible gateways return a bare array, which OpenAI's pagination
     # decoder rejects. Read the same SDK request as JSON without a second call.
     models = client.models
     if hasattr(type(models), "with_raw_response"):
-        response = models.with_raw_response.list().http_response.json()
-    else:
-        response = models.list()
-    return profiles.catalog(response, api_key)
+        return models.with_raw_response.list().http_response.json()
+    return models.list()
+
+
+def _model_catalog(client, api_key):
+    return profiles.catalog(_model_response(client), api_key)
 
 
 def _subscription_catalog(protocol, model=None):
     """Discover or verify with the local CLI, outside the configuration lock."""
     try:
-        models, capabilities = profiles.catalog(subscriptions.catalog(protocol), "")
+        catalog = profiles.catalog_info(subscriptions.catalog(protocol), "")
     except subscriptions.Error as exc:
         return {"ok": False, "error": str(exc)}
     except Exception:  # noqa: BLE001 — CLI diagnostics can contain private details
         return {"ok": False, "error": "获取订阅模型失败，请检查本机客户端和登录状态"}
     result = {
         "ok": True,
-        "models": models,
-        "count": len(models),
-        "capabilities": capabilities,
+        **catalog,
         "capabilities_source": profiles.capability_source(protocol, ""),
         "protocol": protocol,
         "base_url": "",
@@ -400,8 +401,6 @@ def verify_model_api(version=None) -> dict[str, Any]:
 
 def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
     """按表单当前输入的协议、地址与密钥拉取可用模型列表（支持保存前自动获取）。"""
-    from novelkit import llm as nkllm
-
     payload = payload or {}
     try:
         target = _snapshot(payload.get("version"), payload.get("id"))
@@ -426,17 +425,22 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
 
-    effective_base = nkllm.resolve_base_url(raw_url, protocol)
+    return _discover_api(protocol, raw_url, secret)
+
+
+def _discover_api(protocol, raw_url, secret):
+    from novelkit import llm as nkllm
 
     try:
-        client = nkllm.create_client(
-            api_key=secret, base_url=effective_base, protocol=protocol, timeout=15.0
-        )
+        effective_base = nkllm.resolve_base_url(raw_url, protocol)
+        with closing(
+            nkllm.create_client(
+                api_key=secret, base_url=effective_base, protocol=protocol, timeout=15.0
+            )
+        ) as client:
+            catalog = profiles.catalog_info(_model_response(client), secret)
     except nkllm.DependencyError as exc:
         return {"ok": False, "error": str(exc)}
-
-    try:
-        models, capabilities = _model_catalog(client, secret)
     except Exception as exc:  # noqa: BLE001 — 不泄露密钥或原始响应体
         code = getattr(exc, "status_code", None)
         if code in (404, 405):
@@ -449,15 +453,77 @@ def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
             "ok": False,
             "error": f"获取模型列表失败：{type(exc).__name__}，请检查接口协议、地址与 API Key",
         }
-    finally:
-        client.close()
-
     return {
         "ok": True,
-        "models": models,
-        "capabilities": capabilities,
+        **catalog,
         "capabilities_source": profiles.capability_source(protocol, effective_base),
         "protocol": protocol,
         "base_url": effective_base,
-        "count": len(models),
     }
+
+
+def _refresh_target(version, group_id):
+    """Called under the shared lock, before and after the provider request."""
+    if jobs.active_job():
+        raise storage.Conflict("有任务正在运行，请等任务结束后再刷新模型列表")
+    original = _read_env()
+    active, groups = _groups(original)
+    if profiles.public(active, groups)["version"] != version:
+        raise storage.Conflict("配置组已更新，请刷新后再试")
+    target = next((group for group in groups if group["id"] == group_id), None)
+    if target is None:
+        raise storage.Conflict("配置组已不存在，请刷新")
+    return original, active, groups, target
+
+
+def refresh_models(payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist only the selected saved profile's catalog, without activating it."""
+    version = payload.get("version")
+    group_id = payload.get("id")
+    prune = payload.get("prune", False)
+    if (
+        set(payload) - {"id", "version", "prune"}
+        or not isinstance(group_id, str)
+        or not group_id.strip()
+        or not isinstance(version, str)
+        or not version
+        or type(prune) is not bool
+    ):
+        return {"ok": False, "error": "请指定已保存的配置组、版本和有效的清理选项"}
+    try:
+        with storage.locked():
+            target = _refresh_target(version, group_id)[3]
+        protocol = target["protocol"]
+        if config.is_subscription(protocol):
+            fetched = _subscription_catalog(protocol)
+        elif target["api_key"]:
+            fetched = _discover_api(protocol, target["base_url"], target["api_key"])
+        else:
+            return {"ok": False, "error": "请先配置本组的 API Key"}
+        if not fetched["ok"]:
+            return fetched
+        if not fetched["models"]:
+            return {"ok": False, "error": "服务未返回有效模型，已保留原列表"}
+
+        with storage.locked():
+            original, active, groups, target = _refresh_target(version, group_id)
+            changes, result = profiles.refresh_list(target, fetched, prune=prune)
+            if result["changed"]:
+                _, comment = profiles.update(
+                    active,
+                    groups,
+                    {
+                        "action": "save_profile",
+                        "version": version,
+                        "id": group_id,
+                        "name": target["name"],
+                        **changes,
+                    },
+                )
+                # A refresh must never rewrite the active API_* environment.
+                updated = _write(original, {}, comment)["status"]
+            else:
+                updated = status()
+            return {"ok": True, **result, "status": updated}
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}

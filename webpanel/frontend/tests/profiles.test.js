@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   modelList,
   mergeDiscovered,
+  refreshNotice,
   inspectEndpoint,
   filterModels,
   highlightParts,
@@ -13,6 +14,31 @@ import {
   connectionFields,
   protocolInfo,
 } from '../src/profiles.js'
+
+test('refresh distinguishes capability backfill from new model IDs and from image support', () => {
+  const note = refreshNotice({ count: 3, changed: true, added: 0, removed: 0, image_info: 2 })
+  assert.match(note, /已更新并保存模型能力/)
+  assert.match(note, /2 个模型标明了是否支持识图或生图/)
+  assert.doesNotMatch(note, /新增|移除/)
+  const ids = refreshNotice({ count: 3, changed: false, image_info: 0 })
+  assert.match(ids, /没有变化/)
+  assert.match(ids, /服务未提供识图或生图标记/)
+})
+
+test('refresh explains partial lists and protected model selections', () => {
+  const note = refreshNotice({
+    count: 2,
+    added: 1,
+    missing: 2,
+    missing_current: true,
+    truncated: true,
+    image_info: 0,
+  })
+  assert.match(note, /新增 1 个/)
+  assert.match(note, /未清理旧模型/)
+  assert.match(note, /已保留原选择/)
+  assert.match(refreshNotice({ count: 1, removed: 2, image_info: 0 }), /移除 2 个/)
+})
 
 test('changing to a subscription clears API credentials and previous model IDs', () => {
   const fields = {

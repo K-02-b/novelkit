@@ -14,7 +14,7 @@ import {
   summaryTransfer,
   usageNotice,
 } from '../cover'
-import { protocolInfo } from '../profiles'
+import { protocolInfo, refreshNotice } from '../profiles'
 import { finished, job, running, startJob } from '../jobs'
 import CoverArt from '../components/CoverArt.vue'
 import CoverGallery from '../components/CoverGallery.vue'
@@ -40,6 +40,7 @@ const current = ref('')
 const notes = ref({})
 const { busy, error, load } = useLoader()
 const posting = ref(false)
+const refreshingId = ref('')
 const conflict = ref('')
 const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== baseline.value)
 const references = computed(() => record.value.assets.filter((asset) => asset.kind !== 'generated'))
@@ -66,7 +67,9 @@ const preview = computed(() => estimate.value || record.value)
 const resumable = computed(() => !!estimate.value?.plan?.completed)
 const estimateFor = (choice, signal) =>
   request(endpoint.value + '?' + new URLSearchParams(choice), { signal })
-watch([record, () => form.value?.settings.summary], async ([data, choice], [previous], cleanup) => {
+// Refreshing the catalog can change token limits without changing the selected model.
+const estimateInputs = [record, () => form.value?.settings.summary, () => credentials.value?.version]
+watch(estimateInputs, async ([data, choice], [previous], cleanup) => {
   estimate.value = null
   if (!data || !canSummarize.value) return
   const saved = data.settings?.summary
@@ -196,6 +199,23 @@ async function write(task) {
 }
 const update = (action, fields) =>
   post(endpoint.value, { action, version: record.value.version, ...fields })
+function refreshModels(id) {
+  if (running.value) return notify('请等当前任务结束后再拉取模型列表。', 'error')
+  write(async () => {
+    refreshingId.value = id
+    try {
+      const result = await post('/api/settings/credentials/refresh', {
+        id,
+        version: credentials.value.version,
+      })
+      // Update the options in place without reloading the book or resetting its draft.
+      credentials.value = result.status
+      notify(refreshNotice(result))
+    } finally {
+      refreshingId.value = ''
+    }
+  })
+}
 function save() {
   write(async () => {
     apply(await update('save', payload()))
@@ -362,6 +382,8 @@ function launch(action, source) {
             kind="summary"
             :groups="groups"
             :disabled="locked"
+            :refreshing-id="refreshingId"
+            @refresh="refreshModels"
           />
           <div v-if="estimate?.plan && !processing" class="stack tight" role="status">
             <strong :class="{ accent: estimate.plan.completed }">{{
@@ -419,6 +441,8 @@ function launch(action, source) {
             :groups="groups"
             :image-count="references.length"
             :disabled="locked"
+            :refreshing-id="refreshingId"
+            @refresh="refreshModels"
           />
           <label>
             <span class="row between"
@@ -454,10 +478,12 @@ function launch(action, source) {
         :selected-id="record.selected_id"
         :busy="locked || running"
         :locked="locked"
+        :refreshing-id="refreshingId"
         v-model:current="current"
         v-model:choice="form.settings.image"
         v-model:notes="notes"
         @select="choose"
+        @refresh="refreshModels"
         @revise="(asset) => launch('generate', asset)"
         @design="stage = 1"
       />

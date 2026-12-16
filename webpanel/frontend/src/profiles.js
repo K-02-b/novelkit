@@ -245,6 +245,32 @@ export function mergeDiscovered(input, current, discovered) {
   return { added, list: [...known].join('\n') }
 }
 
+// The catalog is stored on the panel host. Never report an unchanged ID list
+// as a failed refresh: providers can add image support or change token limits.
+export function refreshNotice(result) {
+  const { count, added, removed, changed, missing, missing_current, truncated, image_info } = result
+  const changes = []
+  if (added) changes.push(`新增 ${added} 个`)
+  if (removed) changes.push(`移除 ${removed} 个`)
+  const summary = changes.length
+    ? changes.join('，') + '，已保存。'
+    : changed
+      ? '已更新并保存模型能力。'
+      : '列表与能力没有变化。'
+  return [
+    `已拉取 ${count} 个模型，` + summary,
+    image_info > 0
+      ? `其中 ${image_info} 个模型标明了是否支持识图或生图。`
+      : '服务未提供识图或生图标记。',
+    truncated
+      ? '列表可能不完整或已达 500 个上限，未清理旧模型。'
+      : missing && `另有 ${missing} 个旧模型本次未列出，已保留。`,
+    missing_current && '服务未列出此组的当前模型，已保留原选择。',
+  ]
+    .filter(Boolean)
+    .join('')
+}
+
 export function filterModels(options, query = '', { filtering = true } = {}) {
   const list = Array.isArray(options) ? options.filter(Boolean) : []
   const keyword = String(query || '').trim()

@@ -866,6 +866,12 @@ def api_credentials_models(handler, match, body, query) -> None:
     _json_response(handler, result, 200 if result.get("ok") else 400)
 
 
+def api_credentials_refresh(handler, match, body, query) -> None:
+    """读取指定已保存配置组的最新模型列表，服务调用期间不占用工作区写锁。"""
+    result = creds_service.refresh_models(body)
+    _json_response(handler, result, 200 if result.get("ok") else 400)
+
+
 def api_styles(handler, match, body, query) -> None:
     root = library.workspace_root()
     if handler.command == "GET":
@@ -1110,6 +1116,7 @@ ROUTES: List[Route] = [
     ("POST", re.compile(r"^/api/settings/credentials$"), api_credentials_save),
     ("POST", re.compile(r"^/api/settings/credentials/verify$"), api_credentials_verify),
     ("POST", re.compile(r"^/api/settings/credentials/models$"), api_credentials_models),
+    ("POST", re.compile(r"^/api/settings/credentials/refresh$"), api_credentials_refresh),
     ("DELETE", re.compile(r"^/api/import/epub/(?P<scan>[a-f0-9]+)$"), api_epub_discard),
     ("POST", re.compile(r"^/api/import/sample$"), api_sample),
     ("POST", re.compile(r"^/api/import/epub/scan$"), api_epub_scan),

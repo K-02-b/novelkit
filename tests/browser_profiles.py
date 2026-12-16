@@ -24,6 +24,14 @@ class ProfileModel(FakeModel):
 
     def do_GET(self):
         group = self.check_group()
+        if group in self.server.catalogs:
+            rows = self.server.catalogs[group]
+            if rows is None:
+                # Provider errors may echo secrets. The browser must not see them.
+                self.send_error(503, KEYS[group])
+            else:
+                self.reply({"object": "list", "data": rows})
+            return
         quick = {"id": group + "-quick", "object": "model"}
         long_model = {"id": group + "-long", "object": "model"}
         if group == "draft":
@@ -37,7 +45,7 @@ class ProfileModel(FakeModel):
                 max_output_tokens=8000,
             )
         else:
-            quick["capabilities"] = {"image_generation": True}
+            quick["capabilities"] = {"vision": True, "image_generation": True}
         # The same ID has different capabilities on the two services.
         shared = {"id": "shared", "image_output": group == "proof"}
         self.reply(
@@ -55,11 +63,17 @@ class ProfileModel(FakeModel):
 def run(page, root, base, model):
     model.RequestHandlerClass = ProfileModel
     model.received = []
+    model.catalogs = {}
     model.draft_context = 128000
     api = base + "/api/settings/credentials"
-    errors = []
+    errors, confirmations = [], []
+
+    def confirm(dialog):
+        confirmations.append(dialog.message)
+        dialog.accept()
+
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.on("dialog", lambda dialog: dialog.accept())
+    page.on("dialog", confirm)
     page.set_default_timeout(8000)
     expect.set_options(timeout=8000)
 
@@ -98,7 +112,9 @@ def run(page, root, base, model):
                 "document.documentElement.scrollWidth <= innerWidth"
             ), width
             assert form.evaluate("el => el.scrollWidth <= el.clientWidth + 1"), width
-            assert form.locator("button:visible").count() <= 2
+            # A standby group also has a delete action inside its advanced settings.
+            limit = 3 if button("删除此配置组").is_visible() else 2
+            assert form.locator("button:visible").count() <= limit
 
     def expand():
         if not label("模型 ID").is_visible():
@@ -116,6 +132,37 @@ def run(page, root, base, model):
         response = page.request.get(api)
         no_keys(response.text())
         assert response.ok
+        return response.json()
+
+    def refresh_saved(group_id, *, prune=False, ok=True):
+        before = status()
+        confirmations.clear()
+        count = len(model.received)
+        with page.expect_response(
+            lambda r: r.url == api + "/refresh" and r.request.method == "POST"
+        ) as event:
+            reload_models.click()
+        response = event.value
+        data = response.request.post_data_json
+        assert set(data) <= {"id", "version", "prune"}
+        assert data["id"] == group_id and data["version"] == before["version"]
+        assert data.get("prune", False) is prune
+        assert len(confirmations) == int(prune)
+        assert len(model.received) == count + 1 and model.received[-1][1]
+        no_keys(response.text())
+        expect(reload_models).to_be_enabled()
+        expect(groups).to_have_value(group_id)
+        expect(button("保存更改")).not_to_be_visible()
+        expect(password).to_have_value("")
+        no_keys(page.content())
+        no_keys(page.evaluate("JSON.stringify([localStorage, sessionStorage])"))
+        assert response.ok == ok and response.json()["ok"] == ok
+        after = status()
+        assert after["active_id"] == before["active_id"]
+        if ok:
+            assert after["version"] == response.json()["status"]["version"]
+        else:
+            assert after == before
         return response.json()
 
     def combo_menu(target_page=page):
@@ -136,7 +183,9 @@ def run(page, root, base, model):
         inp.click()
         menu = combo_menu(target_page)
         expect(menu).to_be_visible()
-        expect(menu.locator(f'[role="option"][data-value="{value}"]')).to_have_count(count)
+        expect(menu.locator(f'[role="option"][data-value="{value}"]')).to_have_count(
+            count
+        )
         inp.press("Escape")
         expect(menu).to_have_count(0)
 
@@ -150,6 +199,7 @@ def run(page, root, base, model):
     groups = label("配置组")
     models = label("当前模型")
     summary = form.locator(".model-capabilities")
+    reload_models = button("重新拉取模型列表")
     expect(form).to_be_visible()
     fill("draft", "原文初译")
     layouts()
@@ -171,20 +221,32 @@ def run(page, root, base, model):
     expect(summary).to_contain_text("模型能力未知")
     # Initial focus shows all models; case-insensitive substring filters and highlights
     models.click()
-    expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
-    expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(1)
-    expect(combo_menu().locator('[data-value="draft-quick"] .combo-meta')).to_have_count(0)
+    expect(
+        combo_menu().locator('[role="option"][data-value="draft-long"]')
+    ).to_have_count(1)
+    expect(
+        combo_menu().locator('[role="option"][data-value="draft-quick"]')
+    ).to_have_count(1)
+    expect(
+        combo_menu().locator('[data-value="draft-quick"] .combo-meta')
+    ).to_have_count(0)
     expect(combo_menu().locator('[data-value="draft-long"] .combo-meta')).to_have_text(
         "可识图 · 不支持生图 · 上下文 128K"
     )
     models.fill("LONG")
-    expect(combo_menu().locator('[role="option"][data-value="draft-long"]')).to_have_count(1)
-    expect(combo_menu().locator('[role="option"][data-value="draft-quick"]')).to_have_count(0)
+    expect(
+        combo_menu().locator('[role="option"][data-value="draft-long"]')
+    ).to_have_count(1)
+    expect(
+        combo_menu().locator('[role="option"][data-value="draft-quick"]')
+    ).to_have_count(0)
     expect(combo_menu().locator("mark")).to_have_text("long")
     # Pick via click and save
     combo_menu().locator('[role="option"][data-value="draft-long"]').click()
     expect(models).to_have_value("draft-long")
-    expect(summary).to_contain_text("图像输入 支持 · 图像输出 不支持 · 上下文 128,000 token")
+    expect(summary).to_contain_text(
+        "图像输入 支持 · 图像输出 不支持 · 上下文 128,000 token"
+    )
     expect(summary).to_contain_text("输入上限 120,000 token · 输出上限 8,000 token")
     submit("保存更改")
     assert model.received == [("/draft/v1/models", True)]
@@ -203,22 +265,37 @@ def run(page, root, base, model):
     expect(summary).to_contain_text("上下文 128,000 token")
     label("API 地址").fill(model_url("proof"))
     expect(summary).to_contain_text("模型能力未知")
+    expect(reload_models).not_to_be_visible()
+    expect(button("刷新模型列表")).to_be_disabled()
     label("API 地址").fill(model_url("draft"))
     expect(summary).to_contain_text("上下文 128,000 token")
     expect(button("保存更改")).not_to_be_visible()
+    form.locator("summary").click()
     model.draft_context = 256000
-    button("刷新模型列表").click()
+    refreshed = refresh_saved(first)
+    assert refreshed["changed"] and refreshed["added"] == refreshed["removed"] == 0
     expect(summary).to_contain_text("上下文 256,000 token")
-    updated = submit("保存更改")["status"]["profiles"][0]
+    updated = refreshed["status"]["profiles"][0]
     assert updated["models"] == saved["models"]
     assert updated["capabilities"]["draft-long"]["context_length"] == 256000
     page.reload()
     expect(summary).to_contain_text("上下文 256,000 token")
-    print("PASS model capability hints, refresh-only changes and reload persistence")
+    assert not refresh_saved(first)["changed"]
+    for invalid in ([], None):
+        model.catalogs["draft"] = invalid
+        refresh_saved(first, ok=False)
+        expect(models).to_have_value("draft-long")
+        expect(summary).to_contain_text("上下文 256,000 token")
+        combo_has("draft-quick")
+    del model.catalogs["draft"]
+    print("PASS saved metadata refresh, no-op, empty and failed catalog isolation")
 
     groups.select_option("")
     fill("proof", "逐章校对")
-    label("更多可选模型").fill("proof-dialogue\nproof-narrative")
+    # Simulate a legacy group whose IDs already match the service exactly but
+    # whose image support was never recorded.
+    extra = label("更多可选模型")
+    extra.fill("proof-long\nshared")
     layouts()
     second = submit("保存并启用")["status"]["active_id"]
     assert second and second != first
@@ -226,11 +303,35 @@ def run(page, root, base, model):
     expect(groups).to_have_value(second)
     expect(models).to_have_value("proof-quick")
     expect(summary).to_contain_text("模型能力未知")
-    combo_has("proof-narrative", 1)
+    combo_has("proof-long")
     combo_has("draft-long", 0)
     expect(password).to_have_value("")
-    expect(form.get_by_role("button")).to_have_count(1)
+    expect(reload_models).to_be_visible()
+    expect(form.get_by_role("button")).to_have_count(2)
     layouts()
+    legacy = status()["profiles"][1]
+    assert not legacy["capabilities"]
+    expect(label("模型 ID")).not_to_be_visible()
+    refreshed = refresh_saved(second)
+    assert refreshed["changed"] and refreshed["added"] == refreshed["removed"] == 0
+    profile = refreshed["status"]["profiles"][1]
+    assert profile["models"] == legacy["models"]
+    assert profile["capabilities"]["proof-quick"]["image_input"] is True
+    assert profile["capabilities"]["proof-quick"]["image_output"] is True
+
+    def expect_image_badges():
+        expect(summary).to_contain_text("图像输入 支持 · 图像输出 支持")
+        models.click()
+        badges = combo_menu().locator('[data-value="proof-quick"] .combo-meta')
+        expect(badges).to_contain_text("可识图")
+        expect(badges).to_contain_text("可生图")
+        models.press("Escape")
+
+    expect_image_badges()
+    page.reload()
+    expect_image_badges()
+    print("PASS image capability backfill with unchanged model IDs and no manual save")
+
     expand()
     label("API 地址").fill(model_url("draft"))
     expect(password).to_have_value("")
@@ -240,8 +341,11 @@ def run(page, root, base, model):
     assert status()["keys"]["API_BASE_URL"]["value"] == model_url("proof")
     submit("验证连接", verify=True)
     assert model.received[-1] == ("/proof/v1/models", True)
-    expect(summary).to_have_text("图像输入 未知 · 图像输出 支持 · 上下文 未知")
+    expect(summary).to_have_text("图像输入 支持 · 图像输出 支持 · 上下文 未知")
+    expand()
+    extra.fill(extra.input_value() + "\nproof-dialogue\nproof-narrative")
     submit("保存更改")
+    combo_has("proof-narrative")
     pick_model("shared")
     expect(summary).to_contain_text("图像输出 支持")
     groups.select_option(first)
@@ -279,7 +383,9 @@ def run(page, root, base, model):
         mobile_models = phone.get_by_label("当前模型", exact=True)
         expect(mobile_groups).to_have_value(first)
         expect(mobile_models).to_have_value("draft-long")
-        expect(phone.locator(".model-capabilities")).to_contain_text("上下文 256,000 token")
+        expect(phone.locator(".model-capabilities")).to_contain_text(
+            "上下文 256,000 token"
+        )
 
         # Save a change to a standby group without switching every other device.
         mobile_groups.select_option(second)
@@ -383,8 +489,40 @@ def run(page, root, base, model):
     )
 
     groups.select_option(second)
-    if not button("删除此配置组").is_visible():
-        expand()
+    # A stale provider catalog must not change the selected model or silently
+    # prune entries. The old catalog and two manual IDs were saved separately.
+    expect(label("模型 ID")).not_to_be_visible()
+    layouts()
+    model.catalogs["proof"] = [
+        {"id": "proof-next", "context_length": 64000},
+        {"id": "shared", "image_output": True},
+    ]
+    before = status()["profiles"][0]
+    refreshed = refresh_saved(second)
+    assert model.received[-1] == ("/proof/v1/models", True)
+    assert refreshed["added"] == 1 and refreshed["removed"] == 0
+    assert refreshed["missing"] == 1 and refreshed["missing_current"]
+    expect(models).to_have_value("proof-quick")
+    combo_has("proof-long")
+    combo_has("proof-next")
+    expand()
+    prune = label("移除服务商未返回的旧模型")
+    expect(prune).not_to_be_checked()
+    prune.check()
+    cleaned = refresh_saved(second, prune=True)
+    assert cleaned["removed"] == 1 and cleaned["missing_current"]
+    assert status()["profiles"][0] == before
+    page.reload()
+    expect(groups).to_have_value(first)
+    groups.select_option(second)
+    expect(models).to_have_value("proof-quick")
+    combo_has("proof-long", 0)
+    for value in ("proof-next", "proof-quick", "proof-narrative", "proof-dialogue"):
+        combo_has(value)
+    assert not errors, errors
+    del model.catalogs["proof"]
+    print("PASS standby refresh and opt-in pruning preserve manual and current models")
+    expand()
     layouts()
     submit("删除此配置组")
     page.reload()
@@ -399,17 +537,25 @@ def run(page, root, base, model):
     label("配置组名称").fill("阿里云测试")
     label("API 地址").fill("https://dashscope.aliyuncs.com/api/v1")
     expect(page.get_by_text("检测到阿里云 DashScope 原生地址")).to_be_visible()
-    page.get_by_text("一键修正为 https://dashscope.aliyuncs.com/compatible-mode/v1").click()
-    expect(label("API 地址")).to_have_value("https://dashscope.aliyuncs.com/compatible-mode/v1")
+    page.get_by_text(
+        "一键修正为 https://dashscope.aliyuncs.com/compatible-mode/v1"
+    ).click()
+    expect(label("API 地址")).to_have_value(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
     expect(label("接口协议")).to_have_value("dashscope")
-    expect(page.get_by_text("POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")).to_be_visible()
+    expect(
+        page.get_by_text(
+            "POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        )
+    ).to_be_visible()
 
     # Auto-fetch models when Base URL + API Key are entered with empty Model ID
     label("接口协议").select_option("openai_chat")
     label("API 地址").fill(model_url("proof"))
     password.fill(KEYS["proof"])
     expect(models).to_have_value("proof-quick")
-    expect(summary).to_have_text("图像输入 未知 · 图像输出 支持 · 上下文 未知")
+    expect(summary).to_have_text("图像输入 支持 · 图像输出 支持 · 上下文 未知")
     combo_has("proof-long", 1)
     combo_has("proof-quick", 1)
     assert model.received[-1] == ("/proof/v1/models", True)
