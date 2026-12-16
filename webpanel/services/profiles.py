@@ -306,12 +306,51 @@ def update(active, groups, payload):
     return current, comment
 
 
-def catalog(response, secret):
-    """Retain only validated IDs and allow-listed primitive capability fields."""
+def _has_more(page):
+    """Never prune against a partial catalog. Don't follow provider-supplied links."""
+    keys = (
+        "has_more",
+        "hasMore",
+        "has_next_page",
+        "hasNextPage",
+        "next",
+        "next_page",
+        "nextPage",
+        "next_cursor",
+        "nextCursor",
+        "next_page_token",
+        "nextPageToken",
+        "truncated",
+    )
+    return any(caps.field(page, key) for key in keys)
+
+
+def catalog_info(response, secret):
+    """Keep only validated IDs and capabilities. Flag paging or discarded rows."""
     data = response
+    truncated = False
+    totals = []
     for _ in range(2):
         if isinstance(data, (list, tuple)):
             break
+        if (
+            caps.field(data, "error")
+            or caps.field(data, "success") is False
+            or caps.field(data, "ok") is False
+            or caps.field(data, "status") in ("error", "failed")
+        ):
+            return {"models": [], "capabilities": {}, "count": 0, "truncated": True}
+        for page in (
+            data,
+            *(caps.field(data, k) for k in ("pagination", "links", "meta", "pageInfo")),
+        ):
+            if not page:
+                continue
+            truncated |= _has_more(page)
+            for field in ("total", "total_count", "totalCount"):
+                total = caps.field(page, field)
+                if type(total) is int:
+                    totals.append(total)
         data = next(
             (
                 v
@@ -327,13 +366,66 @@ def catalog(response, secret):
             try:
                 model = _token(value, 256, "模型 ID")
             except ValueError:
+                truncated = True
                 continue
-            if not model or (secret and secret in model) or model in records:
+            if not model or (secret and secret in model):
+                truncated = True
+                continue
+            if model in records:
                 continue
             records[model] = caps.extract(row)
             if len(records) == MAX_MODELS:
+                # Some adapters stop at the same cap without returning a cursor.
+                truncated = True
                 break
-    return list(records), records
+    return {
+        "models": list(records),
+        "capabilities": records,
+        "count": len(records),
+        "truncated": truncated or max(totals, default=0) > len(records),
+    }
+
+
+def catalog(response, secret):
+    result = catalog_info(response, secret)
+    return result["models"], result["capabilities"]
+
+
+def refresh_list(group, fetched, *, prune):
+    """Preserve user order, manual deployments and the configured model."""
+    current = group["model"] or config.default_model(group["protocol"])
+    models = group["models"]
+    previous = group["capabilities"]
+    incoming = fetched["capabilities"]
+    # Even an all-unknown capability record means the provider listed that ID.
+    # Legacy or manually entered IDs without a record are never auto-removed.
+    missing = previous.keys() - incoming.keys() - {current}
+    added = [model for model in incoming if model not in models]
+    removed = missing if prune else set()
+    truncated = (
+        fetched["truncated"] or len(models) - len(removed) + len(added) > MAX_MODELS
+    )
+    if truncated:
+        removed = set()
+    kept = [model for model in models if model not in removed]
+    added = added[: MAX_MODELS - len(kept)]
+    updated = kept + added
+    metadata = previous | incoming
+    capabilities = {model: metadata[model] for model in updated if model in metadata}
+    changes = {"models": updated, "capabilities": capabilities}
+    return changes, {
+        "changed": updated != models or capabilities != previous,
+        "count": fetched["count"],
+        "image_info": sum(
+            row["image_input"] is not None or row["image_output"] is not None
+            for row in incoming.values()
+        ),
+        "added": len(added),
+        "removed": len(removed),
+        "missing": len(missing) - len(removed),
+        "missing_current": current not in incoming,
+        "truncated": truncated,
+    }
 
 
 def discovered(response, secret):

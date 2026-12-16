@@ -54,6 +54,8 @@ elif args[0] == "usage":
     print(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [{"buckets": buckets}]}}}))
 elif args[0] == "models":
     print("gemini-4-hydrogen-low\ngemini-4-hydrogen-high")
+    if (home / "new-model").is_file():
+        print("gemini-refresh-test")
 else:
     assert "--disable-slash-commands" in args
     assert all(args[args.index(flag) + 1] == "stream-json" for flag in ("--input-format", "--output-format"))
@@ -254,6 +256,16 @@ def run(page, home, root, base, model):
     expect(field("当前模型")).to_have_value(TEXT_MODEL)
     verified = submit("验证连接", "/verify")
     assert TEXT_MODEL in verified["models"] and IMAGE_MODEL in verified["models"]
+    (home / "new-model").touch()
+    refreshed = submit("重新拉取模型列表", "/refresh")
+    assert refreshed["added"] == 1 and refreshed["changed"]
+    assert refreshed["status"]["active_id"] == subscription
+    assert checked(page.request.get(endpoint)) == refreshed["status"]
+    expect(field("当前模型")).to_have_value(TEXT_MODEL)
+    field("当前模型").click()
+    expect(page.locator('[data-value="gemini-refresh-test"]')).to_be_visible()
+    field("当前模型").press("Escape")
+    assert not (home / "models-used.txt").exists()
     assert not model.checks and not model.calls
     print(
         "PASS subscription discovery, save and verification without a provider URL or API key"
@@ -337,6 +349,17 @@ def run(page, home, root, base, model):
     expect(groups).to_have_value(codex)
     expect(field("当前模型")).to_have_value(CODEX_MODEL)
     assert submit("验证连接", "/verify")["models"] == catalog["models"]
+    request_log = home / "requests"
+    previous = len(request_log.read_text().splitlines())
+    refreshed = submit("重新拉取模型列表", "/refresh")
+    assert not refreshed["changed"] and refreshed["status"] == status
+    methods = [
+        json.loads(line)["method"]
+        for line in request_log.read_text().splitlines()[previous:]
+    ]
+    assert methods.count("model/list") == 2 and "thread/start" not in methods
+    expect(groups).to_have_value(codex)
+    expect(field("当前模型")).to_have_value(CODEX_MODEL)
     for group, expected in (
         (subscription, TEXT_MODEL),
         (codex, CODEX_MODEL),

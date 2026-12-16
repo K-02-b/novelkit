@@ -11,8 +11,9 @@ const props = defineProps({
   selectedId: String,
   busy: Boolean,
   locked: Boolean,
+  refreshingId: String,
 })
-const emit = defineEmits(['select', 'revise', 'design'])
+const emit = defineEmits(['select', 'revise', 'design', 'refresh'])
 const current = defineModel('current', { type: String, required: true })
 const choice = defineModel('choice', { type: Object, required: true })
 const notes = defineModel('notes', { type: Object, required: true })
@@ -119,6 +120,8 @@ function name(asset) {
           :groups="groups"
           :image-count="count"
           :disabled="busy"
+          :refreshing-id="refreshingId"
+          @refresh="emit('refresh', $event)"
         />
         <label
           >修改要求

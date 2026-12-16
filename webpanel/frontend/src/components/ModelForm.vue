@@ -10,6 +10,7 @@ import {
   inspectEndpoint,
   modelList,
   mergeDiscovered,
+  refreshNotice,
   capabilityRecords,
   capabilitiesChanged,
   capabilitySummary,
@@ -34,6 +35,7 @@ const form = reactive({
 const pending = ref('')
 const discovering = ref(false)
 const discoverNote = ref('')
+const prune = ref(false)
 const feedback = ref('')
 const conflict = ref(false)
 const syncError = ref(false)
@@ -101,6 +103,11 @@ const changed = computed(() => {
     capabilitiesDirty.value
   )
 })
+const savedCatalog = computed(() => configured.value && !changed.value && !conflict.value)
+const refreshing = computed(() => pending.value === 'refresh')
+watch(savedCatalog, (ready) => {
+  if (!ready) prune.value = false
+})
 const submitLabel = computed(() => {
   if (active.value) return configured.value ? '保存更改' : '保存模型配置'
   if (!changed.value && configured.value) return '启用此配置组'
@@ -125,6 +132,7 @@ function resetDiscovery() {
 }
 function edit(id) {
   resetDiscovery()
+  prune.value = false
   selected.value = id
   activate.value = true
   const saved = profile.value
@@ -221,8 +229,41 @@ function applySuggestion() {
   if (suggestion) form.base_url = suggestion
   if (suggestedProtocol) form.protocol = suggestedProtocol
 }
-// All discovery paths have the same provenance and update semantics. A
-// cancelled request must not write into a different group, even at the same URL.
+// A saved group is refreshed in place. No credentials, connection overrides
+// or pending drafts are sent. In particular a standby group stays on screen.
+async function refreshSaved() {
+  if (pending.value || !savedCatalog.value) return
+  const id = selected.value
+  const remove = prune.value && details.value?.open
+  if (
+    remove &&
+    !confirm(
+      '从「' +
+        profile.value.name +
+        '」移除服务商曾列出、本次未返回的模型？当前模型会保留。使用已移除模型的作品需要重新选模型。',
+    )
+  )
+    return
+  cancelProbe()
+  feedback.value = ''
+  pending.value = 'refresh'
+  try {
+    const data = await post(endpoint + '/refresh', {
+      id,
+      version: status.value.version,
+      ...(remove && { prune: true }),
+    })
+    apply(data.status, id)
+    discoverNote.value = refreshNotice(data)
+  } catch (e) {
+    fail(e)
+  } finally {
+    pending.value = ''
+  }
+}
+
+// Discovery for an unsaved connection and connection checks only preview
+// results. Cancelled requests must never write into another group's draft.
 async function fetchModels(mode = 'manual') {
   if (pending.value || conflict.value || !canDiscover.value) return
   const verify = mode === 'verify'
@@ -253,6 +294,10 @@ async function fetchModels(mode = 'manual') {
       return
     }
     const ids = data.models || []
+    if (!ids.length) {
+      discoverNote.value = '服务未返回有效模型，已保留原列表和模型能力。'
+      return
+    }
     // Prefer an account model over the starter ID when a new subscription
     // does not actually list that ID. Never replace a saved or manual choice.
     const useCatalog =
@@ -277,10 +322,9 @@ async function fetchModels(mode = 'manual') {
         feedback.value = note + '保存更改后才会写入配置组。'
       }
     } else {
-      discoverNote.value = ids.length
-        ? `已获取 ${ids.length} 个模型（新增 ${added} 个）。` +
-          (capabilitiesDirty.value ? '保存后将更新模型能力。' : '')
-        : data.message || '未获取到可用模型，请手动输入模型 ID。'
+      discoverNote.value =
+        `已获取 ${ids.length} 个模型（新增 ${added} 个）。` +
+        (added || capabilitiesDirty.value ? '保存后生效。' : '')
     }
   } catch (e) {
     if (controller.signal.aborted) return
@@ -397,8 +441,23 @@ function drop() {
             <option value="" :disabled="status.profiles.length >= 50">＋ 新建配置组</option>
           </select>
         </label>
-        <label v-if="configured || models.length"
-          >当前模型
+        <div v-if="configured || models.length" class="catalog-picker stack tight">
+          <div class="row between wrap tight">
+            <span>当前模型</span>
+            <button
+              v-if="savedCatalog"
+              type="button"
+              class="inline catalog-refresh"
+              aria-label="重新拉取模型列表"
+              :aria-busy="refreshing"
+              :disabled="!!pending"
+              title="从此配置组重新获取模型及能力并自动保存"
+              @click="refreshSaved"
+            >
+              <RefreshCw :size="15" :class="{ spin: refreshing }" />
+              {{ refreshing ? '正在拉取…' : '重新拉取模型列表' }}
+            </button>
+          </div>
           <ModelCombobox
             aria-label="当前模型"
             v-model="form.model"
@@ -408,10 +467,13 @@ function drop() {
             :placeholder="defaultModel || '输入关键字搜索或填写模型 ID'"
             :disabled="!!pending"
           />
-        </label>
+        </div>
       </div>
-      <p v-if="!subscription && (configured || models.length)" class="model-capabilities quiet">
+      <p v-if="configured || models.length" class="model-capabilities quiet">
         {{ capabilitySummary(capabilities[form.model || defaultModel]) }}
+      </p>
+      <p v-if="configured && discoverNote" class="quiet catalog-note" role="status">
+        {{ discoverNote }}
       </p>
       <p v-if="subscription" class="quiet">
         {{ activeProtocol.label }} 使用面板所在机器的登录状态。请用运行面板的同一用户执行
@@ -421,7 +483,12 @@ function drop() {
         {{ active && !newAddress ? '服务地址' : '启用后将使用' }} · {{ activeProtocol.label }} ·
         {{ endpointPreview.normalized || form.base_url || defaultUrl }}
       </p>
-      <details :key="selected + '-' + configured" ref="details" :open="!configured">
+      <details
+        :key="selected + '-' + configured"
+        ref="details"
+        :open="!configured"
+        @toggle="!$event.target.open && (prune = false)"
+      >
         <summary>连接与模型列表</summary>
         <div class="stack">
           <label
@@ -507,7 +574,17 @@ function drop() {
               commit-on-input
             />
           </label>
-          <div v-if="subscription || active || changed || !configured" class="row wrap tight">
+          <div v-if="savedCatalog" class="stack tight">
+            <label class="check">
+              <input v-model="prune" type="checkbox" aria-label="移除服务商未返回的旧模型" />
+              移除服务商未返回的旧模型
+            </label>
+            <small
+              >默认保留旧模型。勾选后，点上方「重新拉取模型列表」时可清理旧模型。当前模型和仅手填的 ID
+              会保留。</small
+            >
+          </div>
+          <div v-else-if="!conflict" class="row wrap tight">
             <button
               type="button"
               class="small"
@@ -521,7 +598,7 @@ function drop() {
             <span v-if="subscription" class="quiet">刷新会检查登录状态，不消耗订阅额度。</span>
             <span v-else class="quiet">填写地址与 Key 后将自动拉取，也可随时手动刷新</span>
           </div>
-          <p v-if="discoverNote" class="quiet" role="status">{{ discoverNote }}</p>
+          <p v-if="!configured && discoverNote" class="quiet" role="status">{{ discoverNote }}</p>
           <label
             >更多可选模型
             <textarea
@@ -552,7 +629,7 @@ function drop() {
       </label>
       <div v-if="!conflict" class="row wrap">
         <button v-if="!active || changed || !configured" type="submit" class="primary">
-          <Save />{{ pending && pending !== 'verify' ? '处理中…' : submitLabel }}
+          <Save />{{ pending && !refreshing ? '处理中…' : submitLabel }}
         </button>
         <template v-if="active && configured && !changed">
           <button type="button" @click="fetchModels('verify')">
@@ -581,11 +658,21 @@ function drop() {
   display: flex;
   gap: 14px;
   flex-wrap: wrap;
+  align-items: flex-end;
 }
-.group-pickers label {
-  flex: 1 1 200px;
+.group-pickers > * {
+  flex: 1 1 220px;
   min-width: 0;
 }
+.catalog-picker {
+  font-weight: 500;
+}
+button.catalog-refresh {
+  font-size: 13px;
+  min-height: 32px;
+  margin-block: -5px;
+}
+.catalog-note,
 .model-capabilities {
   margin: 0;
   font-variant-numeric: tabular-nums;

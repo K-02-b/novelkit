@@ -4,7 +4,14 @@ import ModelCombobox from './ModelCombobox.vue'
 import { initialChoice, modelStatus } from '../cover'
 import { protocolInfo } from '../profiles'
 
-const props = defineProps({ groups: Array, kind: String, imageCount: Number, disabled: Boolean })
+const props = defineProps({
+  groups: Array,
+  kind: String,
+  imageCount: Number,
+  disabled: Boolean,
+  refreshingId: String,
+})
+const emit = defineEmits(['refresh'])
 const choice = defineModel({ type: Object, required: true })
 const image = computed(() => props.kind === 'image')
 const label = computed(() => (image.value ? '生图' : '总结'))
@@ -43,8 +50,11 @@ function pick(id) {
           :capabilities="group?.capabilities"
           :model-value="choice.model"
           :allow-custom="false"
-          :disabled="disabled || !group?.models.length"
+          :disabled="disabled || !group"
+          :refreshable="!!group"
+          :refreshing="refreshingId === group?.id"
           placeholder="搜索已保存的模型"
+          @refresh="emit('refresh', group.id)"
           @update:model-value="choice = { ...choice, model: $event }"
         />
       </div>

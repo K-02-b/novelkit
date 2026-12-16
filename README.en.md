@@ -81,7 +81,9 @@ Glossary updates guide future requests. They leave existing prose untouched. **�
 
 ### Model profiles
 
-Under **设置 → 模型 API**, select **配置组 → ＋ 新建配置组** to save a provider URL, key, model list and selected model together. Switch the group and confirm activation to apply it across books. Expand **连接与模型列表** to edit the connection or list. Verification can discover additional model IDs for review. The server stores credentials in plaintext in `.env` and may retain the previous copy in `.env.bak`. Protect both files.
+Under **设置 → 模型服务**, select **配置组 → ＋ 新建配置组** to save a provider URL, key, model list and selected model together. Switch the group and confirm activation to apply it across books. Expand **连接与模型列表** to edit the connection or list. The server stores credentials in plaintext in `.env` and may retain the previous copy in `.env.bak`. Protect both files.
+
+To refresh a saved group, select it and click **重新拉取模型列表** next to **当前模型**. NovelKit automatically saves updated image input, image output and context limits even when the IDs stay the same. The active group and selected model stay unchanged. If the provider returns only IDs, capabilities remain unknown.
 
 Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配置组) from your phone and computer. All devices share the active profile. Clear **保存后立即在所有设备上启用** to save a standby profile without switching. The settings page checks for changes when you return and every 15 seconds while visible. If another device saves changes while you edit, your draft stays on screen until you confirm a reload.
 

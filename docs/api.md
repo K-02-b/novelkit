@@ -224,9 +224,14 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET / POST | `/api/settings/credentials` | 读取配置状态，或保存、启用、删除配置组。也可更新 `API_KEY`、`API_BASE_URL`、`API_MODEL`、`API_PROTOCOL`。接口不返回密钥原值 |
 | POST | `/api/settings/credentials/verify` | 用已启用的配置请求模型列表 |
 | POST | `/api/settings/credentials/models` | 按协议发现模型。API 组使用地址和密钥，已保存的组可传 `id`、`version` 并沿用同一地址的密钥 |
+| POST | `/api/settings/credentials/refresh` | 重新拉取并保存指定组的模型列表与能力。只接受已保存组的 `id`、配置 `version` 和可选布尔值 `prune` |
 | GET / POST | `/api/tools` | 列出外部工具，或用 `id` 和 `url` 更新目标地址 |
 
 模型列表同时返回 ID 数组 `models`、按模型 ID 索引的 `capabilities` 和来源标识 `capabilities_source`。每个模型记录 `image_input`、`image_output`、`text_input`、`text_output`、`context_length`、`max_input_tokens` 和 `max_output_tokens`，未知为 `null`。通过 `action: "save_profile"` 保存配置组时一并提交上述三项和配置版本 `version`。切换服务地址或协议后应重新请求。
+
+调用 `/refresh` 时，服务器使用该组保存的连接或本机订阅。默认保留旧 ID，更新本次列出的模型能力，并保留当前模型和启用组。指定 `prune: true` 可移除此前有服务记录、本次未列出的非当前模型。检测到分页、不完整结果或达到 500 个模型上限时跳过清理。拉取失败或没有有效模型时保留原配置。配置版本冲突或有任务运行时返回 409。
+
+刷新成功后，`status` 包含最新配置状态和版本。`count` 是本次拉取的有效 ID 数，`image_info` 是明确提供图像输入或输出信息的模型数，包含明确不支持的模型。`added`、`removed` 和 `missing` 分别统计新增、移除和保留的未列出旧模型（当前模型单独用 `missing_current` 表示）。`changed` 表示列表或能力发生变化，`truncated` 表示结果可能不完整。
 
 [agy 和 Codex 订阅](subscriptions.md) 使用面板主机上的官方 CLI 登录。向 `/api/settings/credentials/models` 提交 `{"protocol":"agy"}` 或 `{"protocol":"codex"}` 即可发现模型。保存组时沿用对应的 `protocol`，省略 `base_url` 和 `api_key`。CLI 路径由部署环境指定。`configured` 和 `all_set` 仅反映配置状态。
 

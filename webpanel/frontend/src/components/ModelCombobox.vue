@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { Check } from '@lucide/vue'
+import { Check, RefreshCw } from '@lucide/vue'
 import { filterModels, highlightParts, capabilitySummary } from '../profiles'
 
 const props = defineProps({
@@ -11,10 +11,17 @@ const props = defineProps({
   ariaLabel: { type: String, default: '当前模型' },
   disabled: { type: Boolean, default: false },
   maxlength: { type: [Number, String], default: 256 },
+  refreshable: Boolean,
+  refreshing: Boolean,
   allowCustom: { type: Boolean, default: true },
   commitOnInput: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'refresh'])
+const refreshTitle = computed(() => '重新拉取' + props.ariaLabel + '列表')
+function refresh() {
+  closeMenu()
+  emit('refresh')
+}
 
 const rootRef = ref(null)
 const inputRef = ref(null)
@@ -243,6 +250,19 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
         >
       </span>
     </div>
+    <button
+      v-if="refreshable"
+      type="button"
+      class="icon combo-refresh"
+      :title="refreshTitle"
+      :aria-label="refreshTitle"
+      :aria-busy="refreshing"
+      :disabled="disabled || refreshing"
+      @mousedown.prevent
+      @click="refresh"
+    >
+      <RefreshCw :class="{ spin: refreshing }" />
+    </button>
     <div
       v-if="open"
       :id="listboxId"
@@ -302,10 +322,18 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
 <style scoped>
 .model-combo {
   position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
   width: 100%;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+button.combo-refresh {
+  height: 40px;
+  width: 40px;
+  color: var(--accent);
 }
 .combo-control {
   position: relative;
