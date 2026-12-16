@@ -168,6 +168,163 @@ class ModelProfiles(unittest.TestCase):
         )
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_protocols_normalization_adapters_and_discover_models(self):
+        import httpx
+        from novelkit import llm
+
+        # 1) URL normalization across all 4 protocols
+        self.assertEqual(
+            llm.resolve_base_url("https://dashscope.aliyuncs.com/api/v1", "dashscope"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+        self.assertEqual(
+            llm.resolve_base_url("https://dashscope.aliyuncs.com", "dashscope"),
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+        self.assertEqual(
+            llm.endpoint_preview("https://api.openai.com/v1", "openai_responses")["chat_url"],
+            "https://api.openai.com/v1/responses",
+        )
+        self.assertEqual(
+            llm.endpoint_preview("https://api.anthropic.com", "anthropic_messages")["chat_url"],
+            "https://api.anthropic.com/v1/messages",
+        )
+
+        # 2) Save & switch profile protocol cleanly in .env (API_PROTOCOL)
+        saved = self.change(
+            id="",
+            name="百炼组",
+            protocol="dashscope",
+            base_url="https://dashscope.aliyuncs.com/api/v1",
+            model="qwen-plus",
+            models=["qwen-plus"],
+            api_key="new-secret",
+            activate=True,
+        )
+        ds_id = saved["active_id"]
+        self.assertEqual(config.get_protocol(), "dashscope")
+        self.assertEqual(saved["profiles"][1]["protocol"], "dashscope")
+        self.change("activate_profile", id="default")
+        self.assertEqual(config.get_protocol(), "openai_chat")
+        self.change("activate_profile", id=ds_id)
+        self.assertEqual(config.get_protocol(), "dashscope")
+
+        # 3) Responses API & Anthropic Messages protocol adapters (chat + models)
+        seen = []
+
+        def mock_handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.method, str(request.url), dict(request.headers)))
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "m-1"}, {"id": "m-2"}]})
+            if request.url.path.endswith("/responses"):
+                body = json.loads(request.content.decode())
+                self.assertEqual(body["instructions"], "Be brief.")
+                return httpx.Response(
+                    200,
+                    json={
+                        "output_text": '{"ok": true}',
+                        "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                    },
+                )
+            if request.url.path.endswith("/messages"):
+                body = json.loads(request.content.decode())
+                self.assertEqual(body["system"], "Be brief.")
+                self.assertEqual(request.headers.get("x-api-key"), "anth-key")
+                self.assertEqual(request.headers.get("anthropic-version"), "2023-06-01")
+                return httpx.Response(
+                    200,
+                    json={
+                        "content": [
+                            {"type": "thinking", "thinking": "step 1"},
+                            {"type": "text", "text": "translated"},
+                        ],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 12, "output_tokens": 8},
+                    },
+                )
+            return httpx.Response(404)
+
+        resp_client = llm._ProtocolSyncClient(
+            "openai_responses", "resp-key", "https://api.openai.com/v1", timeout=5.0
+        )
+        resp_client._http = httpx.Client(
+            transport=httpx.MockTransport(mock_handler),
+            headers={"Authorization": "Bearer resp-key"},
+        )
+        out_r = resp_client.chat.completions.create(
+            model="gpt-5",
+            messages=[
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi"},
+            ],
+            response_format={"type": "json_object"},
+        )
+        self.assertEqual(out_r.choices[0].message.content, '{"ok": true}')
+        self.assertEqual(out_r.usage.total_tokens, 15)
+        self.assertEqual(profiles.discovered(resp_client.models.list(), "resp-key"), ["m-1", "m-2"])
+        resp_client.close()
+
+        anth_client = llm._ProtocolSyncClient(
+            "anthropic_messages", "anth-key", "https://api.anthropic.com", timeout=5.0
+        )
+        anth_client._http = httpx.Client(
+            transport=httpx.MockTransport(mock_handler),
+            headers={"x-api-key": "anth-key", "anthropic-version": "2023-06-01"},
+        )
+        out_a = anth_client.chat.completions.create(
+            model="claude-sonnet-4",
+            messages=[
+                {"role": "system", "content": "Be brief."},
+                {"role": "user", "content": "Hi"},
+            ],
+        )
+        self.assertEqual(out_a.choices[0].message.content, "translated")
+        self.assertEqual(out_a.choices[0].message.reasoning_content, "step 1")
+        self.assertEqual(profiles.discovered(anth_client.models.list(), "anth-key"), ["m-1", "m-2"])
+        anth_client.close()
+
+        # 4) discover_models: unsaved key, saved key same-host reuse, host-change rejection, and 404 hint
+        with patch("novelkit.llm.create_client") as create:
+            create.return_value.models.list.return_value = {
+                "data": [{"id": "qwen-max"}, {"id": "unsaved-secret"}]
+            }
+            res = credentials.discover_models(
+                {
+                    "protocol": "dashscope",
+                    "base_url": "https://dashscope.aliyuncs.com/api/v1",
+                    "api_key": "unsaved-secret",
+                }
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["models"], ["qwen-max"])
+            self.assertNotIn("unsaved-secret", json.dumps(res))
+            self.assertEqual(
+                create.call_args.kwargs["base_url"],
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            )
+            # Reusing saved key on a DIFFERENT host must be rejected
+            rejected = credentials.discover_models(
+                {
+                    "id": ds_id,
+                    "protocol": "openai_chat",
+                    "base_url": "https://evil.example/v1",
+                    "api_key": "",
+                }
+            )
+            self.assertFalse(rejected["ok"])
+            # 404 on /models returns friendly unsupported message without leaking key
+            create.return_value.models.list.side_effect = llm.ProtocolHTTPError(404, "Not Found")
+            not_supported = credentials.discover_models(
+                {
+                    "protocol": "openai_chat",
+                    "base_url": "https://custom.example/v1",
+                    "api_key": "unsaved-secret",
+                }
+            )
+            self.assertFalse(not_supported["ok"])
+            self.assertTrue(not_supported.get("unsupported"))
+            self.assertNotIn("unsaved-secret", json.dumps(not_supported))
+
 
 if __name__ == "__main__":
     unittest.main()

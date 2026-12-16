@@ -19,7 +19,9 @@ import json
 import random
 import re
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from . import config
 
@@ -73,6 +75,330 @@ class DependencyError(NovelKitError):
     """缺少第三方依赖。"""
 
 
+class ProtocolHTTPError(NovelKitError):
+    """非 OpenAI SDK 协议（Responses / Anthropic）的 HTTP 响应异常。"""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(f"HTTP {status_code}: {message}")
+        self.status_code = status_code
+
+
+def normalize_protocol(protocol: Optional[str] = None) -> str:
+    raw = (protocol or config.get_protocol() or config.DEFAULT_PROTOCOL).strip().lower()
+    if raw in config.VALID_PROTOCOLS:
+        return raw
+    raise ValueError(f"不支持的模型接口协议: {protocol}")
+
+
+def resolve_base_url(base_url: Optional[str], protocol: str = "openai_chat") -> str:
+    """按协议规范化 Base URL（支持阿里云 DashScope 自动转到 /compatible-mode/v1）。"""
+    proto = normalize_protocol(protocol)
+    raw = (base_url or "").strip()
+    if not raw:
+        raw = (
+            "https://api.anthropic.com"
+            if proto == "anthropic_messages"
+            else "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            if proto == "dashscope"
+            else config.get_base_url()
+        )
+    if "://" not in raw:
+        raw = "https://" + raw
+    parsed = urlsplit(raw)
+    path = parsed.path.rstrip("/")
+    low_path = path.lower()
+
+    if proto == "dashscope":
+        for suffix in ("/chat/completions", "/models", "/responses"):
+            if low_path.endswith(suffix):
+                path = path[: -len(suffix)]
+                low_path = path.lower()
+        if not low_path or low_path == "/api/v1" or low_path.startswith("/api/v1/"):
+            path = "/compatible-mode/v1"
+        elif low_path == "/compatible-mode":
+            path = "/compatible-mode/v1"
+    elif proto == "openai_chat":
+        for suffix in ("/chat/completions", "/models"):
+            if low_path.endswith(suffix):
+                path = path[: -len(suffix)]
+                low_path = path.lower()
+    elif proto == "openai_responses":
+        for suffix in ("/responses", "/models"):
+            if low_path.endswith(suffix):
+                path = path[: -len(suffix)]
+                low_path = path.lower()
+    elif proto == "anthropic_messages":
+        for suffix in ("/messages", "/models"):
+            if low_path.endswith(suffix):
+                path = path[: -len(suffix)]
+                low_path = path.lower()
+        if not low_path:
+            path = "/v1"
+
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
+
+
+def endpoint_preview(base_url: Optional[str], protocol: str = "openai_chat") -> Dict[str, str]:
+    proto = normalize_protocol(protocol)
+    effective = resolve_base_url(base_url, proto)
+    if proto == "openai_responses":
+        return {
+            "protocol": proto,
+            "base_url": effective,
+            "chat_url": f"{effective}/responses",
+            "models_url": f"{effective}/models",
+        }
+    if proto == "anthropic_messages":
+        return {
+            "protocol": proto,
+            "base_url": effective,
+            "chat_url": f"{effective}/messages",
+            "models_url": f"{effective}/models",
+        }
+    return {
+        "protocol": proto,
+        "base_url": effective,
+        "chat_url": f"{effective}/chat/completions",
+        "models_url": f"{effective}/models",
+    }
+
+
+def _build_usage(prompt_tokens: int = 0, completion_tokens: int = 0, total_tokens: int = 0):
+    total = total_tokens or (prompt_tokens + completion_tokens)
+    return SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total,
+    )
+
+
+def _build_chat_response(
+    content: str,
+    *,
+    reasoning: str = "",
+    finish_reason: str = "stop",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0,
+):
+    message = SimpleNamespace(content=content, reasoning_content=reasoning or None)
+    choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+    return SimpleNamespace(
+        choices=[choice],
+        usage=_build_usage(prompt_tokens, completion_tokens, total_tokens),
+    )
+
+
+def _responses_payload(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    messages = kwargs.get("messages") or []
+    instructions = []
+    inputs = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        if role == "system":
+            instructions.append(text)
+        else:
+            inputs.append({"role": role, "content": text})
+    payload: Dict[str, Any] = {
+        "model": kwargs["model"],
+        "input": inputs if inputs else "",
+    }
+    if instructions:
+        payload["instructions"] = "\n\n".join(instructions)
+    if kwargs.get("temperature") is not None:
+        payload["temperature"] = kwargs["temperature"]
+    if kwargs.get("top_p") is not None:
+        payload["top_p"] = kwargs["top_p"]
+    if kwargs.get("max_tokens") is not None:
+        payload["max_output_tokens"] = kwargs["max_tokens"]
+    rf = kwargs.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") == "json_object":
+        payload["text"] = {"format": {"type": "json_object"}}
+    return payload
+
+
+def _parse_responses_body(data: Dict[str, Any]):
+    text_parts = []
+    reasoning_parts = []
+    if isinstance(data.get("output_text"), str) and data["output_text"]:
+        text_parts.append(data["output_text"])
+    else:
+        for item in data.get("output") or []:
+            if not isinstance(item, dict):
+                continue
+            itype = item.get("type")
+            if itype == "reasoning":
+                for s in item.get("summary") or []:
+                    if isinstance(s, dict) and s.get("text"):
+                        reasoning_parts.append(str(s["text"]))
+            for block in item.get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") in ("output_text", "text") and block.get("text"):
+                    text_parts.append(str(block["text"]))
+    usage = data.get("usage") or {}
+    finish = "length" if data.get("incomplete_details") else "stop"
+    return _build_chat_response(
+        "".join(text_parts),
+        reasoning="\n".join(reasoning_parts),
+        finish_reason=finish,
+        prompt_tokens=int(usage.get("input_tokens") or 0),
+        completion_tokens=int(usage.get("output_tokens") or 0),
+        total_tokens=int(usage.get("total_tokens") or 0),
+    )
+
+
+def _anthropic_payload(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    messages = kwargs.get("messages") or []
+    systems = []
+    conv = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content")
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+        if role == "system":
+            systems.append(text)
+        else:
+            conv.append({"role": "assistant" if role == "assistant" else "user", "content": text})
+    payload: Dict[str, Any] = {
+        "model": kwargs["model"],
+        "max_tokens": int(kwargs.get("max_tokens") or 8192),
+        "messages": conv or [{"role": "user", "content": ""}],
+    }
+    if systems:
+        payload["system"] = "\n\n".join(systems)
+    if kwargs.get("temperature") is not None:
+        payload["temperature"] = kwargs["temperature"]
+    if kwargs.get("top_p") is not None:
+        payload["top_p"] = kwargs["top_p"]
+    return payload
+
+
+def _parse_anthropic_body(data: Dict[str, Any]):
+    text_parts = []
+    reasoning_parts = []
+    for block in data.get("content") or []:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text" and block.get("text"):
+            text_parts.append(str(block["text"]))
+        elif btype == "thinking" and block.get("thinking"):
+            reasoning_parts.append(str(block["thinking"]))
+    usage = data.get("usage") or {}
+    stop_reason = data.get("stop_reason") or "stop"
+    finish = "length" if stop_reason == "max_tokens" else "stop"
+    return _build_chat_response(
+        "".join(text_parts),
+        reasoning="\n".join(reasoning_parts),
+        finish_reason=finish,
+        prompt_tokens=int(usage.get("input_tokens") or 0),
+        completion_tokens=int(usage.get("output_tokens") or 0),
+    )
+
+
+def _raise_for_http(resp) -> None:
+    if resp.status_code < 400:
+        return
+    try:
+        body = resp.json()
+        err = body.get("error")
+        msg = err.get("message") if isinstance(err, dict) else str(err or body)
+    except Exception:
+        msg = (resp.text or "")[:300]
+    raise ProtocolHTTPError(resp.status_code, str(msg or resp.reason_phrase or "Request failed"))
+
+
+class _ProtocolSyncClient:
+    """Sync adapter implementing OpenAI-compatible .chat.completions.create / .models.list / .close."""
+
+    def __init__(self, protocol: str, api_key: str, base_url: str, timeout: float):
+        import httpx
+
+        self.protocol = protocol
+        self.base_url = resolve_base_url(base_url, protocol)
+        headers = (
+            {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            if protocol == "anthropic_messages"
+            else {
+                "Authorization": f"Bearer {api_key}",
+                "content-type": "application/json",
+            }
+        )
+        self._http = httpx.Client(timeout=timeout, headers=headers)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create_chat))
+        self.models = SimpleNamespace(list=self._list_models)
+
+    def _create_chat(self, **kwargs):
+        if self.protocol == "anthropic_messages":
+            resp = self._http.post(f"{self.base_url}/messages", json=_anthropic_payload(kwargs))
+            _raise_for_http(resp)
+            return _parse_anthropic_body(resp.json())
+        resp = self._http.post(f"{self.base_url}/responses", json=_responses_payload(kwargs))
+        _raise_for_http(resp)
+        return _parse_responses_body(resp.json())
+
+    def _list_models(self):
+        resp = self._http.get(f"{self.base_url}/models")
+        _raise_for_http(resp)
+        return resp.json()
+
+    def close(self):
+        self._http.close()
+
+
+class _ProtocolAsyncClient:
+    """Async adapter implementing OpenAI-compatible .chat.completions.create / .models.list / .close."""
+
+    def __init__(self, protocol: str, api_key: str, base_url: str, timeout: float):
+        import httpx
+
+        self.protocol = protocol
+        self.base_url = resolve_base_url(base_url, protocol)
+        headers = (
+            {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            }
+            if protocol == "anthropic_messages"
+            else {
+                "Authorization": f"Bearer {api_key}",
+                "content-type": "application/json",
+            }
+        )
+        self._http = httpx.AsyncClient(timeout=timeout, headers=headers)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create_chat))
+        self.models = SimpleNamespace(list=self._list_models)
+
+    async def _create_chat(self, **kwargs):
+        if self.protocol == "anthropic_messages":
+            resp = await self._http.post(
+                f"{self.base_url}/messages", json=_anthropic_payload(kwargs)
+            )
+            _raise_for_http(resp)
+            return _parse_anthropic_body(resp.json())
+        resp = await self._http.post(
+            f"{self.base_url}/responses", json=_responses_payload(kwargs)
+        )
+        _raise_for_http(resp)
+        return _parse_responses_body(resp.json())
+
+    async def _list_models(self):
+        resp = await self._http.get(f"{self.base_url}/models")
+        _raise_for_http(resp)
+        return resp.json()
+
+    async def close(self):
+        await self._http.aclose()
+
+
 # --------------------------------------------------------------------------
 # 客户端
 # --------------------------------------------------------------------------
@@ -91,6 +417,7 @@ def create_client(
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
     *,
+    protocol: Optional[str] = None,
     timeout: float = 300.0,
     max_retries: int = 0,
 ):
@@ -100,10 +427,15 @@ def create_client(
     nohup 后台任务永久卡死；max_retries 交给本模块自己的退避逻辑，
     因此这里固定为 0，避免两层重试互相叠加。
     """
+    proto = normalize_protocol(protocol)
+    key = api_key or config.get_api_key()
+    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if proto in ("openai_responses", "anthropic_messages"):
+        return _ProtocolSyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()
     return openai.OpenAI(
-        api_key=api_key or config.get_api_key(),
-        base_url=base_url or config.get_base_url(),
+        api_key=key,
+        base_url=effective_url,
         timeout=timeout,
         max_retries=max_retries,
     )
@@ -113,13 +445,19 @@ def create_async_client(
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
     *,
+    protocol: Optional[str] = None,
     timeout: float = 300.0,
     max_retries: int = 0,
 ):
+    proto = normalize_protocol(protocol)
+    key = api_key or config.get_api_key()
+    effective_url = resolve_base_url(base_url or config.get_base_url(), proto)
+    if proto in ("openai_responses", "anthropic_messages"):
+        return _ProtocolAsyncClient(proto, key, effective_url, timeout=timeout)
     openai = _import_openai()
     return openai.AsyncOpenAI(
-        api_key=api_key or config.get_api_key(),
-        base_url=base_url or config.get_base_url(),
+        api_key=key,
+        base_url=effective_url,
         timeout=timeout,
         max_retries=max_retries,
     )

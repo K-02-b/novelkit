@@ -1,8 +1,14 @@
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
-import { KeyRound, Save, Plug, Check } from '@lucide/vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { KeyRound, Save, Plug, Check, RefreshCw } from '@lucide/vue'
 import { post, request, notify, useLoader } from '../api'
-import { modelList, mergeDiscovered } from '../profiles'
+import {
+  PROTOCOLS,
+  protocolInfo,
+  inspectEndpoint,
+  modelList,
+  mergeDiscovered,
+} from '../profiles'
 import LoadingState from './LoadingState.vue'
 
 const props = defineProps({ embedded: Boolean })
@@ -11,23 +17,44 @@ const endpoint = '/api/settings/credentials'
 const { busy, error, load } = useLoader()
 const status = ref(null)
 const selected = ref('')
-const form = reactive({ name: '', base_url: '', model: '', models: '', api_key: '' })
+const form = reactive({
+  name: '',
+  protocol: 'openai_chat',
+  base_url: '',
+  model: '',
+  models: '',
+  api_key: '',
+})
 const pending = ref('')
+const discovering = ref(false)
+const discoverNote = ref('')
 const feedback = ref('')
 const conflict = ref(false)
 const syncError = ref(false)
 const activate = ref(true)
 const details = ref(null)
+let autoFetchTimer = null
+let lastAutoFetchKey = ''
+
 const profile = computed(() => status.value?.profiles.find((group) => group.id === selected.value))
 const active = computed(() => selected.value === status.value?.active_id)
 const configured = computed(() => !!profile.value?.configured)
 const defaultModel = computed(() => status.value?.keys.API_MODEL.default || '')
 const defaultUrl = computed(() => status.value?.keys.API_BASE_URL.default || '')
+const activeProtocol = computed(() => protocolInfo(form.protocol))
+const endpointPreview = computed(() =>
+  inspectEndpoint(form.base_url, form.protocol, defaultUrl.value),
+)
 const newAddress = computed(
   () =>
     configured.value &&
     (form.base_url || defaultUrl.value).replace(/\/+$/, '') !==
       (profile.value.base_url || defaultUrl.value).replace(/\/+$/, ''),
+)
+const canDiscover = computed(
+  () =>
+    endpointPreview.value.valid &&
+    (Boolean(form.api_key.trim()) || (configured.value && !newAddress.value)),
 )
 const models = computed(() => modelList(form.models, form.model))
 const choices = computed(() => models.value.filter((id) => form.model || id !== defaultModel.value))
@@ -36,6 +63,7 @@ const changed = computed(() => {
   return (
     !!form.api_key.trim() ||
     form.name !== (saved?.name ?? '') ||
+    form.protocol !== (saved?.protocol ?? 'openai_chat') ||
     form.base_url !== (saved?.base_url ?? '') ||
     form.model !== (saved?.model ?? '') ||
     form.models !== (saved?.models ?? []).join('\n')
@@ -46,16 +74,24 @@ const submitLabel = computed(() => {
   if (!changed.value && configured.value) return '启用此配置组'
   return activate.value ? '保存并启用' : '仅保存配置组'
 })
+function cancelAutoFetch() {
+  clearTimeout(autoFetchTimer)
+  autoFetchTimer = null
+}
 function edit(id) {
+  cancelAutoFetch()
   selected.value = id
   activate.value = true
   const saved = profile.value
   form.name = saved?.name ?? ''
+  form.protocol = saved?.protocol ?? 'openai_chat'
   form.base_url = saved?.base_url ?? ''
   form.model = saved?.model ?? ''
   form.models = (saved?.models ?? []).join('\n')
   form.api_key = ''
   feedback.value = ''
+  discoverNote.value = ''
+  lastAutoFetchKey = ''
   conflict.value = false
 }
 function apply(data, id = data.active_id) {
@@ -111,6 +147,7 @@ function allow() {
 }
 defineExpose({ allow })
 onBeforeUnmount(() => {
+  cancelAutoFetch()
   clearInterval(timer)
   window.removeEventListener('focus', sync)
   window.removeEventListener('online', sync)
@@ -131,7 +168,56 @@ function fail(e) {
   // A running job also returns 409. Only require a reload if the version changed.
   if (e.status === 409) queueMicrotask(sync)
 }
+function applySuggestion() {
+  const { suggestion, suggestedProtocol } = endpointPreview.value
+  if (suggestion) form.base_url = suggestion
+  if (suggestedProtocol) form.protocol = suggestedProtocol
+}
+async function fetchModels(auto = false) {
+  if (discovering.value || pending.value || !canDiscover.value) return
+  discovering.value = true
+  discoverNote.value = auto ? '正在自动获取可用模型列表…' : '正在刷新模型列表…'
+  try {
+    const data = await post(endpoint + '/models', {
+      id: selected.value,
+      version: status.value?.version,
+      protocol: form.protocol,
+      base_url: form.base_url,
+      api_key: form.api_key.trim(),
+    })
+    const discoveredList = data.models || []
+    const { added, list } = mergeDiscovered(form.models, form.model, discoveredList)
+    if (added) form.models = list
+    if (!form.model && discoveredList.length) form.model = discoveredList[0]
+    discoverNote.value = discoveredList.length
+      ? `已获取 ${discoveredList.length} 个模型（新增 ${added} 个），可在下拉框或输入框选择。`
+      : '接口返回空模型列表，请手动输入模型 ID。'
+  } catch (e) {
+    discoverNote.value = e.message || '获取模型列表失败，请手动输入模型 ID。'
+  } finally {
+    discovering.value = false
+  }
+}
+watch(
+  [() => form.base_url, () => form.api_key, () => form.protocol],
+  () => {
+    cancelAutoFetch()
+    if (pending.value || discovering.value) return
+    if (form.model.trim() || form.models.trim()) return
+    if (!form.base_url.trim() || !endpointPreview.value.valid) return
+    const hasSecret = form.api_key.trim().length >= 6 || (configured.value && !newAddress.value)
+    if (!hasSecret) return
+    const key = `${selected.value}|${form.protocol}|${form.base_url.trim()}|${form.api_key.trim().length}`
+    if (key === lastAutoFetchKey) return
+    autoFetchTimer = setTimeout(() => {
+      if (pending.value || discovering.value || form.model.trim() || form.models.trim()) return
+      lastAutoFetchKey = key
+      fetchModels(true)
+    }, 750)
+  },
+)
 async function write(change) {
+  cancelAutoFetch()
   if (pending.value || conflict.value) return
   pending.value = change.action
   feedback.value = ''
@@ -155,8 +241,14 @@ async function write(change) {
   }
 }
 function save() {
+  cancelAutoFetch()
   if (active.value && !changed.value && configured.value) return
   if (!changed.value && configured.value) return write({ action: 'activate_profile' })
+  if (!endpointPreview.value.valid && form.base_url.trim()) {
+    details.value.open = true
+    feedback.value = endpointPreview.value.warning
+    return
+  }
   if ((!configured.value || newAddress.value) && !form.api_key.trim()) {
     details.value.open = true
     feedback.value = '请填写这个服务的 API Key。'
@@ -170,6 +262,7 @@ function save() {
   write({
     action: 'save_profile',
     name: form.name,
+    protocol: form.protocol,
     base_url: form.base_url,
     model: form.model,
     models: models.value,
@@ -182,6 +275,7 @@ function drop() {
   write({ action: 'delete_profile' })
 }
 async function verify() {
+  cancelAutoFetch()
   if (pending.value || changed.value || !active.value || !configured.value) return
   pending.value = 'verify'
   feedback.value = ''
@@ -232,7 +326,7 @@ async function verify() {
             <option value="" :disabled="status.profiles.length >= 50">＋ 新建配置组</option>
           </select>
         </label>
-        <label v-if="configured"
+        <label v-if="configured || models.length"
           >当前模型
           <select aria-label="当前模型" v-model="form.model">
             <option v-if="!form.model" value="">{{ defaultModel }}</option>
@@ -243,7 +337,8 @@ async function verify() {
         </label>
       </div>
       <p v-if="configured" class="quiet">
-        {{ active && !newAddress ? '服务地址' : '启用后将使用' }} · {{ form.base_url || defaultUrl }}
+        {{ active && !newAddress ? '服务地址' : '启用后将使用' }} · {{ activeProtocol.label }} ·
+        {{ endpointPreview.normalized || form.base_url || defaultUrl }}
       </p>
       <details :key="selected + '-' + configured" ref="details" :open="!configured">
         <summary>连接与模型列表</summary>
@@ -259,16 +354,39 @@ async function verify() {
             />
           </label>
           <label
+            >接口协议 / 请求方式
+            <select aria-label="接口协议" v-model="form.protocol">
+              <option v-for="p in PROTOCOLS" :key="p.id" :value="p.id">
+                {{ p.label }}
+              </option>
+            </select>
+          </label>
+          <p class="quiet">{{ activeProtocol.hint }}</p>
+          <label
             >API 地址
             <input
-              type="url"
+              type="text"
               autocomplete="off"
               spellcheck="false"
               maxlength="2048"
               v-model.trim="form.base_url"
-              :placeholder="defaultUrl"
+              :placeholder="activeProtocol.placeholder || defaultUrl"
             />
           </label>
+          <div v-if="endpointPreview.chatUrl" class="endpoint-preview quiet">
+            <div>实际对话接口：<code>POST {{ endpointPreview.chatUrl }}</code></div>
+            <div>模型列表接口：<code>GET {{ endpointPreview.modelsUrl }}</code></div>
+          </div>
+          <p v-if="endpointPreview.warning" class="warn">
+            {{ endpointPreview.warning }}
+            <a
+              v-if="endpointPreview.suggestion"
+              href="#"
+              class="text-link"
+              @click.prevent="applySuggestion"
+              >一键修正为 {{ endpointPreview.suggestion }}</a
+            >
+          </p>
           <label
             >API Key
             <input
@@ -287,11 +405,29 @@ async function verify() {
             <input
               autocomplete="off"
               spellcheck="false"
+              list="novelkit-model-suggestions"
               v-model.trim="form.model"
               maxlength="256"
               :placeholder="defaultModel"
             />
           </label>
+          <datalist id="novelkit-model-suggestions">
+            <option v-for="id in models" :key="id" :value="id" />
+          </datalist>
+          <div v-if="active || changed || !configured" class="row wrap tight">
+            <button
+              type="button"
+              class="small"
+              :disabled="discovering || !canDiscover"
+              @click="fetchModels(false)"
+            >
+              <RefreshCw :class="{ spin: discovering }" />{{
+                discovering ? '获取模型列表中…' : '刷新模型列表'
+              }}
+            </button>
+            <span class="quiet">填写地址与 Key 后将自动拉取，也可随时手动刷新</span>
+          </div>
+          <p v-if="discoverNote" class="quiet" role="status">{{ discoverNote }}</p>
           <label
             >更多可选模型
             <textarea
@@ -299,7 +435,7 @@ async function verify() {
               rows="3"
               spellcheck="false"
               autocomplete="off"
-              placeholder="每行一个模型 ID，也可保存后验证连接，读取服务提供的模型"
+              placeholder="每行一个模型 ID，可自动拉取或手动补充"
             />
           </label>
           <p class="quiet">
@@ -348,6 +484,17 @@ async function verify() {
 .group-pickers label {
   flex: 1 1 200px;
   min-width: 0;
+}
+.endpoint-preview {
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.endpoint-preview code {
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 .model-config details {
   border-block: 1px solid var(--line);

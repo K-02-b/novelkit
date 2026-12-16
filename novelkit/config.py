@@ -32,14 +32,22 @@ WORK_PROMPT_FILENAME = "prompt.txt"
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 
 # 默认走 DeepSeek 官方接口。任何 OpenAI 兼容服务都可以用：
-# 在 .env 里设置 API_BASE_URL / API_MODEL 即可覆盖这两个内置默认值。
+# 在 .env 里设置 API_BASE_URL / API_MODEL / API_PROTOCOL 即可覆盖内置默认值。
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-flash"
+DEFAULT_PROTOCOL = "openai_chat"
+VALID_PROTOCOLS = (
+    "openai_chat",
+    "openai_responses",
+    "anthropic_messages",
+    "dashscope",
+)
 
-# .env 里的键名：面板「模型配置」写这三个，命令行与面板都读同一份配置
+# .env 里的键名：面板「模型配置」写这些键，命令行与面板都读同一份配置
 ENV_API_KEY = "API_KEY"
 ENV_BASE_URL = "API_BASE_URL"
 ENV_MODEL = "API_MODEL"
+ENV_PROTOCOL = "API_PROTOCOL"
 
 _ENV_LOADED = False
 
@@ -116,6 +124,15 @@ def get_base_url(default: Optional[str] = None) -> str:
 def get_model(default: Optional[str] = None) -> str:
     """模型 ID：.env 的 API_MODEL 优先，其次内置默认。"""
     return (get_env(ENV_MODEL) or "").strip() or (default or DEFAULT_MODEL)
+
+
+def get_protocol(default: Optional[str] = None) -> str:
+    """模型接口协议：.env 的 API_PROTOCOL 优先，其次默认 openai_chat。"""
+    raw = (get_env(ENV_PROTOCOL) or "").strip().lower()
+    if raw in VALID_PROTOCOLS:
+        return raw
+    fallback = (default or DEFAULT_PROTOCOL).strip().lower()
+    return fallback if fallback in VALID_PROTOCOLS else DEFAULT_PROTOCOL
 
 
 def get_env(name: str, default: Optional[str] = None) -> Optional[str]:

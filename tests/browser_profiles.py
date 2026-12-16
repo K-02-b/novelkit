@@ -292,6 +292,26 @@ def run(page, root, base, model):
     expect(groups.locator(f'option[value="{second}"]')).to_have_count(0)
     expect(models).to_have_value("draft-long")
     assert [p["id"] for p in status()["profiles"]] == [first]
+
+    # Verify protocol guidance, DashScope URL normalization fix, and auto model discovery before save
+    groups.select_option("")
+    expand()
+    label("配置组名称").fill("阿里云测试")
+    label("API 地址").fill("https://dashscope.aliyuncs.com/api/v1")
+    expect(page.get_by_text("检测到阿里云 DashScope 原生地址")).to_be_visible()
+    page.get_by_text("一键修正为 https://dashscope.aliyuncs.com/compatible-mode/v1").click()
+    expect(label("API 地址")).to_have_value("https://dashscope.aliyuncs.com/compatible-mode/v1")
+    expect(label("接口协议")).to_have_value("dashscope")
+    expect(page.get_by_text("POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")).to_be_visible()
+
+    # Auto-fetch models when Base URL + API Key are entered with empty Model ID
+    label("接口协议").select_option("openai_chat")
+    label("API 地址").fill(model_url("proof"))
+    password.fill(KEYS["proof"])
+    expect(models.locator("option[value=proof-long]")).to_have_count(1)
+    expect(models.locator("option[value=proof-quick]")).to_have_count(1)
+    assert model.received[-1] == ("/proof/v1/models", True)
+
     assert not errors, errors
     print(
         "PASS real translation subprocess uses selected model and key, deletion leaves active profile intact"

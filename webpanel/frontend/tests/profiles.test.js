@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelList, mergeDiscovered } from '../src/profiles.js'
+import { modelList, mergeDiscovered, inspectEndpoint } from '../src/profiles.js'
 
 test('manual models retain the selected deployment and case-sensitive IDs', () => {
   assert.deepEqual(modelList('draft\r\n  DRAFT \n\n draft\nproof', 'proof'), ['proof', 'draft', 'DRAFT'])
@@ -22,4 +22,29 @@ test('discovery cannot evict existing models when the group reaches capacity', (
   const { list, added } = mergeDiscovered('manual', 'custom', ids)
   assert.equal(added, 498)
   assert.deepEqual(list.split('\n'), ['custom', 'manual', ...ids.slice(0, 498)])
+})
+
+test('inspectEndpoint previews endpoints and suggests fixes for DashScope / bare hosts / multi-protocol', () => {
+  const bare = inspectEndpoint('dashscope.aliyuncs.com', 'openai_chat')
+  assert.equal(bare.valid, false)
+  assert.equal(bare.suggestion, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(bare.suggestedProtocol, 'dashscope')
+
+  const dsNative = inspectEndpoint('https://dashscope.aliyuncs.com/api/v1', 'openai_chat')
+  assert.equal(dsNative.valid, true)
+  assert.ok(dsNative.warning.includes('compatible-mode/v1'))
+  assert.equal(dsNative.suggestion, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+
+  const dsMode = inspectEndpoint('https://dashscope.aliyuncs.com/api/v1', 'dashscope')
+  assert.equal(dsMode.valid, true)
+  assert.equal(dsMode.chatUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions')
+  assert.equal(dsMode.modelsUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1/models')
+
+  const resp = inspectEndpoint('https://api.openai.com/v1', 'openai_responses')
+  assert.equal(resp.chatUrl, 'https://api.openai.com/v1/responses')
+  assert.equal(resp.modelsUrl, 'https://api.openai.com/v1/models')
+
+  const anth = inspectEndpoint('https://api.anthropic.com', 'anthropic_messages')
+  assert.equal(anth.chatUrl, 'https://api.anthropic.com/v1/messages')
+  assert.equal(anth.modelsUrl, 'https://api.anthropic.com/v1/models')
 })

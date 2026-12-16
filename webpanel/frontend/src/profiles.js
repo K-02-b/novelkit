@@ -1,4 +1,180 @@
 // Keep the service order. A custom deployment ID need not appear in /models.
+export const PROTOCOLS = [
+  {
+    id: 'openai_chat',
+    label: 'OpenAI 兼容（Chat Completions，推荐）',
+    hint: '填写服务商提供的 OpenAI 兼容地址（如 https://.../compatible-mode/v1 或 https://api.deepseek.com/v1），不要填裸域名 API Host。',
+    placeholder: 'https://api.deepseek.com',
+  },
+  {
+    id: 'openai_responses',
+    label: 'OpenAI Responses API',
+    hint: '使用新版 /responses 接口与 /models 列表接口，适用于 OpenAI 及兼容 Responses 协议的网关。',
+    placeholder: 'https://api.openai.com/v1',
+  },
+  {
+    id: 'anthropic_messages',
+    label: 'Anthropic Messages',
+    hint: '使用 x-api-key 请求头与 /v1/messages（及 /v1/models），填写如 https://api.anthropic.com。',
+    placeholder: 'https://api.anthropic.com',
+  },
+  {
+    id: 'dashscope',
+    label: '阿里云 DashScope / MaaS',
+    hint: '支持填 compatible-mode/v1、/api/v1 或阿里云域名，自动规范化到对应的兼容接口端点。',
+    placeholder: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  },
+]
+
+export function protocolInfo(id) {
+  return PROTOCOLS.find((p) => p.id === id) || PROTOCOLS[0]
+}
+
+export function inspectEndpoint(rawUrl, protocol = 'openai_chat', defaultUrl = 'https://api.deepseek.com') {
+  const proto = PROTOCOLS.some((p) => p.id === protocol) ? protocol : 'openai_chat'
+  const trimmed = String(rawUrl || '').trim()
+  const fallback =
+    proto === 'anthropic_messages'
+      ? 'https://api.anthropic.com'
+      : proto === 'dashscope'
+        ? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+        : defaultUrl || 'https://api.deepseek.com'
+  const candidate = trimmed || fallback
+  const missingScheme = Boolean(trimmed) && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+  const parseTarget = missingScheme ? 'https://' + candidate : candidate
+
+  let parsed
+  try {
+    parsed = new URL(parseTarget)
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      chatUrl: '',
+      modelsUrl: '',
+      warning: 'API 地址格式无效，请使用完整的 https://... 地址。',
+      suggestion: '',
+      suggestedProtocol: '',
+    }
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.search || parsed.hash) {
+    return {
+      valid: false,
+      normalized: '',
+      chatUrl: '',
+      modelsUrl: '',
+      warning: '请使用完整的 HTTP(S) 地址，不含凭据、查询参数或片段。',
+      suggestion: '',
+      suggestedProtocol: '',
+    }
+  }
+
+  let path = parsed.pathname.replace(/\/+$/, '')
+  const lowPath = path.toLowerCase()
+  const host = parsed.hostname.toLowerCase()
+  const isDashscopeHost = host.includes('dashscope') || host.endsWith('.aliyuncs.com')
+
+  let warning = ''
+  let suggestion = ''
+  let suggestedProtocol = ''
+
+  if (proto === 'dashscope') {
+    path = path.replace(/\/(?:chat\/completions|models|responses)$/i, '')
+    if (!path || /^\/api\/v1(?:\/|$)/i.test(path) || /^\/compatible-mode$/i.test(path)) {
+      path = '/compatible-mode/v1'
+    }
+    const normalized = `${parsed.origin}${path}`
+    if (missingScheme) {
+      warning = '检测到缺少 https:// 协议头，建议一键补全为标准阿里云兼容地址。'
+      suggestion = normalized
+    } else if (/^\/api\/v1(?:\/|$)/i.test(lowPath) || !lowPath) {
+      warning = '已按阿里云 DashScope 规则自动映射到 OpenAI 兼容端点（/compatible-mode/v1），也可点击下方按钮直接写回输入框。'
+      suggestion = normalized
+    }
+    return {
+      valid: !missingScheme,
+      normalized,
+      chatUrl: `${normalized}/chat/completions`,
+      modelsUrl: `${normalized}/models`,
+      warning,
+      suggestion,
+      suggestedProtocol,
+    }
+  }
+
+  if (proto === 'openai_chat') {
+    const stripped = path.replace(/\/(?:chat\/completions|models)$/i, '')
+    const base = `${parsed.origin}${stripped}`
+    if (missingScheme) {
+      const targetPath = isDashscopeHost && (!stripped || /^\/api\/v1(?:\/|$)/i.test(stripped))
+        ? '/compatible-mode/v1'
+        : stripped || '/v1'
+      warning = '请填写完整的 https:// 地址，不要只填裸域名 API Host。'
+      suggestion = `${parsed.origin}${targetPath}`
+      if (isDashscopeHost) suggestedProtocol = 'dashscope'
+    } else if (isDashscopeHost && (!stripped || /^\/api\/v1(?:\/|$)/i.test(stripped))) {
+      warning =
+        '检测到阿里云 DashScope 原生地址或裸 Host：OpenAI 兼容模式应选择 compatible-mode/v1（或切换协议为「阿里云 DashScope / MaaS」）。'
+      suggestion = `${parsed.origin}/compatible-mode/v1`
+      suggestedProtocol = 'dashscope'
+    } else if (/\/(?:chat\/completions|models)$/i.test(path)) {
+      warning = 'API 地址只需填到路径前缀（如 .../v1），无需包含 /chat/completions 或 /models。'
+      suggestion = base
+    }
+    return {
+      valid: !missingScheme,
+      normalized: base,
+      chatUrl: `${base}/chat/completions`,
+      modelsUrl: `${base}/models`,
+      warning,
+      suggestion,
+      suggestedProtocol,
+    }
+  }
+
+  if (proto === 'openai_responses') {
+    const stripped = path.replace(/\/(?:responses|models)$/i, '')
+    const base = `${parsed.origin}${stripped}`
+    if (missingScheme) {
+      warning = '请补全 https:// 协议头。'
+      suggestion = `${parsed.origin}${stripped || '/v1'}`
+    } else if (/\/(?:responses|models)$/i.test(path)) {
+      warning = 'API 地址只需填到前缀（如 .../v1），无需包含 /responses 或 /models。'
+      suggestion = base
+    }
+    return {
+      valid: !missingScheme,
+      normalized: base,
+      chatUrl: `${base}/responses`,
+      modelsUrl: `${base}/models`,
+      warning,
+      suggestion,
+      suggestedProtocol,
+    }
+  }
+
+  // anthropic_messages
+  let stripped = path.replace(/\/(?:messages|models)$/i, '')
+  if (!stripped) stripped = '/v1'
+  const base = `${parsed.origin}${stripped}`
+  if (missingScheme) {
+    warning = '请补全 https:// 协议头。'
+    suggestion = parsed.origin
+  } else if (/\/(?:messages|models)$/i.test(path)) {
+    warning = 'Anthropic 地址只需填到域名或 /v1，无需包含 /messages。'
+    suggestion = base
+  }
+  return {
+    valid: !missingScheme,
+    normalized: base,
+    chatUrl: `${base}/messages`,
+    modelsUrl: `${base}/models`,
+    warning,
+    suggestion,
+    suggestedProtocol,
+  }
+}
+
 export function modelList(input, current = '') {
   const lines = [current, ...input.split('\n')]
   return [...new Set(lines.map((s) => s.trim()).filter(Boolean))]

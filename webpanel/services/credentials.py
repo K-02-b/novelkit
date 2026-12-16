@@ -27,26 +27,32 @@ ENV_PATH = _PROJECT_ROOT / ".env"
 API_KEY = "API_KEY"
 API_BASE_URL = "API_BASE_URL"
 API_MODEL = "API_MODEL"
+API_PROTOCOL = "API_PROTOCOL"
 
 REQUIRED_KEYS: dict[str, str] = {
     API_KEY: "翻译模型 API Key",
 }
 
 # 可选项：留空就用内置默认，因此**不影响** all_set 的判定。
-# 面板「模型配置」写这三个键，命令行与面板读同一份 .env。
+# 面板「模型配置」写这些键，命令行与面板读同一份 .env。
 OPTIONAL_KEYS: dict[str, str] = {
     API_BASE_URL: "模型 API 地址（留空则用内置默认）",
     API_MODEL: "模型 ID（留空则用内置默认）",
+    API_PROTOCOL: "模型接口协议（留空则默认 openai_chat）",
 }
 
 # 这些键的值**可以公开回显**（不是密钥）：面板要把当前设置显示出来供修改。
-PLAINTEXT_KEYS = {API_BASE_URL, API_MODEL}
+PLAINTEXT_KEYS = {API_BASE_URL, API_MODEL, API_PROTOCOL}
 
 
 def _optional_default(key: str) -> str:
     from novelkit import config as nkconfig
 
-    return nkconfig.DEFAULT_BASE_URL if key == API_BASE_URL else nkconfig.DEFAULT_MODEL
+    if key == API_BASE_URL:
+        return nkconfig.DEFAULT_BASE_URL
+    if key == API_PROTOCOL:
+        return nkconfig.DEFAULT_PROTOCOL
+    return nkconfig.DEFAULT_MODEL
 
 
 def _read_env() -> str:
@@ -76,6 +82,7 @@ def _groups(text):
             ("base_url", API_BASE_URL),
             ("model", API_MODEL),
             ("api_key", API_KEY),
+            ("protocol", API_PROTOCOL),
         )
     }
     return profiles.read(text, current)
@@ -148,6 +155,7 @@ def save(payload: dict[str, Any]) -> dict[str, Any]:
                 API_KEY: group["api_key"],
                 API_BASE_URL: group["base_url"],
                 API_MODEL: group["model"],
+                API_PROTOCOL: group["protocol"],
             },
             comment,
         )
@@ -265,9 +273,12 @@ def verify_model_api(version=None) -> dict[str, Any]:
             return {"ok": False, "error": ".env 里还没有配置 API_KEY"}
         base_url = nkconfig.get_base_url()
         model = nkconfig.get_model()
+        protocol = nkconfig.get_protocol()
 
     try:
-        client = nkllm.create_client(api_key=api_key, base_url=base_url, timeout=30.0)
+        client = nkllm.create_client(
+            api_key=api_key, base_url=base_url, protocol=protocol, timeout=30.0
+        )
     except nkllm.DependencyError as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -275,9 +286,16 @@ def verify_model_api(version=None) -> dict[str, Any]:
         # 只发一个最小请求：能列出模型信息就说明地址与 Key 都能用。
         models = profiles.discovered(client.models.list(), api_key)
     except Exception as exc:  # noqa: BLE001 — 网络/鉴权/额度错误都归一成一句提示
+        code = getattr(exc, "status_code", None)
+        if code in (404, 405):
+            return {
+                "ok": False,
+                "unsupported": True,
+                "error": "该服务未开放模型列表接口（HTTP 404/405），可直接在下方手动输入模型 ID，不影响正常保存与调用",
+            }
         return {
             "ok": False,
-            "error": f"调用失败：{type(exc).__name__}，请检查地址和密钥",
+            "error": f"调用失败：{type(exc).__name__}，请检查接口协议、地址和密钥",
         }
     finally:
         client.close()
@@ -287,5 +305,86 @@ def verify_model_api(version=None) -> dict[str, Any]:
         "message": f"模型服务可达（{model}）",
         "model": model,
         "base_url": base_url,
+        "protocol": protocol,
         "models": models,
+    }
+
+
+def discover_models(payload: dict[str, Any]) -> dict[str, Any]:
+    """按表单当前输入的协议、地址与密钥拉取可用模型列表（支持保存前自动获取）。"""
+    from novelkit import config as nkconfig
+    from novelkit import llm as nkllm
+
+    payload = payload or {}
+    try:
+        protocol = profiles._protocol(payload.get("protocol"))
+        raw_url = profiles._url(payload.get("base_url", ""))
+        secret = (
+            profiles._field(payload.get("api_key", ""), 4096, "API Key")
+            .removeprefix("API_KEY=")
+            .strip()
+        )
+        if secret:
+            secret = profiles._token(secret, 4096, "API Key")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    if not secret:
+        group_id = str(payload.get("id") or "").strip()
+        with storage.locked():
+            if payload.get("version") is not None and status().get("version") != payload.get(
+                "version"
+            ):
+                raise storage.Conflict("配置组已更新，请刷新后再试")
+            active, groups = _groups(_read_env())
+            target = next((g for g in groups if g["id"] == (group_id or active)), None)
+            if not target or not target.get("api_key"):
+                return {"ok": False, "error": "请先填写 API Key 再获取模型列表"}
+            try:
+                secret = profiles.retained_key(target, raw_url)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+
+    effective_base = nkllm.resolve_base_url(
+        raw_url
+        or (
+            "https://api.anthropic.com"
+            if protocol == "anthropic_messages"
+            else "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            if protocol == "dashscope"
+            else nkconfig.DEFAULT_BASE_URL
+        ),
+        protocol,
+    )
+
+    try:
+        client = nkllm.create_client(
+            api_key=secret, base_url=effective_base, protocol=protocol, timeout=15.0
+        )
+    except nkllm.DependencyError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    try:
+        models = profiles.discovered(client.models.list(), secret)
+    except Exception as exc:  # noqa: BLE001 — 不泄露密钥或原始响应体
+        code = getattr(exc, "status_code", None)
+        if code in (404, 405):
+            return {
+                "ok": False,
+                "unsupported": True,
+                "error": "该服务未开放模型列表接口，可直接在下方手动输入模型 ID（不影响保存）",
+            }
+        return {
+            "ok": False,
+            "error": f"获取模型列表失败：{type(exc).__name__}，请检查接口协议、地址与 API Key",
+        }
+    finally:
+        client.close()
+
+    return {
+        "ok": True,
+        "models": models,
+        "protocol": protocol,
+        "base_url": effective_base,
+        "count": len(models),
     }
