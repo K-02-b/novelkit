@@ -38,7 +38,7 @@ def response(_, __, system, user, **kwargs):
     }
 
 
-class AutoReview(Workspace):
+class ReviewCase(Workspace):
     def add(self, *rows):
         ids = []
         story.add_drafts(self.work, rows, inserted_ids=ids)
@@ -77,6 +77,8 @@ class AutoReview(Workspace):
                 self.work, object(), "review-model", mode=mode, **kwargs
             )
 
+
+class AutoReview(ReviewCase):
     def test_legacy_preview_read_only_manual_no_model_or_migration(self):
         self.assertEqual(story_review.plan(self.work, mode="full")["count"], 0)
         self.assertFalse((self.work / story.FILE).exists())
@@ -238,8 +240,8 @@ class AutoReview(Workspace):
             self.human("reject", key)
             return response(*args, **kwargs)
 
-        with self.assertRaises(storage.Conflict):
-            self.review(reply=concurrent)
+        result = self.review(reply=concurrent)
+        self.assertEqual((result["human_skipped"], result["count"]), (1, 0))
         self.assertEqual(self.snapshot()["items"][key]["status"], "rejected")
         self.assertFalse(self.snapshot()["review_batches"])
 

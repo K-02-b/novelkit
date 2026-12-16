@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { analysisChoice, rememberAnalysis, renameLocalBook } from '../src/book.js'
 import { modelStatus, taskLabels } from '../src/taskModels.js'
 import {
+  analysisConsent,
+  hasAnalysisWork,
   matchesReview,
   reviewConsent,
   reviewOptions,
@@ -10,6 +12,32 @@ import {
   reviewSummary,
   reviewDecisions,
 } from '../src/storyReview.js'
+
+test('resume-only plans offer the remaining review without resending chapters for extraction', () => {
+  assert.equal(hasAnalysisWork(null), false)
+  assert.equal(hasAnalysisWork({ calls: 0 }), false)
+  assert.equal(hasAnalysisWork({ calls: 1 }), true)
+  const plan = {
+    calls: 0,
+    chapters: 0,
+    resume_drafts: 9,
+    resume_chapters: 2,
+    review: { mode: 'smart', model: 'reviewer', max_calls: 14 },
+  }
+  assert.equal(hasAnalysisWork(plan), true)
+  const analysis = { name: '分析组', recipient: 'https://read.example' }
+  const review = { name: '审核组', recipient: 'https://review.example' }
+  const note = analysisConsent('原书', plan, analysis, review)
+  assert.match(note, /原书.*2 章.*9 条/)
+  assert.match(note, /审核组.*reviewer.*review.example/)
+  assert.match(note, /14 次审核请求/)
+  assert.doesNotMatch(note, /分析组|read.example|中文原文/)
+  const mixed = { ...plan, calls: 3, chapters: 3, characters: 2000, model: 'reader', max_attempts: 21 }
+  const both = analysisConsent('原书', mixed, analysis, review)
+  assert.match(both, /分析组.*reader.*read.example.*21 次/)
+  assert.match(both, /9 条未审草稿/)
+  assert.match(both, /14 次审核请求/)
+})
 
 test('review selection is independent of extraction and stores no key or consent', () => {
   const values = new Map()

@@ -350,6 +350,71 @@ class ObserverTests(unittest.TestCase):
             set(run.call_args.kwargs["ids"]), {i["id"] for i in records} - set(ids)
         )
         self.assertTrue(all(i["status"] == "pending" for i in records))
+        # Only the linked batch should resume. There are no extraction requests,
+        # and the older draft in this very same chapter is outside the scope.
+        remaining = service.request(self.work, params)["estimate"]
+        self.assertEqual(remaining["calls"], 0)
+        self.assertEqual(remaining["resume_drafts"], 1)
+        self.assertEqual(
+            remaining["review"]["max_calls"], worker.story_review.MAX_CALLS
+        )
+        with patch.object(jobs, "start") as queue:
+            service.request(
+                self.work,
+                dict(
+                    params, action="start", consent=True, version=remaining["version"]
+                ),
+            )
+        key = run.call_args.kwargs["ids"][0]
+        with (
+            patch.object(
+                worker.llm, "create_client", return_value=MagicMock()
+            ) as clients,
+            patch.object(
+                observer.story_tools,
+                "invoke",
+                return_value={
+                    "reviews": [
+                        {
+                            "id": key,
+                            "decision": "approve",
+                            "basis": "direct",
+                            "reason": "原文确证",
+                        }
+                    ]
+                },
+            ) as calls,
+        ):
+            worker.run(json.loads(queue.call_args.kwargs["private_input"]))
+        self.assertEqual((clients.call_count, calls.call_count), (1, 1))
+        self.assertEqual(
+            service.request(self.work, params)["estimate"]["resume_calls"], 0
+        )
+        self.assertEqual(story.book(self.work)["items"][0]["status"], "pending")
+
+    def test_card_revisions_allow_unrelated_progress_but_protect_same_record(self):
+        story.add_drafts(self.work, [dict(FACT, chapter=2)])
+        first = story.book(self.work)
+        card = first["items"][0]
+        action = {
+            "action": "approve",
+            "ids": [card["id"]],
+            "version": first["version"],
+        }
+        story.add_drafts(self.work, [dict(FACT, chapter=2, value="兄妹")])
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, action)
+        action["expected"] = {card["id"]: card["revision"]}
+        updated = story.update(self.work, action)
+        self.assertEqual(updated["items"][0]["status"], "approved")
+        latest = story.update(
+            self.work,
+            {"action": "restore", "ids": action["ids"], "version": updated["version"]},
+        )
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, {**action, "version": latest["version"]})
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, {**action, "expected": {}})
 
     def test_incomplete_unknown_or_image_only_selection_never_falls_back(self):
         selection = self.saved_selection(

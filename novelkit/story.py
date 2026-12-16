@@ -341,8 +341,11 @@ def _check_size(db):
 
 
 @storage.locked()
-def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
-    if not drafts:
+def add_drafts(
+    work: Path, drafts: list[dict], *, inserted_ids=None, on_insert=None
+) -> int:
+    """Publish facts and their optional completion marker in the same transaction."""
+    if not drafts and on_insert is None:
         return 0
     with _database(work, write=True) as db:
         cache = {}
@@ -362,6 +365,8 @@ def add_drafts(work: Path, drafts: list[dict], *, inserted_ids=None) -> int:
         if keys:
             _check_size(db)
             _changed(db)
+        if on_insert is not None:
+            on_insert(db, keys)
     if inserted_ids is not None:
         inserted_ids.extend(keys)
     return len(keys)
@@ -407,12 +412,17 @@ def _snapshot(work, db):
     ]
     issues = audit(items, cards)
     story_history.attach(db, items)
+    reviews = story_review.snapshot(db, items)
+    for item in items:
+        # Bind an action to the exact card the reader saw, including its
+        # provenance and any intervening approve / restore cycles.
+        item["revision"] = _digest(json.dumps(item, sort_keys=True, ensure_ascii=False))
     return {
         **_settings(db),
         "items": items,
         "issues": issues,
         "tree": story_tree.build(items),
-        **story_review.snapshot(db, items),
+        **reviews,
     }
 
 
@@ -589,12 +599,37 @@ def _check_source(work, item, body):
     storage.check_version(work, item["chapter"], revision)
 
 
+def _check_revisions(work, db, body, version):
+    action = body.get("action")
+    expected = body.get("expected")
+    if expected is None or action not in ("approve", "reject", "restore", "edit"):
+        if version != body.get("version"):
+            raise storage.Conflict("剧情记忆已更新，请刷新后重试")
+        return
+    ids = [body.get("id")] if action == "edit" else body.get("ids")
+    if not (
+        isinstance(expected, dict)
+        and isinstance(ids, list)
+        and 1 <= len(ids) <= 500
+        and all(isinstance(k, str) for k in ids)
+        and set(ids) == expected.keys()
+        and body.get("version")
+    ):
+        raise storage.Conflict("记忆版本无效，请刷新后重试")
+    current = {
+        item["id"]: item["revision"]
+        for item in _snapshot(work, db)["items"]
+        if item["id"] in expected
+    }
+    if current != expected:
+        raise storage.Conflict("所选记录已变更，请核对最新内容后重试")
+
+
 @storage.locked()
 def update(work, body):
     with _database(work, write=True) as db:
         current = _settings(db)
-        if current["version"] != body.get("version"):
-            raise storage.Conflict("剧情记忆已更新，请刷新后重试")
+        _check_revisions(work, db, body, current["version"])
         action = body.get("action")
         if action in ("approve", "reject", "restore"):
             _change_status(work, db, action, body.get("ids"))

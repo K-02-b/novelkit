@@ -2,8 +2,8 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, useLoader } from '../api'
-import { finished } from '../jobs'
-import { kindLabels, versionDraft, visibleAt } from '../story'
+import { finished, job } from '../jobs'
+import { expectedRevisions, keepSelection, kindLabels, versionDraft, visibleAt } from '../story'
 import StoryAnalysis from './StoryAnalysis.vue'
 import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
@@ -92,12 +92,13 @@ function move(step) {
   selected.value = []
   emit('top')
 }
-function apply(data) {
+function apply(data, live = false) {
+  const previous = live && selected.value.length ? byId.value : null
+  if (!live || viewpoint.value === result.value?.viewpoint) viewpoint.value = data.viewpoint
   result.value = data
-  viewpoint.value = data.viewpoint
-  selected.value = []
   if (offset.value && offset.value >= items.value.length)
     offset.value = Math.floor(Math.max(0, items.value.length - 1) / pageSize) * pageSize
+  selected.value = previous ? keepSelection(selected.value, page.value, previous) : []
 }
 function canLeave() {
   return !writing.value && (!editor.value?.dirty() || confirm('放弃未保存的剧情记忆修改？'))
@@ -110,15 +111,44 @@ function reload() {
   load((signal) => request(path, { signal }), apply)
 }
 reload()
-watch(finished, (meta) => {
-  if (
-    meta.work !== props.work ||
-    !['observe', 'translate', 'story-review'].includes(meta.kind) ||
-    writing.value ||
-    editing.value
+
+// Coalesce progress events. Leave the editor's snapshot and revision intact
+// until it closes, then catch up even if the worker has already finished.
+const live = useLoader()
+const needsRefresh = ref(false)
+const following = computed(
+  () =>
+    job.current?.state === 'running' &&
+    job.current.work === props.work &&
+    ['observe', 'story-review'].includes(job.current.kind),
+)
+watch([following, () => job.log], () => {
+  if (following.value) needsRefresh.value = true
+})
+watch([needsRefresh, busy, editing, live.busy], ([needed, blocked, form, fetching], _, cleanup) => {
+  if (!needed || blocked || form || fetching) return
+  const timer = setTimeout(
+    async () => {
+      needsRefresh.value = false
+      const before = result.value
+      await live.load(
+        (signal) => request(path, { signal }),
+        (data) => {
+          if (busy.value || editing.value) needsRefresh.value = true
+          else if (result.value === before && (!following.value || data.version !== before?.version))
+            apply(data, true)
+        },
+      )
+      if (live.error.value && !following.value && !error.value) error.value = live.error.value
+    },
+    following.value ? 350 : 0,
   )
-    return
-  reload()
+  cleanup(() => clearTimeout(timer))
+})
+watch(finished, (meta) => {
+  if (meta.work !== props.work || !['observe', 'translate', 'story-review'].includes(meta.kind)) return
+  needsRefresh.value = true
+  if (writing.value || editing.value) return
   if (meta.kind === 'observe')
     message.value = {
       done: view.value === 'queue' ? '' : '分析完成，请到「待审核」核对草稿。',
@@ -172,7 +202,8 @@ async function save(change, note) {
   error.value = ''
   message.value = ''
   try {
-    const data = await post(path, { ...change, version: result.value.version })
+    const expected = expectedRevisions(change, byId.value, editing.value)
+    const data = await post(path, { ...change, version: result.value.version, expected })
     savedId.value = editing.value ? change.id || data.items.find((i) => !byId.value.has(i.id))?.id : ''
     apply(data)
     if (editing.value) {
@@ -325,7 +356,10 @@ function clearHistory() {
                 <Plus />新增剧情记忆
               </button>
             </div>
-            <small>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
+            <small v-if="following" role="status"
+              >任务运行中，列表自动刷新。可以随时处理草稿，人工决定优先。</small
+            >
+            <small v-else>这里列出全书记录，可能包含后文。核对名称、原句和读者知晓章后再确认。</small>
             <StoryReview
               :open-reviews="openReviews"
               :work="work"

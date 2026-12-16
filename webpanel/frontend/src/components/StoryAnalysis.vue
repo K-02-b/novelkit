@@ -4,7 +4,13 @@ import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
 import { request, workPath } from '../api'
 import { cancelJob, job, running, startJob } from '../jobs'
 import { analysisCost, chapterRange } from '../story'
-import { matchesReview, reviewOptions, reviewConsent, reviewModes } from '../storyReview'
+import {
+  analysisConsent,
+  hasAnalysisWork,
+  matchesReview,
+  reviewOptions,
+  reviewModes,
+} from '../storyReview'
 import { useStoryModels } from '../useStoryModels'
 import ReviewOptions from './ReviewOptions.vue'
 import TaskModel from './TaskModel.vue'
@@ -66,7 +72,10 @@ function preview() {
     (signal) => request(workPath(props.work, '/observer'), { method: 'POST', body, signal }),
     (data) => {
       const plan = data.estimate
-      if (plan.calls && !matchesReview(mode.value, review.choice, plan.review)) {
+      if (
+        (plan.resume_drafts && !plan.review) ||
+        (hasAnalysisWork(plan) && !matchesReview(mode.value, review.choice, plan.review))
+      ) {
         error.value = '未能核对审核模型和调用上限，请重新估算。'
         return
       }
@@ -76,16 +85,9 @@ function preview() {
 }
 async function analyze() {
   const plan = estimate.value
-  if (!plan?.calls || !range.value || locked.value || invalid.value) return
-  const summary = `《${props.work}》的 ${plan.chapters} 章中文原文，共 ${plan.characters.toLocaleString()} 字`
-  const recipient = `「${analysis.group.name}」的 ${plan.model}（${analysis.group.recipient}）`
-  const notice = plan.review ? reviewConsent(plan.review, review.group) : '结果需审核后才能用于翻译。'
-  if (
-    !confirm(
-      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。\n${notice}\n现在开始吗？`,
-    )
-  )
-    return
+  if (!hasAnalysisWork(plan) || !range.value || locked.value || invalid.value) return
+  const notice = analysisConsent(props.work, plan, analysis.group, review.group)
+  if (!confirm(`${notice}\n现在开始吗？`)) return
   error.value = ''
   try {
     if (
@@ -157,7 +159,7 @@ async function analyze() {
         </div>
         <p v-if="!range" class="warn">请填写有效的章号，结束章不能早于起始章。</p>
         <label class="check"><input v-model="force" type="checkbox" />重新分析未改动的章节</label>
-        <div class="row wrap tight" v-if="!estimate || !estimate.calls">
+        <div class="row wrap tight" v-if="!hasAnalysisWork(estimate)">
           <button
             type="submit"
             :class="{ primary: !estimate }"
@@ -200,10 +202,8 @@ async function analyze() {
           基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
           {{ estimate.output_tokens.toLocaleString() }} 个 token。查阅记忆和重试会增加用量。
         </p>
-        <p v-if="estimate.review" class="tip">
-          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 额外最多
-          {{ estimate.review.max_calls }} 次请求，未计入提取用量和费用估算。
-          只审核本次新增的草稿。旧草稿可到「待审核 → AI 审核」重新审核。
+        <p v-if="estimate.cached_calls" class="tip">
+          已保存 {{ estimate.cached_calls }} 段提取结果，前文未变时可跳过，以上按全部提取估算。
         </p>
         <details>
           <summary>前文检索与请求上限</summary>
@@ -242,8 +242,25 @@ async function analyze() {
                 '，币种同单价'
           }}</small>
         </details>
+      </template>
+      <template v-if="hasAnalysisWork(estimate)">
+        <p v-if="estimate.resume_drafts">
+          继续审核 {{ estimate.resume_chapters }} 章的 {{ estimate.resume_drafts }} 条草稿（{{
+            estimate.resume_calls
+          }}
+          批），无需重新提取。
+        </p>
+        <p v-if="estimate.review" class="tip">
+          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 最多
+          {{ estimate.review.max_calls }} 次审核请求，未计入提取用量和费用估算。 其他旧草稿可到「待审核 →
+          AI 审核」单独审核。
+        </p>
         <button v-if="!invalid" class="primary" :disabled="locked" @click="analyze">
-          <Sparkles />开始分析 {{ estimate.chapters }} 章
+          <Sparkles />{{
+            estimate.calls
+              ? '开始分析 ' + estimate.chapters + ' 章'
+              : '继续审核 ' + estimate.resume_drafts + ' 条'
+          }}
         </button>
       </template>
       <p class="tip" v-else>

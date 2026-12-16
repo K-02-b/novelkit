@@ -49,7 +49,12 @@ def _prepare(work, body, options):
     profile = None
     if any(field in body for field in _FIELDS):
         profile = _profile(body, "剧情分析")
-    task = observer.plan(work, selection=profile and profile["selection"], **options)
+    task = observer.plan(
+        work,
+        selection=profile and profile["selection"],
+        linked="review" in body,
+        **options,
+    )
     if "review" not in body:
         return task, profile, None, task.estimate
 
@@ -67,8 +72,10 @@ def _prepare(work, body, options):
     estimate["review"] = {
         "model": choice["model"],
         "mode": choice["mode"],
-        "max_calls": estimate["calls"]
-        * math.ceil(observer.MAX_FACTS / story_review.BATCH_SIZE)
+        "max_calls": (
+            estimate["calls"] * math.ceil(observer.MAX_FACTS / story_review.BATCH_SIZE)
+            + estimate["resume_calls"]
+        )
         * story_review.MAX_CALLS,
     }
     return task, profile, review, estimate
@@ -102,14 +109,14 @@ def request(work, body):
         task, profile, review, estimate = _prepare(work, body, options)
         if body.get("version") != estimate["version"]:
             raise storage.Conflict("作品、进度或模型配置已变化，请重新估算")
-        if not task.pending:
+        if not task.pending and not task.resume:
             raise observer.Error("没有待分析的章节")
         if profile is None and not config.model_configured():
             raise observer.Error("请先在设置中配置模型订阅或 API Key")
         if review:
             return _start(
                 work,
-                f"分析并审核剧情记忆 · {work.name} · {len(task.pending)} 章",
+                f"分析并审核剧情记忆 · {work.name} · {len(set(task.pending) | set(task.resume))} 章",
                 review,
                 analysis=profile,
                 options=options,

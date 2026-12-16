@@ -69,3 +69,24 @@ export function reviewConsent(plan, group) {
     `含查证和重试最多 ${plan.max_calls} 次审核请求，可能产生费用。审核通过的记忆可用于翻译，无法核实的记录留给人工。`,
   ].join('\n')
 }
+
+export function hasAnalysisWork(plan) {
+  return plan?.calls > 0 || plan?.resume_drafts > 0
+}
+
+export function analysisConsent(work, plan, analysis, review) {
+  const lines = []
+  if (plan.calls) {
+    const summary = `《${work}》的 ${plan.chapters} 章中文原文，共 ${plan.characters.toLocaleString()} 字`
+    const recipient = `「${analysis.name}」的 ${plan.model}（${analysis.recipient}）`
+    lines.push(
+      `将${summary}发送给${recipient}。分析模型可按需查阅本书前文的相关记忆、待审线索和原文引句。基础请求 ${plan.calls} 次，含工具及兼容重试最多 ${plan.max_attempts} 次，可能产生费用。`,
+    )
+  }
+  if (plan.resume_drafts)
+    lines.push(
+      `继续审核《${work}》中 ${plan.resume_chapters} 章的 ${plan.resume_drafts} 条未审草稿，无需重新提取。`,
+    )
+  lines.push(plan.review ? reviewConsent(plan.review, review) : '结果需审核后才能用于翻译。')
+  return lines.join('\n')
+}
