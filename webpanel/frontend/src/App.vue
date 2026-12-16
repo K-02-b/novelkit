@@ -146,8 +146,9 @@ const tabs = [
         >
           <PanelLeft />
         </button>
-        <RouterLink class="breadcrumb" to="/overview">工作台</RouterLink
-        ><ChevronRight class="breadcrumb" :size="15" />
+        <RouterLink class="breadcrumb" to="/overview">{{
+          work ? '作品概览' : '工作台'
+        }}</RouterLink><ChevronRight class="breadcrumb" :size="15" />
         <strong class="truncate">{{ work || route.meta.title }}</strong>
       </div>
       <nav v-if="work" class="work-tabs" aria-label="作品功能">

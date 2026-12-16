@@ -37,6 +37,35 @@ export function lastChapter(work) {
   }
   return null
 }
+export function draftPrefix(work) {
+  return 'novelkit:draft:' + encodeURIComponent(work) + ':'
+}
+export function renameLocalBook(oldName, newName) {
+  if (oldName === newName) return
+  try {
+    const chapter = lastChapter(oldName)
+    if (chapter != null) localStorage.setItem(lastChapterKey(newName), String(chapter))
+    else localStorage.removeItem(lastChapterKey(newName))
+    if (recentWork() === oldName) localStorage.setItem(recentKey, newName)
+    localStorage.removeItem(lastChapterKey(oldName))
+  } catch {
+    /* Browser storage is optional. */
+  }
+  // Returning to the shelf can leave editor drafts in this tab. Do not
+  // overwrite a draft already stored under the destination book's name.
+  try {
+    const prefix = draftPrefix(oldName)
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(prefix)) continue
+      const next = draftPrefix(newName) + key.slice(prefix.length)
+      if (sessionStorage.getItem(next) !== null) continue
+      sessionStorage.setItem(next, sessionStorage.getItem(key))
+      sessionStorage.removeItem(key)
+    }
+  } catch {
+    /* Keep the original if the browser cannot write the copy. */
+  }
+}
 export function initialChapter(numbers, requested, remembered) {
   if (requested != null && requested !== '' && numbers.includes(Number(requested)))
     return Number(requested)

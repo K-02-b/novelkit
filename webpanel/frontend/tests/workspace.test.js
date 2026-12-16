@@ -11,6 +11,7 @@ import {
   nextPending,
   rowChanges,
   remember,
+  renameLocalBook,
   percent,
   suggestedSelection,
 } from '../src/book.js'
@@ -46,6 +47,27 @@ test('store progress by book and preserve false preferences including RAG', () =
   assert.equal(usePreference('rag', true).value, false)
   delete globalThis.localStorage
   assert.equal(usePreference('rag', true).value, true)
+})
+test('renaming a book keeps the introduction and does not promote an unrelated book', () => {
+  const values = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => values.get(k) ?? null,
+    setItem: (k, v) => values.set(k, String(v)),
+    removeItem: (k) => values.delete(k),
+  }
+  try {
+    remember('甲', 0)
+    remember('乙', 4)
+    renameLocalBook('甲', '改名甲')
+    assert.equal(lastChapter('改名甲'), 0)
+    assert.equal(lastChapter('甲'), null)
+    assert.equal(recentWork(), '乙')
+    renameLocalBook('乙', '改名乙')
+    assert.equal(recentWork(), '改名乙')
+    assert.equal(lastChapter('改名乙'), 4)
+  } finally {
+    delete globalThis.localStorage
+  }
 })
 test('encode Chinese names, spaces, percent, hash and query signs exactly once', () => {
   assert.equal(workPath('小说 #1%?', '/chapters'), '/api/works/%E5%B0%8F%E8%AF%B4%20%231%25%3F/chapters')
