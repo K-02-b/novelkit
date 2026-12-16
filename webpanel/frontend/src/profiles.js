@@ -24,10 +24,31 @@ export const PROTOCOLS = [
     hint: '支持填 compatible-mode/v1、/api/v1 或阿里云域名，自动规范化到对应的兼容接口端点。',
     placeholder: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   },
+  {
+    id: 'agy',
+    label: 'agy 订阅（Antigravity CLI）',
+    subscription: {
+      login: 'agy login',
+      defaultModel: 'gemini-4-hydrogen-low',
+      maxReferences: 3,
+    },
+  },
 ]
 
 export function protocolInfo(id) {
   return PROTOCOLS.find((p) => p.id === id) || PROTOCOLS[0]
+}
+
+// A subscription uses the panel user's CLI session and its own model catalog.
+export function protocolChange(previous, protocol) {
+  const next = protocolInfo(protocol).subscription
+  if (previous === protocol || (!next && !protocolInfo(previous).subscription)) return { protocol }
+  return { protocol, base_url: '', api_key: '', model: next?.defaultModel || '', models: '' }
+}
+
+export function connectionFields({ protocol, base_url, api_key }) {
+  if (protocolInfo(protocol).subscription) return { protocol }
+  return { protocol, base_url, api_key: api_key.trim() }
 }
 
 export function inspectEndpoint(
@@ -35,7 +56,19 @@ export function inspectEndpoint(
   protocol = 'openai_chat',
   defaultUrl = 'https://api.deepseek.com',
 ) {
-  const proto = PROTOCOLS.some((p) => p.id === protocol) ? protocol : 'openai_chat'
+  const info = protocolInfo(protocol)
+  if (info.subscription) {
+    return {
+      valid: true,
+      normalized: '',
+      chatUrl: '',
+      modelsUrl: '',
+      warning: '',
+      suggestion: '',
+      suggestedProtocol: '',
+    }
+  }
+  const proto = info.id
   const trimmed = String(rawUrl || '').trim()
   const fallback =
     proto === 'openai_chat' ? defaultUrl || PROTOCOLS[0].placeholder : protocolInfo(proto).placeholder

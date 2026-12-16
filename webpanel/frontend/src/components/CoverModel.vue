@@ -2,21 +2,20 @@
 import { computed } from 'vue'
 import ModelCombobox from './ModelCombobox.vue'
 import { initialChoice, modelStatus } from '../cover'
+import { protocolInfo } from '../profiles'
 
-const props = defineProps({ groups: Array, kind: String, hasImages: Boolean, disabled: Boolean })
+const props = defineProps({ groups: Array, kind: String, imageCount: Number, disabled: Boolean })
 const choice = defineModel({ type: Object, required: true })
 const image = computed(() => props.kind === 'image')
 const label = computed(() => (image.value ? '生图' : '总结'))
 const group = computed(() => props.groups.find((g) => g.id === choice.value.profile_id))
-const status = computed(() => modelStatus(group.value, choice.value, props.kind, props.hasImages))
+const subscription = computed(() => protocolInfo(group.value?.protocol).subscription)
+const status = computed(() => modelStatus(group.value, choice.value, props.kind, props.imageCount))
 function pick(id) {
-  const selected = initialChoice(
-    props.groups.filter((g) => g.id === id),
-    id,
-    {},
-    props.kind,
-  )
-  choice.value = { ...choice.value, profile_id: id, model: selected.model }
+  const target = props.groups.find((g) => g.id === id)
+  const selected = initialChoice([target], id, {}, props.kind)
+  if (image.value && !protocolInfo(target.protocol).subscription) selected.mode = choice.value.mode
+  choice.value = selected
 }
 </script>
 
@@ -56,11 +55,14 @@ function pick(id) {
     </p>
     <small v-else>
       {{ group.recipient }}
-      <span v-if="status.unknown">
+      <span v-if="subscription && image">
+        · 实际生图模型由服务选择。参考图含底图最多 {{ subscription.maxReferences }} 张。</span
+      >
+      <span v-else-if="status.unknown">
         · 服务未确认{{ image ? '生图' : '文本输出' }}能力，可以尝试调用。</span
       >
     </small>
-    <details v-if="image && group" class="cover-advanced">
+    <details v-if="image && group && !subscription" class="cover-advanced">
       <summary>高级设置</summary>
       <label class="row tight"
         >生图方式

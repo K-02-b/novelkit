@@ -262,8 +262,8 @@ def suggest(key, body):
     if body.get("version") != data["version"]:
         raise storage.Conflict("参考书已变更，请刷新后重试")
     numbers, examples = summary_sample(root, data, body.get("numbers", []))
-    if not config.get_api_key(required=False):
-        raise StyleError("请先在设置中配置模型 API Key")
+    if not config.model_configured():
+        raise StyleError("请先在设置中配置模型订阅或 API Key")
     model = config.get_model()
     signals = narrative_signals(examples)
     params = {

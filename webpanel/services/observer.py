@@ -24,8 +24,8 @@ def request(work, body):
             raise storage.Conflict("作品、进度或模型配置已变化，请重新估算")
         if not task.pending:
             raise observer.Error("没有待分析的章节")
-        if not config.get_api_key(required=False):
-            raise observer.Error("请先在设置中配置模型 API Key")
+        if not config.model_configured():
+            raise observer.Error("请先在设置中配置模型订阅或 API Key")
         argv = jobs.observer_command(task, **options)
         return jobs.start(
             "observe",

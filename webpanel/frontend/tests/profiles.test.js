@@ -9,7 +9,44 @@ import {
   capabilityRecords,
   capabilitiesChanged,
   capabilitySummary,
+  protocolChange,
+  connectionFields,
+  protocolInfo,
 } from '../src/profiles.js'
+
+test('changing to a subscription clears API credentials and previous model IDs', () => {
+  const fields = {
+    protocol: 'openai_chat',
+    base_url: 'https://api.example',
+    api_key: 'secret',
+    model: 'old',
+    models: 'one\ntwo',
+  }
+  Object.assign(fields, protocolChange(fields.protocol, 'agy'))
+  assert.deepEqual(fields, {
+    protocol: 'agy',
+    base_url: '',
+    api_key: '',
+    model: 'gemini-4-hydrogen-low',
+    models: '',
+  })
+  assert.equal(protocolInfo('agy').subscription.login, 'agy login')
+  fields.model = 'manual'
+  Object.assign(fields, protocolChange(fields.protocol, 'openai_responses'))
+  assert.equal(fields.model, '')
+  assert.deepEqual(connectionFields(fields), { protocol: 'openai_responses', base_url: '', api_key: '' })
+  assert.deepEqual(protocolChange('openai_chat', 'dashscope'), { protocol: 'dashscope' })
+})
+
+test('subscription probes never include a fallback API address or an old key', () => {
+  const form = { protocol: 'agy', base_url: 'https://api.example', api_key: 'secret' }
+  assert.deepEqual(connectionFields(form), { protocol: 'agy' })
+  const endpoint = inspectEndpoint(form.base_url, form.protocol)
+  assert.ok(endpoint.valid)
+  assert.equal(endpoint.normalized, '')
+  assert.equal(endpoint.chatUrl, '')
+  assert.equal(endpoint.modelsUrl, '')
+})
 
 test('manual models retain the selected deployment and case-sensitive IDs', () => {
   assert.deepEqual(modelList('draft\r\n  DRAFT \n\n draft\nproof', 'proof'), ['proof', 'draft', 'DRAFT'])
