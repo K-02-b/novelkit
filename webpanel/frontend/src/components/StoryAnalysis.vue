@@ -11,6 +11,7 @@ import {
   matchesRecheck,
   matchesReview,
   reviewOptions,
+  reviewBudget,
   reviewModes,
   validRecheckBudget,
 } from '../storyReview'
@@ -312,8 +313,9 @@ async function analyze() {
         </p>
         <p v-if="estimate.review?.max_calls" class="tip">
           {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 最多
-          {{ estimate.review.max_calls }} 次审核请求，未计入提取用量和费用估算。 其他旧草稿可到「待审核 →
-          AI 审核」单独审核。
+          {{ estimate.review.max_calls }} 次审核请求，未计入提取用量和费用估算。{{
+            reviewBudget(estimate.review)
+          }}其他旧草稿可到「待审核 → AI 审核」单独审核。
         </p>
         <p v-if="affected?.max_calls" class="tip">
           增量复核 · {{ affected.model }} · 独立上限

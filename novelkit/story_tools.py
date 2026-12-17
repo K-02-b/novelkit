@@ -1,6 +1,6 @@
-"""Read-only, chapter-scoped story lookup for extraction and review.
+"""Read-only story lookup for chapter extraction and authorized manuscript review.
 
-The model never chooses a book, chapter, file path, viewpoint or SQL filter.
+The model never chooses a book, file path, viewpoint or SQL filter.
 The same queries run locally for Chat function calls and text-only adapters.
 """
 
@@ -31,7 +31,16 @@ _SPECS = {
     "get_relations": ("按名称查关系，可限定另一方", ("name",), ("other", "offset")),
     "get_evidence": ("按记录 ID 查原句依据", ("id",), ()),
 }
+_SOURCES = {
+    "search_source": (
+        "按关键词搜原文，按段返回本章或前文，offset 从0起，最多8段",
+        ("query",),
+        ("scope", "offset"),
+    ),
+}
+_SCOPES = ("past", "current")
 _REVIEW_SPECS = {
+    **_SOURCES,
     **_SPECS,
     "get_context": (
         (
@@ -45,6 +54,10 @@ _REVIEW_SPECS = {
 
 
 def _parameter(name, key):
+    if key == "scope":
+        return {"type": "string", "enum": list(_SCOPES)}
+    if key == "query" and name in _SOURCES:
+        return {"type": "string", "maxLength": 120}
     if key == "radius":
         return {"type": "integer", "minimum": 0, "maximum": review_window.MAX_RADIUS}
     if key == "offset":
@@ -219,7 +232,10 @@ def _validate(name, args):
     if not set(required) <= args.keys() <= set(required + optional):
         raise Error("记忆查询参数无效")
     for key, val in args.items():
-        if name == "get_context" and key in ("radius", "offset"):
+        if key == "scope":
+            if val not in _SCOPES:
+                raise Error("原文检索范围无效")
+        elif name == "get_context" and key in ("radius", "offset"):
             bounds = _parameter(name, key)
             if (
                 type(val) is not int
@@ -232,7 +248,7 @@ def _validate(name, args):
         elif (
             not isinstance(val, str)
             or not val.strip()
-            or len(val) > 64
+            or len(val) > (120 if name in _SOURCES else 64)
             or re.search(r"[\x00-\x1f\ud800-\udfff]", val)
         ):
             raise Error("记忆查询内容无效")
@@ -253,6 +269,8 @@ class Session:
         self.formatted = True
         self.evidence = evidence or {}
         self._contexts = {}
+        self.corpus = None
+        self.read_source = False
         self.passages = defaultdict(set)
         if self.evidence:
             self._digest, source = self._source()
@@ -277,6 +295,39 @@ class Session:
         """Recheck the whole source, including uncited neighboring paragraphs."""
         if self.evidence and self._source()[0] != self._digest:
             raise storage.Conflict("审核原文已变更，请重新审核")
+
+        if self.read_source:
+            self.corpus.verify()
+
+    def source_rows(self, name, args):
+        from .review_search import Corpus
+
+        if not self.evidence:
+            raise Error("原文查询仅供审核使用")
+        if self.corpus is None:
+            self.corpus = Corpus(self.index.work)
+        self.read_source = True
+        return self.corpus.search(
+            args["query"],
+            chapter=self.index.chapter,
+            scope=args.get("scope", "current"),
+            offset=args.get("offset", 0),
+        )
+
+    def pack_passages(self, rows, limit=review_window.MAX_RESULT):
+        """Count JSON overhead as well as excerpts against the shared allowance."""
+        budget = min(limit, self.remaining - 2 * MAX_ROUNDS * _PER_ROUND)
+        selected = []
+        used = 2
+        for row in rows:
+            size = len(_json(row)) + int(bool(selected))
+            if used + size > budget:
+                break
+            selected.append(row)
+            used += size
+        self.remember_passages(selected)
+        self.remaining -= used
+        return selected
 
     def remember_passages(self, rows):
         """Keep the exact excerpts shown, never unseen portions of the source."""
@@ -374,7 +425,7 @@ class Session:
 
     def lookup(self, name, arguments):
         _validate(name, arguments)
-        if name == "get_context" and not self.evidence:
+        if name not in _SPECS and not self.evidence:
             raise Error("仅可查阅本批待审草稿的上下文")
         key = name, tuple(sorted(arguments.items()))
         # The first copy remains in the conversation. Bound even a repeated request.
@@ -382,6 +433,8 @@ class Session:
             self.remaining -= 2
             return "[]"
         self.seen.add(key)
+        if name in _SOURCES:
+            return _json(self.pack_passages(self.source_rows(name, arguments)))
         if name == "get_context":
             draft = arguments["id"]
             radius = arguments.get("radius", review_window.DEFAULT_RADIUS)
@@ -544,6 +597,9 @@ def invoke(client, model, system, user, *, work, chapter, usage, session=None):
         system += "\n" + _GUIDE
     if session.evidence:
         system += "\nget_context(id) " + _REVIEW_SPECS["get_context"][0]
+        for name, (desc, required, optional) in _SOURCES.items():
+            system += "\n" + name + "(" + ",".join((*required, *optional)) + ") " + desc
+        system += "。scope 可选 " + "/".join(_SCOPES) + "。"
     tools = _AUDIT_TOOLS if session.evidence else _TOOLS
     return run_session(
         client,

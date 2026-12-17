@@ -7,6 +7,7 @@ import { job, running, cancelJob, startJob } from '../jobs'
 import {
   matchesReview,
   reviewConsent,
+  reviewBudget,
   reviewDecisions,
   reviewRange,
   reviewModes,
@@ -207,7 +208,9 @@ function undo(batch) {
               >
               <small v-if="estimate.count"
                 >基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
-                {{ estimate.output_tokens.toLocaleString() }} 个 token。查证上下文和重试会增加用量，最多
+                {{ estimate.output_tokens.toLocaleString() }} 个 token。{{
+                  reviewBudget(estimate)
+                }}查证和重试会增加用量，最多
                 {{ estimate.max_calls }} 次请求，实际用量以服务商账单为准。</small
               >
             </template>

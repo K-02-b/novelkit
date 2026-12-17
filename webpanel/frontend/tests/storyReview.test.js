@@ -221,3 +221,29 @@ test('old reviews need no backfill and small nonzero remainders stay visible', (
   assert.equal(reviewSummary({ count: 3000, pending: 2999 }).rate, '<0.1%')
   assert.equal(reviewSummary({ count: 3000, pending: 3000 }).rate, '0%')
 })
+
+test('both automated review entry points disclose cross-chapter access and its own query budget', () => {
+  const group = { name: '审核组', recipient: 'https://review.example' }
+  const base = {
+    calls: 1,
+    chapters: 1,
+    characters: 302,
+    model: 'reader',
+    max_attempts: 7,
+    memory_chars: 6000,
+  }
+  for (const mode of ['smart', 'full']) {
+    const review = { mode, model: 'reviewer', max_calls: 14, memory_chars: 24000 }
+    const message = reviewConsent(review, group)
+    assert.match(message, /可检索本书任意章节的原文，含后文/)
+    assert.match(message, /每批查证最多返回 24,000 个字符/)
+    assert.match(message, /14 次审核请求/)
+    assert.ok(analysisConsent('书', { ...base, review }, group, group).includes(message))
+    assert.match(reviewConsent({ ...review, memory_chars: 9300 }, group), /9,300/)
+    assert.doesNotMatch(
+      reviewConsent({ ...review, memory_chars: undefined }, group),
+      /undefined|查证最多/,
+    )
+  }
+  assert.doesNotMatch(analysisConsent('书', base, group), /任意章节|每批查证/)
+})

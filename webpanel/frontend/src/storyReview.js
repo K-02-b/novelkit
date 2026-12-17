@@ -1,6 +1,8 @@
 import { chapterRange } from './story.js'
 
 export const reviewModes = { manual: '人工审核', smart: '智能审核', full: '全自动审核' }
+export const reviewAccess =
+  '审核范围只限定草稿。审核模型可检索本书任意章节的原文，含后文，并接收命中片段。'
 export const reviewPolicies = {
   smart: 'AI 可确认有明确依据的概括，忽略琐事，合并重复出处。别名、状态变化和冲突留给人工。',
   full: 'AI 可查证上下文，自行判断对白、别名和冲突。除确认、忽略和合并外，还能修正草稿，更新、补充记忆或标记失效。误判风险较高。',
@@ -62,10 +64,16 @@ export function reviewRange(scope, ids, start, end) {
   return scope === 'range' ? chapterRange(scope, null, start, end) : null
 }
 
+export function reviewBudget(plan) {
+  const n = plan.memory_chars
+  return Number.isSafeInteger(n) && n > 0 ? `每批查证最多返回 ${n.toLocaleString('zh-CN')} 个字符。` : ''
+}
+
 export function reviewConsent(plan, group) {
   return [
     `${reviewModes[plan.mode]}会将草稿、原文片段和相关记忆发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
     reviewPolicies[plan.mode],
+    reviewAccess + reviewBudget(plan),
     '可对照前文待审线索。经后文证实的事实仅从证实章起用于翻译。',
     `含查证和重试最多 ${plan.max_calls} 次审核请求，可能产生费用。审核通过的记忆可用于翻译，无法核实的记录留给人工。`,
   ].join('\n')
