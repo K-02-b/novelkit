@@ -20,6 +20,7 @@ _HEADING = re.compile(
 _OWNER = re.compile(
     r"姓名|名称|编号|(?:玩家|角色|人物|用户|技能|装备|物品|道具|宠物)?(?:id|名|名称|编号)|玩家"
 )
+_PLAYER = re.compile(r"姓名|玩家|(?:玩家|角色|人物|用户)(?:id|名|名称|编号)")
 
 
 def _field(line):
@@ -42,8 +43,8 @@ def _field(line):
     if not end and key.endswith(("说", "说着", "说道", "问道", "答道", "喊道", "笑道")):
         return None
     if len(parts) == 1 or not parts[1].strip():
-        return ("", True) if _HEADING.fullmatch(key) else None
-    return key, bool(end or _OWNER.fullmatch(key))
+        return ("", True, "") if _HEADING.fullmatch(key) else None
+    return key, bool(end or _OWNER.fullmatch(key)), parts[1].strip()
 
 
 def panel_bounds(lines, center):
@@ -62,7 +63,7 @@ def panel_bounds(lines, center):
         field = _field(lines[stop])
         if not field:
             break
-        key, labeled = field
+        key, labeled, _ = field
         # A new heading, a second identity line, or a repeated field
         # indicates the start of another record. A heading may precede an ID.
         if seen and (
@@ -84,6 +85,23 @@ def panel_bounds(lines, center):
         stop = first + span
         return first, stop, True
     return first, stop, False
+
+
+def panel_player(lines, center):
+    """Identify the player explicitly named by this block, even on a field row."""
+    if not 0 <= center < len(lines):
+        return None
+    bounds = panel_bounds(lines, center)
+    if not bounds:
+        return None
+    first, stop, _ = bounds
+    # A player identifier can be the first field or follow a heading.
+    # Never infer ownership from an unlabelled fragment or a skill/item card.
+    for pos in range(first, min(first + 2, stop)):
+        key, _, value = _field(lines[pos])
+        if key:
+            return value.casefold() if _PLAYER.fullmatch(key) else None
+    return None
 
 
 def windows(lines, item, radius, offset):

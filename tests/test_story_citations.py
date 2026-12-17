@@ -6,7 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_continuity import Workspace
 
-from novelkit import memory, storage, story
+from novelkit import memory, storage, story, story_review, story_tools
 
 ANCHOR = "【玩家id——沈心】"
 JOB = "【职业：圣剑士】"
@@ -102,6 +102,57 @@ class ReviewEvidence(Workspace):
             story.undo_revision(db, self.key, *old)
         self.assertEqual(self.record()["value"], DRAFT["value"])
         self.assertNotIn("citations", self.record())
+
+    def test_shared_windows_cannot_lend_another_players_job_to_a_draft(self):
+        second = ["【玩家 ID】桦木皮", LEVEL, "【职业：法师】"]
+        self.chapter(36, "\n".join([*self.panel, "…", *second]))
+        other = {
+            **DRAFT,
+            "paragraph": 57,
+            "quote": second[0],
+            "subject": "桦木皮",
+            "value": "桦木皮的职业是法师。",
+        }
+        story.add_drafts(self.work, [other])
+        batch = story.book(self.work)["items"]
+        session = story_tools.Session(
+            story_tools.Index(self.work, 36), evidence={r["id"]: r for r in batch}
+        )
+        reviews = []
+        for draft in batch:
+            session.context(draft["id"])
+            reviews.append(
+                {
+                    "id": draft["id"],
+                    "decision": "approve",
+                    "basis": "verified",
+                    "reason": "职业面板",
+                    "citations": [{"chapter": 36, "paragraph": 59, "quote": second[2]}],
+                }
+            )
+        self.assertIn(second[2], session.passages[36, 59])
+        results = story_review._parse({"reviews": reviews}, batch, set(), session)
+        self.assertEqual(results[self.key].action, "pending")
+        self.assertIn("其他角色", results[self.key].reason)
+        self.assertEqual(
+            [v.action for k, v in results.items() if k != self.key], ["approve"]
+        )
+
+    def test_matching_player_in_another_panel_and_narrative_remain_valid(self):
+        lines = [
+            *self.panel,
+            "桦木皮看了沈心一眼。",
+            "【角色档案】",
+            "【玩家 ID】沈心",
+            "【所属区服：贪婪服】",
+        ]
+        self.chapter(36, "\n".join(lines))
+        extra = [
+            {"chapter": 36, "paragraph": n, "quote": lines[n - 1]} for n in (56, 59)
+        ]
+        seen = {(36, r["paragraph"]): {r["quote"]} for r in extra}
+        checked = story.review_citations(self.work, DRAFT, extra, seen)
+        self.assertEqual([r["paragraph"] for r in checked], [56, 59])
 
     def test_out_of_scope_repeated_unseen_and_forged_citations_are_refused(self):
         for bad in [

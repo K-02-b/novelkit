@@ -177,9 +177,24 @@ def review_citations(work, item, citations, seen):
     This step runs before accepting a model verdict. A later passage can guide
     investigation but cannot establish a fact in an earlier chapter.
     """
+    from .review_window import panel_player
+
     if not isinstance(seen, dict):
         raise memory.MemoryInputError("缺少审核查证记录")
-    return _citations(work, item, citations, {}, seen=seen)
+    cache = {}
+    checked = _citations(work, item, citations, cache, seen=seen)
+    # Other drafts in the same request may have exposed a neighbouring
+    # player's fields. Match the actual panels, never the model's labels.
+    lines = cache.get((item["chapter"], "origin"))
+    if not lines or item.get("object"):  # A relationship can involve both players.
+        return checked
+    owner = panel_player(lines, item["paragraph"] - 1)
+    for source in checked:
+        if owner and source["chapter"] == item["chapter"]:
+            other = panel_player(lines, source["paragraph"] - 1)
+            if other and other != owner:
+                raise memory.MemoryInputError("补充引句属于其他角色的面板，请核对原文")
+    return checked
 
 
 def _citations(work, item, citations, cache, *, seen=None):
