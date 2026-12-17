@@ -81,3 +81,63 @@ class ReviewTools(helpers.ReviewCase):
         self.assertIn("search_rag", first["messages"][0]["content"])
         self.assertIn("潮汐来自西海", last["messages"][-1]["content"])
         self.assertNotIn("化名", last["messages"][-1]["content"])
+
+    def test_later_material_requires_a_clean_second_decision(self):
+        client = FakeClient(
+            [
+                lookup("search_source", query="潮汐", scope="future"),
+                lookup("read_passage", chapter=1, paragraph=1),
+                answer(
+                    self.key,
+                    "correct",
+                    basis="verified",
+                    value="九爷的化名是潮汐。",
+                    reason="未来揭示了化名",
+                ),
+                lookup("read_passage", chapter=3, paragraph=1),
+                lookup("search_rag", query="潮汐", scope="future"),
+                answer(self.key, "approve"),
+            ]
+        )
+        self.assertEqual(self.review_client(client)["approved"], 1)
+        calls = client.chat.completions.calls
+        self.assertIn("潮汐是九爷的化名", str(calls[1]["messages"]))
+        self.assertIn("潮汐来自西海", str(calls[3]["messages"]))
+        for call in calls[3:]:
+            self.assertNotIn("化名", str(call["messages"]))
+        self.assertEqual(calls[-1]["messages"][-1]["content"], "[]")
+        self.assertEqual(calls[-2]["messages"][-1]["content"], "[]")
+        self.assertNotIn("化名", str(self.snapshot()))
+
+    def test_failure_cannot_fall_back_to_a_future_informed_verdict(self):
+        client = FakeClient(
+            [
+                lookup("read_passage", chapter=3, paragraph=1),
+                answer(self.key, "reject", reason="后文的化名"),
+            ]
+        )
+        self.assertEqual(self.review_client(client, mode="smart")["pending"], 1)
+        self.assertNotIn("化名", str(self.snapshot()))
+
+    def test_chapter_read_rejects_paths_and_bounds(self):
+        for changes in [
+            {"chapter": True},
+            {"chapter": -1},
+            {"paragraph": 0},
+            {"chapter": "../../other"},
+            {"radius": 21},
+            {"file": "test"},
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(story_tools.Error):
+                story_tools._validate(
+                    "read_passage", {"chapter": 1, "paragraph": 1, **changes}
+                )
+        session = story_tools.Session(self.index, evidence={self.key: {}})
+        session.allow_future = True
+        session.remaining = 235
+        rows = json.loads(
+            session.lookup("read_passage", {"chapter": 3, "paragraph": 1})
+        )
+        self.assertEqual(rows[0]["chapter"], 3)
+        self.assertTrue(session.used_future)
+        self.assertGreaterEqual(session.remaining, 0)

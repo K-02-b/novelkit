@@ -32,18 +32,23 @@ _SPECS = {
     "get_evidence": ("按记录 ID 查原句依据", ("id",), ()),
 }
 _SOURCES = {
+    "read_passage": (
+        "按章号和原文非空段号查阅，可带 radius 指定前后段数（默认5，最多20），先返回目标段",
+        ("chapter", "paragraph"),
+        ("radius",),
+    ),
     "search_rag": (
         "按含义查找相似原文，优先本地向量并补充关键词，索引不可用时按词检索",
         ("query",),
         ("scope", "offset"),
     ),
     "search_source": (
-        "按关键词搜原文，按段返回本章或前文，offset 从0起，最多8段",
+        "按关键词查原文并返回章段，offset 从0起，最多8段",
         ("query",),
         ("scope", "offset"),
     ),
 }
-_SCOPES = ("past", "current")
+_SCOPES = ("past", "current", "future", "all")
 _REVIEW_SPECS = {
     **_SOURCES,
     **_SPECS,
@@ -60,6 +65,12 @@ _REVIEW_SPECS = {
 
 
 def _parameter(name, key):
+    if key in ("chapter", "paragraph"):
+        return {
+            "type": "integer",
+            "minimum": int(key == "paragraph"),
+            "maximum": 999999999,
+        }
     if key == "scope":
         return {"type": "string", "enum": list(_SCOPES)}
     if key == "query" and name in _SOURCES:
@@ -241,7 +252,9 @@ def _validate(name, args):
         if key == "scope":
             if val not in _SCOPES:
                 raise Error("原文检索范围无效")
-        elif name == "get_context" and key in ("radius", "offset"):
+        elif name == "read_passage" or (
+            name == "get_context" and key in ("radius", "offset")
+        ):
             bounds = _parameter(name, key)
             if (
                 type(val) is not int
@@ -277,6 +290,9 @@ class Session:
         self._contexts = {}
         self.corpus = None
         self.read_source = False
+        self.allow_future = False
+        self.attempt_limit = MAX_ATTEMPTS
+        self.round_limit = MAX_ROUNDS
         self.passages = defaultdict(set)
         if self.evidence:
             self._digest, source = self._source()
@@ -313,11 +329,23 @@ class Session:
         if self.corpus is None:
             self.corpus = Corpus(self.index.work)
         self.read_source = True
+        current = self.index.chapter
+        if name == "read_passage":
+            if args["chapter"] > current and not self.allow_future:
+                return []
+            rows = self.corpus.read(**args)
+            return sorted(rows, key=lambda r: abs(r["paragraph"] - args["paragraph"]))
+        scope = args.get("scope", "all")
+        if not self.allow_future:
+            if scope == "future":
+                return []
+            if scope == "all":
+                scope = "through"
         retrieve = self.corpus.rag if name == "search_rag" else self.corpus.search
         return retrieve(
             args["query"],
-            chapter=self.index.chapter,
-            scope=args.get("scope", "current"),
+            chapter=current,
+            scope=scope,
             offset=args.get("offset", 0),
         )
 
@@ -340,6 +368,10 @@ class Session:
         """Keep the exact excerpts shown, never unseen portions of the source."""
         for row in rows:
             self.passages[row["chapter"], row["paragraph"]].add(row["text"])
+
+    @property
+    def used_future(self):
+        return any(n > self.index.chapter for n, _ in self.passages)
 
     def context(
         self,
@@ -606,7 +638,11 @@ def invoke(client, model, system, user, *, work, chapter, usage, session=None):
         system += "\nget_context(id) " + _REVIEW_SPECS["get_context"][0]
         for name, (desc, required, optional) in _SOURCES.items():
             system += "\n" + name + "(" + ",".join((*required, *optional)) + ") " + desc
-        system += "。scope 可选 " + "/".join(_SCOPES) + "。"
+        system += "\n检索默认 scope=all，支持 past（前文）、current（本章）。"
+        if session.allow_future:
+            system += "还可用 future（后文）。后文只作定位线索，须回查当章及以前的独立证据。禁止提前揭示。"
+        else:
+            system += "本轮所有检索和阅读仅到当前章为止。"
     tools = _AUDIT_TOOLS if session.evidence else _TOOLS
     return run_session(
         client,
@@ -633,14 +669,15 @@ def run_session(client, model, system, user, usage, session, tools, guide):
         )
     )
     rounds = session.rounds
-    while session.attempts < MAX_ATTEMPTS:
+    maximum = getattr(session, "attempt_limit", MAX_ATTEMPTS)
+    while session.attempts < maximum:
         session.verify()
         session.attempts += 1
         final = (
             not available
-            or len(rounds) == MAX_ROUNDS
+            or len(rounds) >= getattr(session, "round_limit", MAX_ROUNDS)
             or session.remaining < 200
-            or session.attempts == MAX_ATTEMPTS
+            or session.attempts == maximum
         )
         params = {
             "model": model,

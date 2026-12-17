@@ -727,14 +727,18 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
 
 def _session(catalog, items, previous=None):
     session = story_tools.Session(catalog, evidence={row["id"]: row for row in items})
-    if previous is not None:
-        # Drop stale chat history without authorizing another budget. Reserve
-        # one final response and at most the remaining number of tool rounds.
-        session.attempts = max(
-            previous.attempts,
-            MAX_CALLS - 1 - (story_tools.MAX_ROUNDS - len(previous.rounds)),
+    if previous is None:
+        # Reserve one independent answer and enough source material for it.
+        session.allow_future = True
+        session.attempt_limit = MAX_CALLS - 1
+        session.remaining -= REVIEW_CHARS // 2
+    else:
+        # Do not carry any dialogue, untrusted reasons or future citations over.
+        session.attempts = previous.attempts
+        session.round_limit = previous.round_limit - len(previous.rounds)
+        session.remaining = previous.remaining + (
+            REVIEW_CHARS // 2 if previous.allow_future else 0
         )
-        session.remaining = previous.remaining
         session.text_only = previous.text_only
         session.formatted = previous.formatted
         session.corpus = previous.corpus
@@ -742,6 +746,35 @@ def _session(catalog, items, previous=None):
         if session.remaining < 900:
             session.initial = "[]"
     return session
+
+
+def _isolated_check(catalog, batch, contexts, previous):
+    """Let later clues locate earlier proof, without disclosing the later text."""
+    session = _session(catalog, batch, previous)
+    evidence = {}
+    for row in batch:
+        key = row["id"]
+        evidence[key] = {
+            **contexts[key],
+            "question": "之前的查证涉及后文。本轮只能依据当时可知的事实独立判断。",
+            "window": session.context(
+                key, limit=min(3600, session.remaining // (len(batch) - len(evidence)))
+            ),
+        }
+    # Earlier excerpts found while investigating the later clue can be useful.
+    # Never reuse generated summaries, search terms or a previous verdict.
+    earlier = (
+        {"chapter": n, "paragraph": p, "text": text}
+        for (n, p), parts in previous.passages.items()
+        if n <= catalog.chapter
+        for text in sorted(parts)
+        if text not in session.passages.get((n, p), ())
+    )
+    if session.remaining >= 200:
+        selected = session.pack_passages(earlier)
+        if selected:
+            evidence[batch[0]["id"]]["shared_passages"] = selected
+    return session, evidence
 
 
 def _validated(reply, items, ignored, supplemental):
@@ -907,6 +940,22 @@ class _Review:
                         reply, items, self.manual | outdated, followup or refreshed
                     )
                 )
+                if session.used_future:
+                    # Any item in this shared prompt may have been influenced,
+                    # including dismissals and edits. Never persist a provisional
+                    # conclusion if the independent verification fails.
+                    results = {
+                        row["id"]: _pending("查证涉及后文，尚未根据当时原文独立确认。")
+                        for row in batch
+                    }
+                    if session.attempts < MAX_CALLS:
+                        items = batch
+                        session, evidence = _isolated_check(
+                            self.catalog, batch, contexts, session
+                        )
+                        followup = True
+                        print("查证涉及后文，正在用当时已有的原文独立复核", flush=True)
+                        continue
                 if outdated:
                     for key in outdated:
                         results[key] = _pending(
@@ -925,6 +974,9 @@ class _Review:
                     and session.attempts < MAX_CALLS
                 ):
                     session.index = self.catalog
+                    session.allow_future = False
+                    session.remaining += REVIEW_CHARS // 2
+                    session.attempt_limit = MAX_CALLS
                     items, evidence = _followup(db, session, batch, contexts, results)
                     if items:
                         print(f"全自动审核正在复核 {len(items)} 条疑难记录", flush=True)
