@@ -1,4 +1,5 @@
 <script setup>
+import StoryEvidence from './StoryEvidence.vue'
 import { ref } from 'vue'
 import { chapterTitle } from '../book'
 import { operations } from '../story'
@@ -14,6 +15,7 @@ const actions = {
   reject: '忽略或停用',
   restore: '移回待审',
   correct: '修正',
+  cite: '补充依据',
   undo_revision: '撤销变更',
   unmerge: '撤销合并',
 }
@@ -79,6 +81,7 @@ const statuses = { pending: '待审核', approved: '已确认', rejected: '已�
               >
                 {{ chapterTitle(step.before.chapter) }} · 原文第 {{ step.before.paragraph }} 段
               </button>
+              <StoryEvidence :citations="step.before.citations" @jump="$emit('jump', $event)" />
             </template>
           </div>
         </details>

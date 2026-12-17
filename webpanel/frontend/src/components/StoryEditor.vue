@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowLeft } from '@lucide/vue'
 import { request, useLoader, workPath } from '../api'
 import { kindLabels, isEdge, operations } from '../story'
+import { chapterTitle } from '../book'
 
 const props = defineProps({ work: String, item: Object, busy: Boolean })
 const emit = defineEmits(['save', 'cancel'])
@@ -36,8 +37,9 @@ const edge = computed(() => isEdge({ kind: kind.value }))
 const earliest = computed(() =>
   preference ? current.chapter + 1 : Math.max(form.value.chapter, parent?.revealed ?? 0),
 )
+const dropCitations = ref(false)
 const initial = JSON.stringify(form.value)
-defineExpose({ dirty: () => JSON.stringify(form.value) !== initial })
+defineExpose({ dirty: () => dropCitations.value || JSON.stringify(form.value) !== initial })
 
 const { error, load, busy: reading } = useLoader()
 const original = ref([])
@@ -80,6 +82,7 @@ function save() {
       .filter(Boolean),
     until: archive.value || form.value.until === '' ? null : form.value.until,
   }
+  if (dropCitations.value) values.citations = []
   if (merge.value) values.value = parent?.value ?? current.value
   if (!preference && !edge.value) values.object = ''
   if (!preference && values.known_from === '') values.known_from = null
@@ -210,6 +213,21 @@ function save() {
         </div>
         <small v-else>没有找到这段原文。每个非空行算一段，本章共 {{ original.length }} 段。</small>
       </div>
+      <details v-if="current.citations?.length" class="pair" :open="current.stale">
+        <summary>补充证据 · {{ current.citations.length }} 处</summary>
+        <div class="stack tight">
+          <p v-for="(row, index) in current.citations" :key="index">
+            <small>{{ chapterTitle(row.chapter) }} · 原文第 {{ row.paragraph }} 段</small><br />
+            {{ row.quote }}
+          </p>
+          <small
+            >变更主体、关联对象、主引文或重新绑定失效依据时，补充证据会一并移除。原记录可在历史中查看。</small
+          >
+          <label class="check">
+            <input type="checkbox" v-model="dropCitations" />移除全部补充证据
+          </label>
+        </div>
+      </details>
       <label v-if="!merge"
         >{{ preference ? '翻译偏好和适用情形' : '事实说明' }}
         <textarea

@@ -7,6 +7,7 @@ import { job, running, cancelJob, startJob } from '../jobs'
 import {
   matchesReview,
   reviewConsent,
+  reviewBudget,
   reviewDecisions,
   reviewRange,
   reviewModes,
@@ -14,6 +15,7 @@ import {
 } from '../storyReview'
 import { useStoryModels } from '../useStoryModels'
 import ReviewOptions from './ReviewOptions.vue'
+import ReviewTrace from './ReviewTrace.vue'
 
 const props = defineProps({
   work: String,
@@ -207,7 +209,9 @@ function undo(batch) {
               >
               <small v-if="estimate.count"
                 >基础用量约为输入 {{ estimate.input_tokens.toLocaleString() }}、输出
-                {{ estimate.output_tokens.toLocaleString() }} 个 token。查证上下文和重试会增加用量，最多
+                {{ estimate.output_tokens.toLocaleString() }} 个 token。{{
+                  reviewBudget(estimate)
+                }}查证和重试会增加用量，最多
                 {{ estimate.max_calls }} 次请求，实际用量以服务商账单为准。</small
               >
             </template>
@@ -265,6 +269,13 @@ function undo(batch) {
         <div v-if="summary.handled" class="row wrap tight">
           <small v-for="detail in summary.details" :key="detail">{{ detail }}</small>
         </div>
+        <ReviewTrace
+          v-if="current.trace"
+          :key="current.id"
+          :batch="current.id"
+          :work="work"
+          :trace="current.trace"
+        />
         <button
           v-if="!current.undone"
           class="inline"

@@ -222,7 +222,14 @@ class Index:
                     k: v
                     for k, v in row.items()
                     if k
-                    not in ("id", "digest", "node_id", "target_id", "target_digest")
+                    not in (
+                        "id",
+                        "digest",
+                        "node_id",
+                        "target_id",
+                        "target_digest",
+                        "citations",
+                    )
                 }
                 self.facts[name].append(fact)
                 if row["kind"] == "setting":

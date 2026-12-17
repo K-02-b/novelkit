@@ -74,6 +74,7 @@ def _prepare(work, body, options):
     # Each source chunk contributes at most MAX_FACTS drafts. Batches do not
     # cross chapters and can only get smaller when duplicates are skipped.
     estimate["review"] = {
+        "memory_chars": story_review.REVIEW_CHARS,
         "model": choice["model"],
         "mode": choice["mode"],
         "max_calls": (

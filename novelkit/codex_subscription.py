@@ -19,7 +19,14 @@ from collections import deque
 from pathlib import Path
 
 from . import cover_store
-from .subscriptions import EmptyResponse, Error, environment, executable, validate_model
+from .subscriptions import (
+    EmptyResponse,
+    Error,
+    LookupPrompt,
+    environment,
+    executable,
+    validate_model,
+)
 
 _BACKEND = "https://chatgpt.com/backend-api"
 _PROVIDER = _BACKEND + "/codex"
@@ -258,6 +265,13 @@ class _Server:
                 instructions += " Set referenced_image_paths to " + json.dumps(
                     [ref["path"] for ref in refs]
                 )
+        elif isinstance(prompt, LookupPrompt):
+            instructions = (
+                "Reply with one JSON object. You may request evidence by returning "
+                "a queries object as plain text for NovelKit to process locally, "
+                "or return the final JSON when ready. Do not use tools, access "
+                "files or the network, or run commands."
+            )
         started = await self.request(
             "thread/start",
             cwd=cwd,

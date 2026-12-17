@@ -50,13 +50,14 @@ def record(db, key, action, *, actor="human"):
     row = db.execute("SELECT status,payload FROM facts WHERE id=?", (key,)).fetchone()
     if not row:
         raise storage.Conflict("记忆记录已变更，请刷新")
-    # Only corrections and relinking change the payload. Status changes do not
+    # Only revisions change the payload. Status changes do not
     # copy the full fact on each approval/undo cycle.
     revises = action in (
         "edit",
         "merge",
         "unmerge",
         "correct",
+        "cite",
         "update",
         "append",
         "archive",

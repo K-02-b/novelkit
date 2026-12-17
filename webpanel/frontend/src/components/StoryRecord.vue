@@ -1,4 +1,5 @@
 <script setup>
+import StoryEvidence from './StoryEvidence.vue'
 import { chapterTitle } from '../book'
 import { kindLabels, operations } from '../story'
 import { reviewDecisions } from '../storyReview'
@@ -78,6 +79,7 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
         </button>
       </div>
     </div>
+    <StoryEvidence :citations="item.citations" @jump="$emit('jump', $event)" />
     <details v-if="item.corroborates" class="pair">
       <summary>
         前文线索 · {{ chapterTitle(item.corroborates.chapter) }} 提及，{{ chapterTitle(item.chapter) }}

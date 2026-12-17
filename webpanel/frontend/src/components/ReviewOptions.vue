@@ -1,5 +1,5 @@
 <script setup>
-import { reviewModes, reviewPolicies } from '../storyReview'
+import { reviewModes, reviewPolicies, reviewAccess } from '../storyReview'
 import TaskModel from './TaskModel.vue'
 
 const mode = defineModel({ type: String, required: true })
@@ -25,6 +25,7 @@ defineEmits(['refresh'])
     </label>
     <template v-if="mode !== 'manual'">
       <small :class="{ warn: mode === 'full' }">{{ reviewPolicies[mode] }}</small>
+      <small>{{ reviewAccess }}</small>
       <TaskModel
         kind="review"
         :model-value="review.choice"

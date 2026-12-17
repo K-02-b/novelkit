@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from novelkit import agy_subscription as agy
-from novelkit import config, llm, subscriptions
+from novelkit import config, llm, story, story_tools, subscriptions
 
 _USAGE = {
     "status": "SUCCESS",
@@ -117,6 +117,46 @@ class AgYCalls(unittest.TestCase):
         self.assertIn("系统提示", seen[0])
         self.assertIn("JSON", seen[0])
         self.assertEqual(sum("章节一" in s for s in seen), 2)
+
+    def test_story_review_queries_are_text_and_results_are_fed_back(self):
+        text = "【玩家id——沈心】"
+        (self.home / "1_origin.txt").write_text(
+            text + "\n【等级：39】", encoding="utf-8"
+        )
+        row = {
+            "id": "a" * 32,
+            "kind": "identity",
+            "chapter": 1,
+            "paragraph": 1,
+            "quote": text,
+            "digest": story._digest(text),
+        }
+        index = story_tools.Index(self.home, 1)
+        session = story_tools.Session(index, evidence={row["id"]: row})
+        query = {"name": "get_context", "arguments": {"id": row["id"]}}
+        replies = [
+            {"response": json.dumps({"queries": [query]})},
+            {"response": '{"decisions":[]}'},
+        ]
+        with patch.object(agy, "run_prompt", side_effect=replies) as run:
+            result = story_tools.invoke(
+                llm.create_client(protocol="agy"),
+                "gemini-test",
+                "审核",
+                text,
+                work=self.home,
+                chapter=1,
+                usage={},
+                session=session,
+            )
+        self.assertEqual(result, {"decisions": []})
+        first, second = (call.kwargs["prompt"] for call in run.call_args_list)
+        header = first.splitlines()[0]
+        self.assertIn("queries", header)
+        self.assertNotIn("只返回最终答案", header)
+        self.assertIn("禁止使用工具", header)
+        self.assertNotIn("等级：39", first)
+        self.assertIn("等级：39", second)
 
     def test_incomplete_invalid_or_depleted_quotas_block_prompts(self):
         for value in (True, 0, -1, "0.5", 1.05, None):

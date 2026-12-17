@@ -70,6 +70,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET / POST | `/planning` | 读取、估算、启动、编辑与审核全书翻译规划 |
 | GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
 | POST | `/review` | 对已有待审剧情记忆估算或启动 AI 审核。与译稿复核的子路径独立 |
+| GET | `/review-trace?batch=<id>&before=<游标>` | 用审核批次的 `id` 和 `trace.before` 分页读取更早的查证记录。每页最多 10 组，返回 `entries` 和下一页的 `before`，为 `null` 时结束 |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
@@ -86,7 +87,7 @@ for number, row in enumerate(chapter["rows"], 1):
 
 `/story` 的记录包含 `node_id`、`topic`、`operation`、`target_id` 和修改前快照 `revisions`。新增版本沿用 `action: "create"`，携带新出处的 `chapter_version`，在 `item` 中指定已确认的 `target_id` 和 `operation`（`update`、`append`、`archive` 或 `merge`）。系统验证来源顺序、主题、视角及原版本有效性，新记录确认后才参与翻译。
 
-AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `action: "estimate"`、`mode`（`smart` 或 `full`）、`profile_id`、`model`、`profile_version`。按来源章可选 `start`、`end`，指定草稿可选非空 `ids`。`force: true` 允许重新审核仍待人工判断的草稿。估算包含 `count`、`protected`、`skipped`、`calls`、`max_calls` 等。启动时使用相同参数，改为 `action: "start"`，加上 `consent: true`、`version: estimate.version`。
+AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `action: "estimate"`、`mode`（`smart` 或 `full`）、`profile_id`、`model`、`profile_version`。按来源章可选 `start`、`end`，指定草稿可选非空 `ids`。省略范围即可跨页审核全书待审草稿。`force: true` 同时纳入 AI 曾留给人工的草稿。范围只限制目标草稿，确认前须提示审核模型可检索本书任意章节并接收原文片段。估算包含 `count`、`protected`、`skipped`、`calls`、`max_calls` 等。启动时使用相同参数，改为 `action: "start"`，加上 `consent: true`、`version: estimate.version`。
 
 联动审核在 `/observer` 的估算和启动请求中增加 `review: {"mode":"smart","profile_id":"…","model":"…"}`，沿用顶层配置版本。省略 `review` 保持人工审核。响应中的 `estimate.review.max_calls` 是额外请求上限。修改任一模型、模式或配置后须重新估算。
 
@@ -98,9 +99,18 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 `/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。
 
+新审核批次可含 `trace`，其中 `count` 是已保存的分组数，`attempts` 是实际模型请求数，`queries` 是查证项数。`entries` 默认含最新两组，每组的 `events` 记录 `tool`、`hits`、命中章段 `locations` 和可选的 `mode`。不保存查询词或正文。旧批次可无 `trace`。
+
+`/story` 的记忆可含 `citations`，每项包含 `chapter`、`paragraph`、`quote` 和原段校验值 `digest`。最多 8 处，每处引句至多 240 字，必须来自本次审核查到的本章或前文章段，不能与主引文或其他补充依据同段。任一依据失效会令整条记录标为 `stale`。编辑时可在 `changes` 中传 `"citations": []` 移除已有补充依据，不能自行写入已验证的引句。
+
 后章证实前文线索时，原记录保持 `pending` 并附带 `resolved_by`，显示待审列表时应排除这类记录。后章已确认记录的 `corroborates` 指向前文线索。两种引用都包含 `id`、`chapter`、`paragraph`、`value`、`quote`，仅用于核查出处。翻译检索按后章的生效时间处理。
 
-智能审核可以确认有依据的释义、忽略和合并出处。全自动审核还可以修正草稿和生成后续版本。两种模式均可用 `get_context(id)` 查询本批草稿对应的本章原文片段。全自动审核对未解决的条目最多追加一次复核，与初审共享每批请求上限。审核策略或模型选择有变更时应重新估算。
+智能审核可以确认有依据的释义、忽略和合并出处。全自动审核还可以修正草稿和生成后续版本，疑难项会在预算内主动补查本章及前文。两种模式均可调用以下本地只读工具。模型查到后文时，系统丢弃该轮判断，仅用本章和前文独立复核。
+
+- `get_context(id)` 按本批草稿 ID 查本章上下文，默认前后各 5 段，优先返回同一面板的连续字段。`offset` 相对主引文按段移动。`read_passage(chapter, paragraph)` 按章号和原文段号定位。两者均可指定 `radius`（0 至 20）。
+- `search_source(query)` 搜索关键词，`search_rag(query)` 用本地向量检索并辅以词语匹配，向量不可用时回退到词语匹配。可选 `scope`（`past`、`current`、`future`、`all`）和从零开始的结果偏移量 `offset`。
+
+独立审核的 `estimate.memory_chars` 与联动审核的 `estimate.review.memory_chars` 均为每批 24,000 个字符，含追加的原文、记忆和 JSON 格式占用。每批最多 4 轮查询，每轮最多 4 项，初审、复核和兼容重试合计最多 7 次模型请求。审核策略或模型选择有变更时应重新估算。
 
 `review_batches` 每个批次的 `count` 是各项互斥决策的总数，自动处理率为 `(count - pending) / count`。旧响应缺少的统计字段按零处理。
 
