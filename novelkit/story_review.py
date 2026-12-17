@@ -19,6 +19,7 @@ from itertools import groupby
 from . import (
     memory,
     observer,
+    review_nodes,
     review_proof,
     review_trace,
     review_window,
@@ -55,6 +56,8 @@ confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。
 _SMART = """智能审核。允许 approve、reject、merge、pending。明确的原文释义可以通过。
 复杂对白、别名、推断、冲突、状态变化、需要改写或调整生效时间的内容留给人工。仅自动采纳 direct。"""
 _FULL = """全自动审核。你有权决定草稿去留和版本关系。尽量在查证后直接做出决定，无法解决的矛盾和证据不足才交给人工。
+按 nodes 逐组审核。draft_ids 为同一记忆节点内按原文顺序排列的本批草稿，history 为截至本章的近期已确认版本，
+active 表示当前生效。先核对各段原文和生效时间，再比较组内事实。历史仅供核对，禁止输出其决定或改写历史。
 可以查证别名、对白、条件、隐含事实、身份与状态变化；优先查本章上下文和已有记录。区分角色知道的内容与读者知道的内容。
 除了 approve、reject、merge、pending，还可用 correct 修正独立草稿的事实说明（value 必填），
 update 更新状态、append 补充细节、archive 从本章起使原版本失效（这三种均需 target_id，可用 value 修订说明）。
@@ -190,9 +193,12 @@ def _summary(counts):
     }
 
 
-def _batches(rows):
+def _batches(rows, mode):
     for _, group in groupby(rows, key=lambda row: row["chapter"]):
         chapter = list(group)
+        if mode == "full":
+            yield from review_nodes.arrange(chapter, BATCH_SIZE)
+            continue
         for index in range(0, len(chapter), BATCH_SIZE):
             yield chapter[index : index + BATCH_SIZE]
 
@@ -325,7 +331,7 @@ def _collect(work, *, mode, start, end, ids, force):
 def _prepare(work, **scope):
     book = observer._book_id(work)
     revision, rows, protected, skipped = _collect(work, **scope)
-    calls = sum(1 for _ in _batches(rows))
+    calls = sum(1 for _ in _batches(rows, scope["mode"]))
     instructions = _instructions(scope["mode"])
     version = story._digest(
         json.dumps(
@@ -362,7 +368,7 @@ def plan(work, *, mode, start=None, end=None, ids=None, force=False):
     return _prepare(work, mode=mode, start=start, end=end, ids=ids, force=force)[-1]
 
 
-def _related(work, db, batch, sources):
+def _related(work, db, batch, sources, mode):
     """Supply only current, verified same-subject candidates from earlier passages."""
     chapter = batch[0]["chapter"]
     subjects = sorted({item["subject"] for item in batch})
@@ -381,6 +387,11 @@ def _related(work, db, batch, sources):
     active = list(story._visible(approved, chapter, viewpoint))
     clues = story_clues.candidates(work, db, batch, sources=sources)
     cache = {}
+    history = (
+        review_nodes.timelines(work, batch, approved, active, sources, cache)
+        if mode == "full"
+        else {}
+    )
     contexts = {}
     for item in batch:
         if not story._fresh(work, item, cache):
@@ -418,6 +429,8 @@ def _related(work, db, batch, sources):
                 if len(related) == 3:
                     break
         contexts[item["id"]] = {"context": text, "related": related}
+        if item["node_id"] in history:
+            contexts[item["id"]]["history"] = history[item["node_id"]]
         if clues[item["id"]]:
             contexts[item["id"]]["earlier_clues"] = clues[item["id"]]
     return contexts
@@ -428,6 +441,11 @@ def _prompt(batch, contexts, mode):
         {
             "chapter": batch[0]["chapter"],
             "mode": mode,
+            **(
+                {"nodes": review_nodes.grouped(batch, contexts)}
+                if mode == "full"
+                else {}
+            ),
             "drafts": [
                 {
                     **{
@@ -449,7 +467,7 @@ def _prompt(batch, contexts, mode):
                             "known_from",
                         )
                     },
-                    **contexts[item["id"]],
+                    **{k: v for k, v in contexts[item["id"]].items() if k != "history"},
                 }
                 for item in batch
             ],
@@ -921,7 +939,7 @@ class _Review:
         cache = {}
         if any(not story._fresh(self.work, row, cache) for row in sources.values()):
             raise storage.Conflict(_STALE)
-        current = _related(self.work, db, batch, sources)
+        current = _related(self.work, db, batch, sources, self.mode)
         outdated = {r["id"] for r in batch if current[r["id"]] != contexts[r["id"]]}
         if outdated and not changed:
             raise storage.Conflict(_STALE)
@@ -943,7 +961,7 @@ class _Review:
             batch, _ = self._active(db, batch)
             if not batch:
                 return Counter()
-            contexts = _related(work, db, batch, sources)
+            contexts = _related(work, db, batch, sources, mode)
             self.catalog.cache.clear()
             session = _session(self.catalog, batch)
             session.corpus = self.corpus
@@ -1077,7 +1095,7 @@ def run(
     counts = Counter()
     if rows:
         review = _Review(work, book, revision, batch_id, model, mode)
-        for index, batch in enumerate(_batches(rows), 1):
+        for index, batch in enumerate(_batches(rows, mode), 1):
             counts.update(review.run_batch(client, batch, index, estimate["calls"]))
     return {
         "batch_id": batch_id,
