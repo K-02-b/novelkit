@@ -1,6 +1,7 @@
 <script setup>
 import { chapterTitle } from '../book'
 import { ruleRange } from '../planning'
+import PlanLexicon from './PlanLexicon.vue'
 
 defineProps({ item: Object, busy: Boolean })
 defineEmits(['edit', 'change', 'jump'])
@@ -11,19 +12,26 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
   <article class="entry stack">
     <div class="row wrap between tight">
       <strong>{{ item.entity }} · {{ item.attribute }}</strong>
-      <small :class="{ accent: item.status === 'approved' }">{{ statusLabels[item.status] }}</small>
+      <small v-if="item.status === 'approved' && (item.stale || item.blocked)" class="warn"
+        >已暂停</small
+      >
+      <small v-else :class="{ accent: item.status === 'approved' }">{{
+        statusLabels[item.status]
+      }}</small>
     </div>
     <small v-if="item.aliases?.length">别名 · {{ item.aliases.join('、') }}</small>
     <p>{{ item.truth }}</p>
     <small
-      >{{ chapterTitle(item.established_from) }} 成立 · {{ chapterTitle(item.revealed_at) }} 揭露</small
+      >{{ chapterTitle(item.established_from) }} {{ item.kind === 'term' ? '适用' : '成立' }} ·
+      {{ chapterTitle(item.revealed_at) }} 揭露</small
     >
     <div v-for="(rule, i) of item.rules" :key="i" class="pair stack tight">
       <small class="accent"
         >{{ ruleRange(rule) }}{{ rule.viewpoint ? ' · ' + rule.viewpoint + '视角' : '' }}</small
       >
       <small v-if="rule.scene">适用场景 · {{ rule.scene }}</small>
-      <p>{{ rule.instruction }}</p>
+      <strong v-if="rule.translation" lang="en" class="en">{{ rule.translation }}</strong>
+      <p v-if="rule.instruction">{{ rule.instruction }}</p>
     </div>
     <small v-if="item.reason">{{ item.reason }}</small>
     <small v-if="item.manual || item.model">{{ item.manual ? '人工维护' : item.model }}</small>
@@ -32,6 +40,16 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
     </small>
     <p v-if="item.stale" class="warn">依据有变，已暂停使用。请编辑核对。</p>
     <p v-if="item.blocked" class="warn">{{ item.blocked }}</p>
+    <PlanLexicon v-if="item.kind === 'term'" :item="item" />
+    <details v-if="item.alternatives?.length">
+      <summary>备选译名 · {{ item.alternatives.length }} 个</summary>
+      <div class="stack tight">
+        <div v-for="(other, i) of item.alternatives" :key="i" class="stack tight pair">
+          <span lang="en" class="en">{{ other.translation }}</span>
+          <small v-if="other.reason">{{ other.reason }}</small>
+        </div>
+      </div>
+    </details>
     <details v-if="item.evidence?.length">
       <summary>原文依据 · {{ item.evidence.length }} 处</summary>
       <div class="stack tight">
@@ -72,9 +90,11 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
         <div v-for="(old, i) of item.history" :key="i" class="stack tight pair">
           <small>{{ old.at }} · {{ statusLabels[old.status] }}</small>
           <span>{{ old.attribute }} · {{ old.truth }}</span>
-          <small v-for="(rule, k) of old.rules" :key="k"
-            >{{ ruleRange(rule) }} · {{ rule.instruction }}</small
-          >
+          <small v-for="(rule, k) of old.rules" :key="k">{{
+            [ruleRange(rule), rule.translation, rule.viewpoint, rule.scene, rule.instruction]
+              .filter(Boolean)
+              .join(' · ')
+          }}</small>
         </div>
       </div>
     </details>

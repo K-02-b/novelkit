@@ -105,7 +105,7 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
         预览不发给模型，不会修改翻译选项。实际任务会按设置使用检索，模型提名、邻段和字数限制可能改变结果。
       </p>
       <p v-if="!memoryEnabled" class="warn">
-        翻译选项中已暂停本书记忆，预览不使用卡片、译例、剧情记忆、翻译偏好和翻译规划。
+        已暂停本书记忆，预览不加载卡片、译例、剧情记忆、翻译偏好和规划指令。翻译时仍使用已审定的术语译名。
       </p>
       <p v-if="!enabled" class="warn">已关闭跨章检索。下方的跨章原文仅供查看。</p>
       <p v-else-if="scope !== preference" class="warn">当前翻译选项为「{{ labels[preference] }}」。</p>

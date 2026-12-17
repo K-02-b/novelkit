@@ -16,10 +16,10 @@ const link = computed(() => {
   const { work, chapter, kind } = props.item
   if (!work || !workspace.works.some((entry) => entry.name === work)) return null
   if (kind === 'observe') return { title: '查看逐章分析', to: bookRoute(work, 'analysis') }
-  if (kind === 'plan-character')
+  if (kind === 'plan-character' || kind === 'plan-term')
     return {
       title: '查看翻译规划',
-      to: { ...bookRoute(work, 'analysis'), query: { plan: 'character', task: props.item.id } },
+      to: { ...bookRoute(work, 'analysis'), query: { plan: kind.slice(5), task: props.item.id } },
     }
   if (kind === 'story-review')
     return {

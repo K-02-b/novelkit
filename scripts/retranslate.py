@@ -188,10 +188,9 @@ def _run(args: argparse.Namespace) -> int:
 
     # ---- 术语库（作品优先，其次为全局和先登记的章节） ----
     # 局部重译的是**本章已有译文**，所以要把本章 glossary_<N>.json 也算进来：
-    # main.py 用 merged_up_to(N) 是因为第 N 章还没翻译（它的术语库正在生成），
-    # 而重译时必须沿用本章已经定下的译法，否则会各译各的。
+    # 同时采用本章适用的已审定译名，保持不同段落的译法一致。
     store = nkglossary.GlossaryStore(str(work_dir), str(GLOBAL_GLOSSARY))
-    combined = store.merged_up_to(args.chapter + 1)
+    combined = store.merged_for_request(args.chapter, include_current=True)
     chapter_text = "\n".join(s["text"] for s in segments)
 
     system_prompt = nkprompt.load_system_prompt(DEFAULT_PROMPT, work_dir)
@@ -211,7 +210,8 @@ def _run(args: argparse.Namespace) -> int:
             return EXIT_FATAL
 
     chosen, neighbors = nkcontext.partial_context(
-        work_dir, args.chapter, chapter_text, args, rows, (s["row"] for s in segments))
+        work_dir, args.chapter, chapter_text, args, rows, (s["row"] for s in segments),
+        term_plans=store.request_plans)
     future_ctx = "" if chosen.protected else nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
     style = nkcontext.style(work_dir, args.chapter, chapter_text, args)

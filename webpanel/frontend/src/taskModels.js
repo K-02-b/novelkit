@@ -6,6 +6,7 @@ export const taskLabels = {
   analysis: '分析',
   review: '审核',
   character: '人物分析',
+  term: '术语审定',
 }
 
 export function taskGroups(credentials) {

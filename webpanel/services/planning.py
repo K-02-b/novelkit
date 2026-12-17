@@ -10,7 +10,7 @@ from novelkit import config, llm, planning, planning_agent, storage
 
 from . import jobs, observer
 
-_LABELS = {"character": "人物全局分析"}
+_LABELS = {"character": "人物全局分析", "term": "术语审定"}
 
 
 def request(work, body):

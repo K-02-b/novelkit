@@ -91,13 +91,17 @@ def neighbors(rows, selected, *, distance=2, omit_english=False, limit=2400, pas
     return "\n".join(examples)
 
 
-def partial_context(work, number, source, args, rows, selected, *, omit_english=False):
+def partial_context(
+    work, number, source, args, rows, selected, *, omit_english=False, term_plans=None
+):
     """Use original paragraph coordinates even for gapped, merged or sparse rows."""
     selected = tuple(selected)
     positions = planned_context.positions(rows, selected)
     distance = getattr(args, "neighbors", 2)
     nearby = neighbors(rows, selected, distance=distance, omit_english=omit_english)
-    chosen = continuity(work, number, source, args, nearby, positions=positions)
+    chosen = continuity(
+        work, number, source, args, nearby, positions=positions, term_plans=term_plans
+    )
     if chosen.protected and nearby:
         # A paragraph after the selection may contain the reveal itself.
         earlier = neighbors(
@@ -105,14 +109,23 @@ def partial_context(work, number, source, args, rows, selected, *, omit_english=
         )
         if earlier != nearby:
             nearby = earlier
-            chosen = memory.select(work, number, source, nearby, positions=positions)
+            chosen = memory.select(
+                work,
+                number,
+                source,
+                nearby,
+                positions=positions,
+                term_plans=term_plans,
+                enabled=not getattr(args, "no_memory", False),
+            )
     return chosen, nearby
 
 
-def continuity(work, number, source, args, nearby="", *, positions=None):
-    if getattr(args, "no_memory", False):
-        return memory.Selection()
-    chosen = memory.select(work, number, source, nearby, positions=positions)
+def continuity(work, number, source, args, nearby="", *, positions=None, term_plans=None):
+    chosen = memory.select(
+        work, number, source, nearby, positions=positions, term_plans=term_plans,
+        enabled=not getattr(args, "no_memory", False),
+    )
     if chosen.protected:
         ui.info("翻译规划保护揭露顺序，本次不引用后文")
     if chosen.omitted_rules:

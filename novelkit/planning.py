@@ -18,10 +18,10 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
-from . import align, memory, storage, story, text
+from . import align, memory, storage, story, term_planning, text
 
 FILE = "translation_plans.sqlite3"
-KINDS = ("character",)
+KINDS = ("character", "term")
 Error = memory.MemoryInputError
 _MAX = 999999999
 
@@ -137,7 +137,7 @@ def _overlap(a, b):
     return first <= other_last and last >= other_first
 
 
-def _rule(raw):
+def _rule(raw, kind):
     if not isinstance(raw, dict):
         raise Error("请填写翻译指令")
     rule = {"start": story._number(raw.get("start"))}
@@ -150,8 +150,16 @@ def _rule(raw):
     rule.update(
         viewpoint=_field(raw.get("viewpoint", ""), "视角", 32),
         scene=_field(raw.get("scene", ""), "场景条件", 120),
-        instruction=_field(raw.get("instruction", ""), "翻译指令", 400, required=True),
+        instruction=_field(
+            raw.get("instruction", ""), "翻译指令", 400, required=kind == "character"
+        ),
     )
+    if kind == "term":
+        if any(
+            rule[k] for k in ("scene", "viewpoint", "start_paragraph", "end_paragraph")
+        ):
+            raise Error("术语译名按章生效，请用语境区分义项")
+        rule["translation"] = term_planning.english(raw.get("translation"))
     return rule
 
 
@@ -174,10 +182,13 @@ def validate(work, kind, raw, *, manual=False):
     """Untrusted input can propose free-form attributes, never its own authority."""
     if kind not in KINDS or not isinstance(raw, dict):
         raise Error("请选择有效的规划类别")
-    name = _name(raw.get("entity"))
+    is_term = kind == "term"
+    name = (term_planning.term if is_term else _name)(raw.get("entity"))
     aliases = list(
         dict.fromkeys(
-            _name(s) for s in _array(raw.get("aliases", []), "别名", 12) if s != name
+            _name(s)
+            for s in _array(raw.get("aliases", []), "别名", 0 if is_term else 12)
+            if s != name
         )
     )
     cache = {}
@@ -191,18 +202,40 @@ def validate(work, kind, raw, *, manual=False):
         n in e["quote"] for e in evidence for n in [name, *aliases]
     ):
         raise Error("至少一处引文须含原词、人物名或别名")
-    rules = [_rule(r) for r in _array(raw.get("rules"), "翻译指令", 16, minimum=1)]
+    rules = [
+        _rule(r, kind) for r in _array(raw.get("rules"), "翻译指令", 16, minimum=1)
+    ]
     for i, rule in enumerate(rules):
         for other in rules[:i]:
             if _overlap(rule, other) and all(
                 rule[k] == other[k] for k in ("scene", "viewpoint")
             ):
                 raise Error("相同视角和场景的翻译指令不能重叠，请合并或调整章段")
+    extra = {}
+    if is_term:
+        context = _field(raw.get("context", ""), "语境", 120)
+        attribute = context or "固定译名"
+        alternatives = []
+        for other in _array(raw.get("alternatives", []), "备选译名", 8):
+            if not isinstance(other, dict):
+                raise Error("请检查备选译名和取舍依据")
+            alternatives.append(
+                {
+                    "translation": term_planning.english(other.get("translation")),
+                    "reason": _field(other.get("reason", ""), "取舍依据", 400),
+                }
+            )
+        extra.update(context=context, alternatives=alternatives)
+    else:
+        attribute = _field(raw.get("attribute"), "属性", 64, required=True)
     return {
+        **extra,
         "entity": name,
         "aliases": aliases,
-        "attribute": _field(raw.get("attribute"), "属性", 64, required=True),
-        "truth": _field(raw.get("truth"), "属性内容", 600, required=True),
+        "attribute": attribute,
+        "truth": _field(
+            raw.get("truth"), "术语含义" if is_term else "属性内容", 600, required=True
+        ),
         "established_from": story._number(
             raw.get("established_from", rules[0]["start"])
         ),
@@ -276,9 +309,27 @@ def _records(db, kind=None, *, approved=False):
     ]
 
 
-def _conflict(item, others):
+def _authority(item, catalog):
+    if item["kind"] == "term":
+        return term_planning.blocked(catalog.get(item["entity"]), item)
+    return ""
+
+
+def _conflict(item, others, catalog):
+    blocked = _authority(item, catalog)
+    if blocked:
+        return blocked
     for other in others:
-        if other["id"] == item.get("id") or other["attribute"] != item["attribute"]:
+        if other["id"] == item.get("id"):
+            continue
+        if item["kind"] == "term":
+            if (
+                item["context"]
+                and other["context"]
+                and item["context"] != other["context"]
+            ):
+                continue
+        elif other["attribute"] != item["attribute"]:
             continue
         if any(
             _overlap(a, b)
@@ -287,7 +338,8 @@ def _conflict(item, others):
             for a in item["rules"]
             for b in other["rules"]
         ):
-            return "该属性已有生效规划，请先停用旧版或调整适用范围"
+            label = "该术语" if item["kind"] == "term" else "该属性"
+            return label + "已有生效规划，请先停用旧版或调整适用范围"
     return ""
 
 
@@ -295,19 +347,35 @@ def _key(item):
     return item["kind"], item["entity"]
 
 
-def _approved(work, db):
+def _approved(work, db, kind, catalog):
     result = defaultdict(list)
     cache = {}
-    for item in _records(db, approved=True):
-        if _fresh(work, item, cache):
+    for item in _records(db, kind, approved=True):
+        if not _authority(item, catalog) and _fresh(work, item, cache):
             result[_key(item)].append(item)
     return result
 
 
 def active(work, kind="character"):
-    cache = {}
     with _database(work) as db:
-        return [r for r in _records(db, kind, approved=True) if _fresh(work, r, cache)]
+        if (
+            not db
+            or not db.execute(
+                "SELECT 1 FROM plans WHERE kind=? AND status='approved' LIMIT 1",
+                (kind,),
+            ).fetchone()
+        ):
+            return []
+        catalog = term_planning.catalog(work) if kind == "term" else {}
+        grouped = _approved(work, db, kind, catalog)
+    # When old evidence or a glossary reverts, two previously disjoint
+    # decisions can become eligible again. Never resolve this by row order.
+    return [
+        r
+        for group in grouped.values()
+        for r in group
+        if not _conflict(r, group, catalog)
+    ]
 
 
 def checkpoints(work, kind):
@@ -365,7 +433,8 @@ def publish(work, *, kind, model, plans, completed, reviews=None):
     if reviews is not None and len(reviews) != len(plans):
         raise Error("审核结果与本批规划不符")
     with _database(work, write=True) as db:
-        approved = _approved(work, db) if reviews else {}
+        catalog = term_planning.catalog(work) if kind == "term" and reviews else {}
+        approved = _approved(work, db, kind, catalog) if reviews else {}
         reserved = {
             (_key(r), r["attribute"])
             for r in (_records(db, kind) if reviews else ())
@@ -386,7 +455,13 @@ def publish(work, *, kind, model, plans, completed, reviews=None):
             if reviews:
                 item = {**record, "kind": kind, "id": key}
                 group = approved[_key(item)]
-                blocked = _conflict(item, group)
+                blocked = _conflict(item, group, catalog)
+                if kind == "term" and any(
+                    e["context"] in ("", item["context"])
+                    and any(r["translation"] != e["translation"] for r in item["rules"])
+                    for e in catalog.get(item["entity"], {}).get("entries", [])
+                ):
+                    blocked = blocked or "与已有译名不同，请人工核对后再确认。"
                 if (_key(item), item["attribute"]) in reserved:
                     blocked = blocked or "该项已有人工决定，请核对后再确认。"
                 review = _review(item, reviews[i], blocked)
@@ -481,13 +556,33 @@ def book(work):
         version = _version(db)
     approved = defaultdict(list)
     cache = {}
+    catalog, unavailable = {}, ""
+    if any(i["kind"] == "term" for i in items):
+        # A damaged legacy file must not block access to character plans
+        # or make an already committed edit appear to have failed.
+        try:
+            catalog = term_planning.catalog(work, include_conflicts=True)
+        except (storage.Conflict, OSError):
+            unavailable = "无法核对现有术语库，请修复后再使用审定译名。"
     for item in items:
+        if item["kind"] == "term":
+            existing = catalog.get(item["entity"], {})
+            item["entries"] = existing.get("entries", [])
+            item["conflicts"] = existing.get("conflicts", [])
         item["history"] = previous[item["id"]]
         item["stale"] = not _fresh(work, item, cache)
-        if item["status"] == "approved" and not item["stale"]:
+        if (
+            item["status"] == "approved"
+            and not item["stale"]
+            and not _authority(item, catalog)
+        ):
             approved[_key(item)].append(item)
     for item in items:
-        item["blocked"] = _conflict(item, approved[_key(item)])
+        item["blocked"] = (
+            unavailable
+            if item["kind"] == "term" and unavailable
+            else _conflict(item, approved[_key(item)], catalog)
+        )
     _impacts(work, items)
     return {"ok": True, "version": version, "items": items}
 
@@ -542,7 +637,10 @@ def update(work, body):
             if status != "pending" or not _fresh(work, record, {}):
                 raise storage.Conflict("请先核对待审状态和原文依据")
             item = {**record, "kind": kind, "id": key}
-            conflict = _conflict(item, _approved(work, db)[_key(item)])
+            catalog = term_planning.catalog(work) if kind == "term" else {}
+            conflict = _conflict(
+                item, _approved(work, db, kind, catalog)[_key(item)], catalog
+            )
             if conflict:
                 raise storage.Conflict(conflict)
             status = "approved"

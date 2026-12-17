@@ -22,7 +22,7 @@ test('planning saves only the group and model, independent of extraction and rev
     removeItem: (key) => data.delete(key),
   }
   t.after(() => delete globalThis.localStorage)
-  const stages = ['character', 'analysis', 'review']
+  const stages = ['character', 'term', 'analysis', 'review']
   for (const kind of stages)
     rememberAnalysis(
       '甲',
@@ -56,11 +56,19 @@ test('planning estimate and consent identify the target model, price ceiling, an
     force: false,
     audit: true,
   })
-  const plan = { kind: 'character', model: 'text', version: 'snapshot', calls: 2, max_calls: 16 }
+  const plan = {
+    kind: 'character',
+    model: 'text',
+    version: 'snapshot',
+    calls: 2,
+    max_calls: 16,
+    audit: true,
+  }
   assert.equal(matchesEstimate(options, plan), true)
   for (const override of [
     { model: 'other' },
     { kind: 'other' },
+    { audit: false },
     { version: '' },
     { max_calls: 1 },
     { calls: -1 },
@@ -71,6 +79,53 @@ test('planning estimate and consent identify the target model, price ceiling, an
   for (const detail of ['甲', '人物全局分析', 'text', 'example.test', '最多 16 次', 'Codex', '自动确认'])
     assert.ok(prompt.includes(detail))
   assert.match(planningConsent('甲', plan, group, false), /仅保存为待审核/)
+  const termNotice = planningConsent('甲', { ...plan, kind: 'term' }, group, false)
+  assert.match(termNotice, /术语审定/)
+  assert.match(termNotice, /术语库译名和冲突记录/)
+})
+
+test('term decisions retain meanings, alternatives and ordered chapter-specific translations', () => {
+  const item = {
+    kind: 'term',
+    entity: '灵脉',
+    context: '地理',
+    truth: '地下能量网络',
+    rules: [
+      {
+        start: 0,
+        end: 8,
+        translation: 'Vein',
+        instruction: '暂不表明用途',
+        scene: '',
+        start_paragraph: null,
+      },
+    ],
+    alternatives: [{ translation: 'Spirit Meridian', reason: '易联想到经络' }],
+    entries: [{ translation: 'Old', locked: true }],
+    blocked: '保留锁定译名',
+    conflicts: [],
+    status: 'pending',
+  }
+  const form = editPlan(item)
+  form.rules.push(nextRule(form.rules[0]))
+  form.rules[1].translation = 'Ley Line'
+  form.alternatives[0].reason = '更适合经络'
+  const values = planValues(form)
+  assert.deepEqual(values.rules, [
+    { start: 0, end: 8, translation: 'Vein', instruction: '暂不表明用途' },
+    { start: 9, end: null, translation: 'Ley Line', instruction: '' },
+  ])
+  assert.equal(values.context, '地理')
+  assert.equal(values.attribute, '地理')
+  assert.equal(item.alternatives[0].reason, '易联想到经络')
+  for (const field of ['entries', 'conflicts', 'blocked', 'status', 'aliases'])
+    assert.ok(!(field in values))
+  for (const word of ['地理', 'spirit', 'vein'])
+    assert.deepEqual(matchingPlans([item], 'pending', word), [item])
+  const fixed = planValues(editPlan({ kind: 'term' }))
+  assert.equal(fixed.context, '')
+  assert.equal(fixed.attribute, '固定译名')
+  assert.equal(fixed.rules[0].translation, '')
 })
 
 test('open attributes and instructions survive editing without server-owned metadata', () => {

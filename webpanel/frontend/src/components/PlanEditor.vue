@@ -2,14 +2,17 @@
 import { computed, ref } from 'vue'
 import { Plus, Trash2 } from '@lucide/vue'
 import { editPlan, names, nextRule, planValues } from '../planning'
+import PlanLexicon from './PlanLexicon.vue'
 
 const props = defineProps({ item: Object, busy: Boolean })
 const emit = defineEmits(['save', 'cancel'])
+const term = props.item.kind === 'term'
 const form = ref(editPlan(props.item))
 const original = JSON.stringify(form.value)
 defineExpose({ dirty: () => JSON.stringify(form.value) !== original })
 const max = 999999999
 const invalidAliases = computed(() => {
+  if (term) return false
   const aliases = names(form.value.aliases)
   return aliases.length > 12 || aliases.some((name) => name.length > 64)
 })
@@ -26,52 +29,76 @@ function save() {
         <strong>{{ item.id ? '编辑规划' : '新增规划' }}</strong>
         <button type="button" class="small ghost" @click="$emit('cancel')">取消</button>
       </div>
-      <div class="fields">
+      <template v-if="term">
+        <div class="fields">
+          <label
+            >原词<input v-model.trim="form.entity" required maxlength="64" placeholder="如 灵脉"
+          /></label>
+          <label
+            >语境（可选）<input v-model.trim="form.context" maxlength="120" placeholder="留空为固定译名"
+          /></label>
+        </div>
+        <small>多义词请为每种含义分别新增一条规划，沿用术语库已有的语境名称。</small>
+        <PlanLexicon v-if="form.entity === item.entity" :item="item" />
         <label
-          >人物或对象<input v-model.trim="form.entity" required maxlength="64" placeholder="如 九爷"
+          >词义<textarea
+            v-model.trim="form.truth"
+            required
+            maxlength="600"
+            rows="3"
+            placeholder="如 横贯山脉的能量通道"
+          />
+        </label>
+      </template>
+      <template v-else>
+        <div class="fields">
+          <label
+            >人物或对象<input v-model.trim="form.entity" required maxlength="64" placeholder="如 九爷"
+          /></label>
+          <label>别名（可选）<input v-model.trim="form.aliases" placeholder="多个用顿号分隔" /></label>
+        </div>
+        <small v-if="invalidAliases" class="warn">别名最多 12 个，每个最多 64 字。</small>
+        <label
+          >属性名<input
+            v-model.trim="form.attribute"
+            required
+            maxlength="64"
+            placeholder="如 意识构成、真名规则"
         /></label>
-        <label>别名（可选）<input v-model.trim="form.aliases" placeholder="多个用顿号分隔" /></label>
-      </div>
-      <small v-if="invalidAliases" class="warn">别名最多 12 个，每个最多 64 字。</small>
-      <label
-        >属性名<input
-          v-model.trim="form.attribute"
-          required
-          maxlength="64"
-          placeholder="如 意识构成、真名规则"
-      /></label>
-      <label
-        >属性内容<textarea
-          v-model.trim="form.truth"
-          required
-          maxlength="600"
-          rows="3"
-          placeholder="如 三个意识共用一具身体"
-        />
-      </label>
+        <label
+          >属性内容<textarea
+            v-model.trim="form.truth"
+            required
+            maxlength="600"
+            rows="3"
+            placeholder="如 三个意识共用一具身体"
+          />
+        </label>
+      </template>
       <div class="bounds">
         <label
-          >属性成立章<input
-            type="number"
-            min="0"
-            :max="max"
-            v-model.number="form.established_from"
-            required
+          >{{ term ? '首次适用章' : '属性成立章'
+          }}<input type="number" min="0" :max="max" v-model.number="form.established_from" required
         /></label>
         <label
           >读者知晓章<input type="number" min="0" :max="max" v-model.number="form.revealed_at" required
         /></label>
       </div>
-      <small>第 0 章为简介。属性可先存在、后揭露。请在下方分别填写各阶段可让翻译模型看到的指令。</small>
+      <small v-if="term"
+        >第 0 章为简介。可在揭露词义前先用中性译名。请确保语境名称和各阶段指令不泄露后文。</small
+      >
+      <small v-else
+        >第 0 章为简介。属性可先存在、后揭露。请在下方分别填写各阶段可让翻译模型看到的指令。</small
+      >
       <div class="stack tight">
         <div v-for="(rule, i) in form.rules" :key="i" class="entry stack">
           <div class="row between tight">
-            <strong>指令 {{ i + 1 }}</strong>
+            <strong>{{ term ? '译法' : '指令' }} {{ i + 1 }}</strong>
             <button
               type="button"
               class="small ghost danger"
               v-if="form.rules.length > 1"
-              :aria-label="'移除指令 ' + (i + 1)"
+              :aria-label="(term ? '移除译法 ' : '移除指令 ') + (i + 1)"
               @click="form.rules.splice(i, 1)"
             >
               <Trash2 />移除
@@ -90,16 +117,27 @@ function save() {
                 placeholder="不限"
             /></label>
           </div>
-          <label
-            >翻译指令<textarea
-              v-model.trim="rule.instruction"
+          <label v-if="term"
+            >英文译名<input
+              v-model.trim="rule.translation"
               required
+              maxlength="160"
+              placeholder="如 Ley Line"
+          /></label>
+          <label
+            >{{ term ? '翻译指令（可选）' : '翻译指令'
+            }}<textarea
+              v-model.trim="rule.instruction"
+              :required="!term"
               maxlength="400"
               rows="3"
-              placeholder="如 保留人称的异常切换，不要自行统一。"
+              :placeholder="
+                term ? '如 仅用于地脉，人体经络另译。' : '如 保留人称的异常切换，不要自行统一。'
+              "
             />
           </label>
           <details
+            v-if="!term"
             :open="!!(rule.viewpoint || rule.scene || rule.start_paragraph || rule.end_paragraph)"
           >
             <summary>段落、视角与场景限制</summary>
@@ -145,9 +183,29 @@ function save() {
           v-if="form.rules.length < 16"
           @click="form.rules.push(nextRule(form.rules.at(-1)))"
         >
-          <Plus />添加指令
+          <Plus />{{ term ? '添加分章译法' : '添加指令' }}
         </button>
       </div>
+      <details v-if="term" :open="!!form.alternatives.length">
+        <summary>备选译名 · {{ form.alternatives.length }} 个</summary>
+        <div class="stack tight">
+          <div v-for="(option, i) of form.alternatives" :key="i" class="stack entry">
+            <label>备选译名<input v-model.trim="option.translation" required maxlength="160" /></label>
+            <label>取舍理由<textarea v-model.trim="option.reason" maxlength="400" rows="2" /></label>
+            <button type="button" class="small ghost danger" @click="form.alternatives.splice(i, 1)">
+              移除备选
+            </button>
+          </div>
+          <button
+            type="button"
+            class="small"
+            v-if="form.alternatives.length < 8"
+            @click="form.alternatives.push({ translation: '', reason: '' })"
+          >
+            <Plus />添加备选译名
+          </button>
+        </div>
+      </details>
       <details :open="!!form.evidence.length">
         <summary>原文依据 · {{ form.evidence.length }} 处</summary>
         <div class="stack tight">

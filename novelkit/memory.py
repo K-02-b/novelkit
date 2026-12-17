@@ -363,9 +363,22 @@ class Selection:
 
 
 def select(
-    work: Path, number: int, source: str, nearby="", *, data=None, positions=None
+    work: Path,
+    number: int,
+    source: str,
+    nearby="",
+    *,
+    data=None,
+    positions=None,
+    enabled=True,
+    term_plans=None,
 ):
     """Newest applicable character state and verified, past-only parallel examples."""
+    vocabulary = planned_context.terms(work, number, source, term_plans)
+    if not enabled:
+        # --no-memory does not remove approved names from the glossary. Keep
+        # their embargo on future sources without sending any book memory.
+        return Selection(positions=positions, protected=bool(vocabulary.protected))
     if data is None:
         data = load(work)
     result = Selection(positions=positions)
@@ -385,6 +398,8 @@ def select(
     plan = planned_context.select(
         work, number, source, nearby, positions, active, facts, ambiguous
     )
+    plan.rules.extend(vocabulary.rules)
+    plan.protected.update(vocabulary.protected)
     result.protected = bool(plan.protected)
     if (
         not focus

@@ -275,7 +275,7 @@ def _run(args: argparse.Namespace) -> int:
     # 本章 glossary_<N>.json 里的词条多半是上一轮（翻译或精修）自动产出的，
     # 而用户这次的要求很可能正是"这个词应该换个译法"；把它当既定译法注入
     # 会让模型不敢改。作品级 / 全局术语库照常注入（那是人工基准）。
-    combined = store.merged_for_translation(args.chapter)
+    combined = store.merged_for_request(args.chapter)
     chapter_text = "\n".join(s["zh"] for s in plan)
     future_ctx = nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
@@ -319,7 +319,7 @@ def _run(args: argparse.Namespace) -> int:
         focus = "\n".join(seg["zh"] for seg in batch)
         chosen, neighbors = nkcontext.partial_context(
             work_dir, args.chapter, focus, args, rows, (s["row"] for s in batch),
-            omit_english=args.ignore_draft)
+            omit_english=args.ignore_draft, term_plans=store.request_plans)
         future = "" if chosen.protected else future_ctx
         active = store.filter_for_content(combined, focus, future)
         style = nkcontext.style(work_dir, args.chapter, focus, args)

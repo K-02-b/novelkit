@@ -1,7 +1,7 @@
 import { chapterTitle } from './book.js'
 import { usageNotice } from './taskModels.js'
 
-export const planningNames = { character: '人物全局分析' }
+export const planningNames = { character: '人物全局分析', term: '术语审定' }
 
 export function names(text) {
   return [
@@ -30,6 +30,7 @@ export function matchesEstimate(options, estimate) {
   return (
     estimate?.kind === options.kind &&
     estimate.model === options.model &&
+    estimate.audit === options.audit &&
     !!estimate.version &&
     Number.isSafeInteger(estimate.calls) &&
     estimate.calls >= 0 &&
@@ -39,18 +40,22 @@ export function matchesEstimate(options, estimate) {
 }
 
 export function planningConsent(work, plan, group, audit) {
+  const term = plan.kind === 'term'
+  const sources =
+    '相关人物卡、已确认记忆、待审线索、原文片段' + (term ? '及相关术语库译名和冲突记录' : '')
   return [
     `《${work}》· ${planningNames[plan.kind]}`,
-    `将相关人物卡、已确认记忆、待审线索和原文片段发送给「${group.name}」的 ${plan.model}（${group.recipient}）。允许模型按需查阅本书任意章节和相关记忆。`,
+    `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。允许模型按需查阅本书任意章节和相关记忆。`,
     `基础请求 ${plan.calls} 次，含查证、复核及重试最多 ${plan.max_calls} 次。` + usageNotice(group),
     audit
       ? '允许同一模型复核新建议，自动确认有依据且无冲突的规划。疑难项仍交给人工。'
       : '结果仅保存为待审核规划。',
-    '确认后供翻译使用，不改写已译正文。',
+    term ? '确认后按章使用译名，不改写原术语库或已译正文。' : '确认后供翻译使用，不改写已译正文。',
   ].join('\n')
 }
 
-export function newRule(start = 1) {
+export function newRule(start = 1, term = false) {
+  if (term) return { start, end: null, translation: '', instruction: '' }
   return {
     start,
     end: null,
@@ -63,10 +68,11 @@ export function newRule(start = 1) {
 }
 
 export function nextRule(last) {
-  if (last.end == null || last.end === '') return newRule(last.start)
+  const term = 'translation' in last
+  if (last.end == null || last.end === '') return newRule(last.start, term)
   return last.end_paragraph
     ? { ...newRule(last.end), start_paragraph: last.end_paragraph + 1 }
-    : newRule(last.end + 1)
+    : newRule(last.end + 1, term)
 }
 
 function endpoint(chapter, paragraph) {
@@ -82,26 +88,31 @@ export function ruleRange(rule) {
 
 // Never forward server-owned IDs, review states, audit history or digests as editable fields.
 export function editPlan(item) {
+  const term = item.kind === 'term'
+  const fields = term
+    ? {
+        context: item.context || '',
+        alternatives: (item.alternatives || []).map(({ translation, reason }) => ({
+          translation,
+          reason,
+        })),
+      }
+    : {
+        aliases: (item.aliases || []).join('、'),
+        attribute: item.attribute || '',
+      }
   return {
     entity: item.entity || '',
-    aliases: (item.aliases || []).join('、'),
-    attribute: item.attribute || '',
+    ...fields,
     truth: item.truth || '',
     established_from: item.established_from ?? 1,
     revealed_at: item.revealed_at ?? 1,
     reason: item.reason || '',
-    rules: item.rules?.map(
-      ({ start, end, start_paragraph, end_paragraph, viewpoint, scene, instruction }) => ({
-        ...newRule(),
-        start,
-        end,
-        start_paragraph,
-        end_paragraph,
-        viewpoint,
-        scene,
-        instruction,
-      }),
-    ) || [newRule()],
+    rules: item.rules?.map((rule) => {
+      const editable = newRule(1, term)
+      for (const key of Object.keys(editable)) editable[key] = rule[key] ?? editable[key]
+      return editable
+    }) || [newRule(1, term)],
     evidence: (item.evidence || []).map(({ chapter, paragraph, quote }) => ({
       chapter,
       paragraph,
@@ -115,14 +126,17 @@ function optional(number) {
 }
 
 export function planValues(form) {
+  const term = 'context' in form
   return {
     ...form,
-    aliases: names(form.aliases),
+    ...(term ? { attribute: form.context || '固定译名' } : { aliases: names(form.aliases) }),
     rules: form.rules.map((rule) => ({
       ...rule,
       end: optional(rule.end),
-      start_paragraph: optional(rule.start_paragraph),
-      end_paragraph: optional(rule.end) == null ? null : optional(rule.end_paragraph),
+      ...(!term && {
+        start_paragraph: optional(rule.start_paragraph),
+        end_paragraph: optional(rule.end) == null ? null : optional(rule.end_paragraph),
+      }),
     })),
   }
 }
@@ -137,8 +151,10 @@ export function matchingPlans(rows, status, query) {
         row.entity,
         ...(row.aliases || []),
         row.attribute,
+        row.context,
         row.truth,
-        ...row.rules.map((rule) => rule.instruction),
+        ...row.rules.flatMap((rule) => [rule.instruction, rule.translation]),
+        ...(row.alternatives || []).map((candidate) => candidate.translation),
       ]
         .join(' ')
         .toLowerCase()

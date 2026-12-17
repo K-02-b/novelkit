@@ -1,5 +1,6 @@
 """Integration tests using a local book and a fake translation endpoint."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,7 +10,33 @@ from novelkit import context, memory, planning, storage, story
 from webpanel.services import continuity
 
 
-class PlanningContext(Workspace):
+class PlanFixture(Workspace):
+    def save(self, *, approve=True, **changes):
+        planning.update(
+            self.work,
+            {
+                "version": planning.book(self.work)["version"],
+                "action": "save",
+                "kind": self.kind,
+                "item": {**self.record, **changes},
+            },
+        )
+        book = planning.book(self.work)
+        if approve:
+            planning.update(
+                self.work,
+                {
+                    "version": book["version"],
+                    "id": book["items"][0]["id"],
+                    "action": "approve",
+                },
+            )
+        return book
+
+
+class PlanningContext(PlanFixture):
+    kind = "character"
+
     def setUp(self):
         super().setUp()
         self.source = "摆渡人向林舟挥手。"
@@ -35,28 +62,6 @@ class PlanningContext(Workspace):
                 {"start": 4, "instruction": "可用 her"},
             ],
         }
-
-    def save(self, *, approve=True, **changes):
-        planning.update(
-            self.work,
-            {
-                "version": planning.book(self.work)["version"],
-                "action": "save",
-                "kind": "character",
-                "item": {**self.record, **changes},
-            },
-        )
-        book = planning.book(self.work)
-        if approve:
-            planning.update(
-                self.work,
-                {
-                    "version": book["version"],
-                    "id": book["items"][0]["id"],
-                    "action": "approve",
-                },
-            )
-        return book
 
     def test_only_approved_fresh_instructions_never_future_evidence(self):
         pending = self.save(approve=False)
@@ -248,3 +253,121 @@ class PlanningContext(Workspace):
         ):
             engine.translate_chapter(2)
         self.assertFalse((self.work / "2_translated.txt").exists())
+
+
+class TermDirections(PlanFixture):
+    kind = "term"
+
+    def setUp(self):
+        super().setUp()
+        self.source = "圣石发亮了。"
+        self.chapter(2, self.source)
+        self.chapter(4, "圣石是龙的心脏。")
+        self.record = {
+            "entity": "圣石",
+            "truth": "龙的心脏",
+            "revealed_at": 4,
+            "evidence": [{"chapter": 4, "paragraph": 1, "quote": "圣石是龙的心脏。"}],
+            "alternatives": [{"translation": "Ruby", "reason": "备选理由"}],
+            "rules": [
+                {
+                    "start": 1,
+                    "end": 3,
+                    "translation": "Relic",
+                    "instruction": "首字母大写",
+                },
+                {"start": 4, "translation": "Dragonheart"},
+            ],
+        }
+
+    def test_temporary_name_only_in_its_chapters_and_not_saved_as_a_new_term(self):
+        self.save()
+        engine = self.engine(
+            [
+                response(
+                    translated_content="The Relic glowed.",
+                    new_fixed_terms={"圣石": "Relic"},
+                )
+            ],
+            "--future",
+            "-1",
+            "--rag",
+            "--no-rag-ask",
+            n=2,
+        )
+        self.assertEqual(engine.translate_chapter(2).status, "ok")
+        system, user = engine.client.chat.completions.calls[0]["messages"]
+        self.assertIn("Relic", system["content"])
+        self.assertIn("译作 Relic。首字母大写", user["content"])
+        for hidden in ("Dragonheart", "龙的心脏", "Ruby", "备选理由", "<future"):
+            self.assertNotIn(hidden, system["content"] + user["content"])
+        self.assertNotIn("圣石", engine.store.chapter(2)["fixed_terms"])
+        self.assertIn("Dragonheart", memory.select(self.work, 4, self.source).block)
+        self.assertNotIn("Relic", memory.select(self.work, 4, self.source).block)
+
+    def test_contextual_preview_and_manual_lock_supersedes_plan(self):
+        self.save(context="圣物")
+        body = {"chapter_version": storage.version(self.work, 2), "scope": "all"}
+        preview = continuity.preview(self.work, 2, body)
+        self.assertEqual(
+            preview["planning"],
+            [
+                {
+                    "entity": "圣石",
+                    "instruction": "译作 Relic。首字母大写",
+                    "scene": "圣物",
+                }
+            ],
+        )
+        self.assertFalse(any(item["snippets"] for item in preview["matches"]))
+        self.assertFalse(
+            continuity.preview(self.work, 2, dict(body, keyword="圣石"))["matches"]
+        )
+        (self.work / "glossary.json").write_text(
+            json.dumps({"contextual_terms": {"圣石": {"圣物": "Stone"}}}),
+            encoding="utf-8",
+        )
+        self.assertFalse(continuity.preview(self.work, 2, body)["planning"])
+
+    def test_no_memory_keeps_formal_terms_and_hides_their_future_sources(self):
+        self.save()
+        engine = self.engine(
+            [response(translated_content="The Relic glowed.")],
+            "--no-memory",
+            "--future",
+            "-1",
+            "--rag",
+            "--no-rag-ask",
+            n=2,
+        )
+        self.assertEqual(engine.translate_chapter(2).status, "ok")
+        system, user = engine.client.chat.completions.calls[0]["messages"]
+        self.assertIn("Relic", system["content"])
+        for hidden in ("book_memory", "首字母大写", "龙的心脏", "<future"):
+            self.assertNotIn(hidden, user["content"])
+
+    def test_changed_authority_during_request_preserves_model_result(self):
+        self.save()
+        engine = self.engine([response(translated_content="The Relic glowed.")], n=2)
+        original = engine._invoke
+
+        def receive(*args, **kwargs):
+            result = original(*args, **kwargs)
+            (self.work / "glossary_1.json").write_text("{", encoding="utf-8")
+            return result
+
+        with (
+            patch.object(engine, "_invoke", side_effect=receive),
+            self.assertRaisesRegex(storage.Conflict, "无法解析"),
+        ):
+            engine.translate_chapter(2)
+        self.assertFalse((self.work / "2_translated.txt").exists())
+        drafts = list((self.work.parent / ".pending").glob("*.txt"))
+        self.assertEqual([p.read_text() for p in drafts], ["The Relic glowed."])
+        preview = continuity.insights(
+            self.work,
+            2,
+            {"rows": [{"zh": self.source}], "has_translated": False},
+            storage.version(self.work, 2),
+        )
+        self.assertIn("无法解析", preview["warning"])

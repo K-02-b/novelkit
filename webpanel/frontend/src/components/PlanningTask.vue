@@ -11,6 +11,7 @@ const props = defineProps({ work: String, kind: String, version: String, disable
 const emit = defineEmits(['started'])
 const { kind } = props
 const title = planningNames[kind]
+const term = kind === 'term'
 const models = useStoryModels(props.work, [kind])
 const { credentials, groups, busy, error, load, loadProfiles, locked, note, refreshing, refreshModels } =
   models
@@ -85,12 +86,12 @@ async function start() {
 
 <template>
   <div class="stack">
-    <div class="stack tight">
-      <strong>{{ title }}</strong>
-      <p class="tip">
-        结合人物卡、剧情记忆和全书原文，发现本书特有的属性。翻译时只提供当前适用的指令。规划页包含后文信息。
-      </p>
-    </div>
+    <p v-if="term" class="tip">
+      结合后文释义、记忆与术语库选定英文译名。可按语境和章节分开审定，保留人工锁定的译名。规划页包含后文信息。
+    </p>
+    <p v-else class="tip">
+      结合人物卡、剧情记忆和全书原文，发现本书特有的属性。翻译时只提供当前适用的指令。规划页包含后文信息。
+    </p>
     <TaskModel
       v-if="credentials"
       :groups="groups"
@@ -106,7 +107,10 @@ async function start() {
     >
     <small v-if="note" role="status">{{ note }}</small>
     <fieldset v-if="groups.length" class="stack tight" :disabled="blocked">
-      <label>指定人物<input v-model="targets" placeholder="留空自动查找，多人用顿号分隔" /></label>
+      <label
+        >{{ term ? '指定术语' : '指定人物'
+        }}<input v-model="targets" placeholder="留空自动查找，多个用顿号分隔"
+      /></label>
       <small v-if="options.targets.length > 100" class="warn">一次最多指定 100 个对象。</small>
       <label class="check"><input type="checkbox" v-model="force" />重新分析资料未变的对象</label>
       <label class="check"><input type="checkbox" v-model="audit" />AI 复核新建议</label>
@@ -150,7 +154,9 @@ async function start() {
         {{
           estimate.total
             ? '已处理所有对象，资料有变动后可重新估算。'
-            : '请指定原文中出现的名称，或先运行逐章分析。'
+            : term
+              ? '请指定原文中出现的中文术语。'
+              : '请指定原文中出现的名称，或先运行逐章分析。'
         }}
       </p>
     </div>

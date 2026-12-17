@@ -13,6 +13,7 @@ from novelkit import (
     llm,
     memory,
     planned_context,
+    planning,
     rag,
     review,
     semantic,
@@ -102,10 +103,20 @@ def candidate(work, number, token, change=None):
     return result
 
 
-def _issues(work, number, rows, data, store):
+def _issues(work, number, rows, data, store, selected=None):
     zh = "\n".join(row["zh"] or "" for row in rows)
-    terms = store.filter_for_content(store.merged_up_to(number + 1), zh)
-    cards = memory.current(data, number, work, source=zh)
+    terms = store.filter_for_content(
+        store.merged_for_request(number, include_current=True), zh
+    )
+    if selected is None and (work / planning.FILE).exists():
+        selected = memory.select(
+            work, number, zh, data=data, term_plans=store.request_plans
+        )
+    cards = (
+        selected.cards
+        if selected and selected.protected
+        else memory.current(data, number, work, source=zh)
+    )
     return review.review_rows(rows, terms["fixed_terms"], cards)
 
 
@@ -126,8 +137,8 @@ def insights(work, number, chapter, revision):
             cards=len(selected.cards), examples=len(selected.examples), facts=len(selected.facts)
         )
         if chapter["has_translated"]:
-            result["issues"] = _issues(work, number, rows, data, _store(work))
-    except (ValueError, OSError) as exc:
+            result["issues"] = _issues(work, number, rows, data, _store(work), selected)
+    except (ValueError, OSError, storage.Conflict) as exc:
         result["warning"] = str(exc)
     return result
 
@@ -260,10 +271,19 @@ def preview(work, number, body):
         locations = locations or tuple((n, 0, 0) for n in range(1, len(parts) + 1))
         locations = tuple(p for p, line in zip(locations, parts) if keyword in line)
         source = "\n".join(line for line in parts if keyword in line)
-    selected = (
-        memory.Selection()
-        if body.get("no_memory") is True
-        else memory.select(work, number, source, positions=locations)
+    store = _store(work)
+    terms = (
+        None
+        if keyword
+        else store.merged_for_request(number, include_current=bool(body.get("rows")))
+    )
+    selected = memory.select(
+        work,
+        number,
+        source,
+        positions=locations,
+        term_plans=store.request_plans,
+        enabled=body.get("no_memory") is not True,
     )
     future_only = selected.protected and scope == "future"
     if selected.protected:
@@ -293,12 +313,6 @@ def preview(work, number, body):
             else []
         )
     else:
-        store = _store(work)
-        terms = (
-            store.merged_up_to(number + 1)
-            if body.get("rows")
-            else store.merged_for_translation(number)
-        )
         items = researcher.research(
             source,
             store.filter_for_content(terms, source),

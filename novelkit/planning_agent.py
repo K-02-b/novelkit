@@ -24,6 +24,7 @@ from . import (
     story,
     story_clues,
     story_tools,
+    term_planning,
 )
 
 BATCH_SIZE = 3
@@ -59,7 +60,7 @@ _TOOLS = [
     for tool in story_tools._REVIEW_TOOLS
     if (f := tool["function"])["name"] in _DESCRIPTIONS
 ]
-_CHANGED = "作品、原文或记忆已变化，请重新估算翻译规划"
+_CHANGED = "作品、原文、记忆或术语已变化，请重新估算翻译规划"
 _CHAPTER = re.compile(r"(0|[1-9][0-9]{0,8})_origin\.txt")
 # Fall back to direct introductions and repeated names in subject position
 # when no usable cards or extracted characters exist. An explicit target list
@@ -112,7 +113,7 @@ def _hash(value):
     return story._digest(json.dumps(value, sort_keys=True, ensure_ascii=False))
 
 
-def _stamp(work):
+def _stamp(work, kind):
     """Detect edits and replacements, including new chapters, between requests."""
     identity = observer._book_id(work)
     files = {}
@@ -133,6 +134,7 @@ def _stamp(work):
             identity,
             observer._database_id(work),
             story._settings(db)["version"],
+            term_planning.stamp(work) if kind == "term" else None,
             files,
         )
 
@@ -148,10 +150,33 @@ def _bounded(rows, limit):
     return result
 
 
+def _glossary(entry):
+    """Put human choices first, then examples from the earliest chapters."""
+
+    def preview(row):
+        return {k: v[:160] if isinstance(v, str) else v for k, v in row.items()}
+
+    # Dozens of chapters can repeat one early guess. Show distinct senses
+    # and translations rather than exhausting the budget on that one guess.
+    entries = {}
+    for row in sorted(entry.get("entries", ()), key=lambda row: not row["locked"]):
+        entries.setdefault((row["context"], row["translation"]), preview(row))
+        if len(entries) == 8:
+            break
+    return {
+        "entries": _bounded(entries.values(), 1600),
+        "conflicts": _bounded(
+            (preview(row) for row in reversed(entry.get("conflicts", ()))), 900
+        ),
+    }
+
+
 class Index:
-    def __init__(self, work):
+    def __init__(self, work, kind):
         self.work = work
-        self.stamp = _stamp(work)
+        self.kind = kind
+        self.system = term_planning.SYSTEM if kind == "term" else _CHARACTER
+        self.stamp = _stamp(work, kind)
         self.chapters, self.digests, self.lines = {}, {}, {}
         for n in sorted(
             int(m[1]) for name in self.stamp[-1] if (m := _CHAPTER.fullmatch(name))
@@ -164,7 +189,10 @@ class Index:
         self.cards = defaultdict(list)
         self.facts = defaultdict(list)
         self.aliases = defaultdict(set)
-        self.targets = set()
+        self.catalog = (
+            term_planning.catalog(work, self.chapters) if kind == "term" else {}
+        )
+        characters, terms = set(), set(self.catalog)
         excluded = set()
         cache = {}
         for card in memory.load(work)["cards"]:
@@ -172,9 +200,12 @@ class Index:
                 continue
             name = card["name"]
             self.cards[name].append({k: v for k, v in card.items() if k != "id"})
-            if card["kind"] == "character":
-                self.targets.add(name)
-                self.aliases[name].update(card["aliases"])
+            if card["kind"] == "setting":
+                terms.add(name)
+            else:
+                characters.add(name)
+                if kind == "character":
+                    self.aliases[name].update(card["aliases"])
         with story._database(work) as db:
             resolved = story_clues.active(work, db)
             cache = {(n, "origin"): lines for n, lines in self.lines.items()}
@@ -194,14 +225,21 @@ class Index:
                     not in ("id", "digest", "node_id", "target_id", "target_digest")
                 }
                 self.facts[name].append(fact)
-                if row["kind"] != "setting":
-                    self.targets.add(name)
+                if row["kind"] == "setting":
+                    terms.add(name)
+                else:
+                    characters.add(name)
                 if row["object"]:
                     self.facts[row["object"]].append(fact)
                     if row["kind"] == "relationship":
-                        self.targets.add(row["object"])
-                    elif row["kind"] == "alias" and row["status"] == "approved":
+                        characters.add(row["object"])
+                    elif (
+                        kind == "character"
+                        and row["kind"] == "alias"
+                        and row["status"] == "approved"
+                    ):
                         self.aliases[name].add(row["object"])
+        self.targets = terms if kind == "term" else characters
         # Shared nicknames do not establish an identity.
         counts = Counter(alias for names in self.aliases.values() for alias in names)
         for name, aliases in self.aliases.items():
@@ -214,7 +252,7 @@ class Index:
         self.verify()
 
     def verify(self):
-        if _stamp(self.work) != self.stamp:
+        if _stamp(self.work, self.kind) != self.stamp:
             raise storage.Conflict(_CHANGED)
 
     def names(self, name):
@@ -233,13 +271,14 @@ class Index:
     def signature(self, name):
         if name not in self.signatures:
             names = self.names(name)
-            self.signatures[name] = _hash(
-                [
-                    names,
-                    [(n, self.digests[n]) for n in self.mentions(name)],
-                    [(self.cards.get(x), self.facts.get(x)) for x in names],
-                ]
-            )
+            inputs = [
+                names,
+                [(n, self.digests[n]) for n in self.mentions(name)],
+                [(self.cards.get(x), self.facts.get(x)) for x in names],
+            ]
+            if self.kind == "term":
+                inputs.append(self.catalog.get(name))
+            self.signatures[name] = _hash(inputs)
         return self.signatures[name]
 
     def passage(self, chapter, paragraph, needle=""):
@@ -265,6 +304,18 @@ class Index:
         ranked = []
         if hits:
             ranked = [0, len(hits) - 1]
+            if self.kind == "term":
+                # A late explicit definition should outrank early speculation,
+                # even when an epilogue mentions the term in passing.
+                definition = re.compile(
+                    re.escape(name)
+                    + r"[”」』】》、，： ]*(?:是指|指的?是|意味着|即是|其实是|原来是|的真义|的含义)"
+                )
+                ranked.extend(
+                    i
+                    for i in reversed(range(len(hits)))
+                    if definition.search(hits[i]["quote"])
+                )
             ranked.extend(
                 i
                 for i, hit in enumerate(hits)
@@ -278,7 +329,7 @@ class Index:
         names = self.names(name)
         facts = [row for x in names for row in self.facts.get(x, ())]
         facts.sort(key=lambda r: (r["status"] != "approved", -r["chapter"]))
-        return {
+        target = {
             "entity": name,
             "aliases": names[1:],
             "memories": _bounded(facts, 2100),
@@ -288,6 +339,9 @@ class Index:
             "occurrences": len(hits),
             "passages": [hits[i] for i in list(dict.fromkeys(ranked))[:7]],
         }
+        if self.kind == "term":
+            target["glossary"] = _glossary(self.catalog.get(name, {}))
+        return target
 
 
 class _Session:
@@ -348,8 +402,14 @@ class _Session:
             if name == "get_entity":
                 data = self.index.describe(entity)
                 data["passages"] = data["passages"][:2]
-                data["cards"] = _bounded(data["cards"], 900)
-                data["memories"] = _bounded(data["memories"], 900)
+                limit = 900
+                if "glossary" in data:
+                    limit = 600
+                    data["glossary"] = {
+                        k: _bounded(v, 450) for k, v in data["glossary"].items()
+                    }
+                data["cards"] = _bounded(data["cards"], limit)
+                data["memories"] = _bounded(data["memories"], limit)
                 rows = [data]
             else:
                 offset = args.get("offset", 0)
@@ -433,19 +493,24 @@ class Plan:
 
 
 def plan(work, *, kind, selection, targets, force=False, audit=False):
-    if kind != "character" or type(force) is not bool or type(audit) is not bool:
+    if kind not in planning.KINDS or type(force) is not bool or type(audit) is not bool:
         raise Error("请检查规划类型、审核与重新分析选项")
     if not isinstance(targets, list) or len(targets) > 100:
         raise Error("请指定最多 100 个不同的规划对象")
-    targets = [planning._name(name) for name in targets]
+    normalize = term_planning.term if kind == "term" else planning._name
+    targets = [normalize(name) for name in targets]
     if len(set(targets)) != len(targets):
         raise Error("请使用原文中的中文名称，避免重复")
-    index = Index(work)
+    index = Index(work, kind)
     names = targets or sorted(index.targets)
-    if not targets and not any(index.mentions(name) for name in names):
+    if (
+        kind == "character"
+        and not targets
+        and not any(index.mentions(name) for name in names)
+    ):
         names = list(islice(_discover(index.chapters, index.excluded), 100))
     model = selection["model"]
-    policy = _hash([_CHARACTER, _COMMON, _GUIDE, _TOOLS, kind, selection, BATCH_SIZE])
+    policy = _hash([index.system, _COMMON, _GUIDE, _TOOLS, kind, selection, BATCH_SIZE])
     cached = planning.checkpoints(work, kind)
     pending, missing = [], []
     for name in names:
@@ -498,7 +563,7 @@ def run(task, client):
             result = story_tools.run_session(
                 client,
                 task.model,
-                _CHARACTER + "\n" + _COMMON,
+                task.index.system + "\n" + _COMMON,
                 session.proposals(task.kind, names),
                 {},
                 session,

@@ -373,12 +373,14 @@ class Translator:
         if not original_content.strip():
             return ChapterOutcome(target_num, "failed", message="源文件为空")
 
-        combined_glossary = self.store.merged_for_translation(target_num)
+        combined_glossary = self.store.merged_for_request(target_num)
 
         prev_context = self.previous_context(target_num)
         anchor = self.anchor_text(target_num, prev_context)
         style = context.style(self.work_dir, target_num, original_content, args)
-        chosen = context.continuity(self.work_dir, target_num, original_content, args)
+        chosen = context.continuity(
+            self.work_dir, target_num, original_content, args, term_plans=self.store.request_plans,
+        )
         future_context = "" if chosen.protected else self.future_context(target_num)
         relevant = self.store.filter_for_content(combined_glossary, original_content, future_context)
 
@@ -522,8 +524,13 @@ class Translator:
         # ---- 回译 / 评审
         if args.back or args.review:
             published_terms = self.store.filter_for_content(
-                self.store.merged_up_to(target_num + 1), original_content,
+                self.store.merged_for_request(target_num, include_current=True), original_content,
             )
+            if args.review:
+                chosen = context.continuity(
+                    self.work_dir, target_num, original_content, args,
+                    term_plans=self.store.request_plans,
+                )
             if not self._run_checks(
                 target_num, original_content, final_text, published_terms, published, style, usage_total, chosen.block, chosen.cards,
             ):
@@ -565,7 +572,7 @@ class Translator:
                 pair["zh_parts"] = [pair["zh"]]
             chosen, nearby = context.partial_context(
                 self.work_dir, number, "\n".join(zh[i - 1] for i in sorted(rows)),
-                self.args, pairs, rows,
+                self.args, pairs, rows, term_plans=self.store.request_plans,
             )
             book = chosen.block
             if chosen.protected:

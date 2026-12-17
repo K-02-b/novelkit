@@ -302,6 +302,7 @@ function clearHistory() {
       :work="work"
       :kind="openPlan"
       :memory-enabled="memoryEnabled"
+      @plan="$emit('plan', $event)"
       @top="$emit('top')"
       @jump="$emit('jump', $event)"
     />

@@ -280,9 +280,9 @@ async def _run_with_client(client, args: argparse.Namespace, chapters: Sequence[
             origin = nktext.read_text(str(work_dir / f"{number}_origin.txt"), "")
             if not origin.strip():
                 ui.warn(f"第 {number} 章缺少原文，评审将只依据译文")
-            terms = store.filter_for_content(store.merged_up_to(number + 1), origin)
+            terms = store.filter_for_content(store.merged_for_request(number, include_current=True), origin)
             style = context.style(work_dir, number, origin, args)
-            chosen = context.continuity(work_dir, number, origin, args)
+            chosen = context.continuity(work_dir, number, origin, args, term_plans=store.request_plans)
             glossary = nkprompt.review_context(
                 terms, work_dir, style, book=chosen.block,
                 checks=review.checks_for_model(origin, translated, chosen.cards),

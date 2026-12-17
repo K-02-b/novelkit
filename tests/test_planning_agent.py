@@ -255,3 +255,144 @@ class Planning(Workspace):
         ):
             agent.run(self.plan(audit=True), object())
         self.assertFalse(planning.checkpoints(self.work, "character"))
+
+
+class Terms(Workspace):
+    definition = "灵脉是指横贯大地的能量通路。"
+
+    def setUp(self):
+        super().setUp()
+        self.chapter(2, "首次见到灵脉，众人停下了脚步。")
+        self.chapter(120, self.definition)
+        self.legacy = self.work / "glossary_2.json"
+        self.legacy.write_text(json.dumps({"fixed_terms": {"灵脉": "Spirit Meridian"}}))
+
+    def terms(self, *names):
+        return agent.plan(
+            self.work,
+            kind="term",
+            selection={
+                "profile_id": "other",
+                "profile_version": "v2",
+                "model": "terminologist",
+            },
+            targets=list(names),
+        )
+
+    def test_late_definition_guides_new_name_without_overwriting_legacy(self):
+        old = self.legacy.read_bytes()
+        self.chapter(3, "所谓灵脉，此言是否可信？\n" * 30)
+        self.chapter(130, "尾声中再度提到灵脉。")
+        raw = {
+            "entity": "灵脉",
+            "context": "",
+            "attribute": "固定译名",
+            "truth": "地底能量通路",
+            "established_from": 2,
+            "revealed_at": 120,
+            "reason": "完整描述采用地理义。",
+            "alternatives": [
+                {"translation": "Spirit Meridian", "reason": "偏向人体经络。"}
+            ],
+            "rules": [
+                {
+                    "start": 2,
+                    "end": None,
+                    "instruction": "保留地理意象。",
+                    "translation": "Ley Line",
+                }
+            ],
+            "evidence": [{"chapter": 120, "paragraph": 1, "quote": self.definition}],
+        }
+        client = FakeClient([response(plans=[raw])])
+        self.assertEqual(agent.run(self.terms("灵脉"), client), 1)
+        (call,) = client.chat.completions.calls
+        self.assertEqual(call["model"], "terminologist")
+        self.assertIn("术语审定", call["messages"][0]["content"])
+        (target,) = json.loads(call["messages"][1]["content"])["targets"]
+        self.assertIn(self.definition, [p["quote"] for p in target["passages"]])
+        self.assertEqual(
+            target["glossary"]["entries"][0]["translation"], "Spirit Meridian"
+        )
+        self.assertFalse(target["glossary"]["entries"][0]["locked"])
+        (item,) = planning.book(self.work)["items"]
+        self.assertEqual(
+            (item["status"], item["rules"][0]["translation"]), ("pending", "Ley Line")
+        )
+        self.assertEqual(self.legacy.read_bytes(), old)
+        self.assertFalse(self.terms("灵脉").pending)
+        self.assertEqual(
+            agent.plan(
+                self.work, kind="character", selection=SELECTION, targets=["灵脉"]
+            ).pending,
+            ["灵脉"],
+        )
+
+    def test_term_sources_discovery_filtered_and_progress_independent(self):
+        self.chapter(11, "乘客喝下了【九转丹】，穿过雾桥，碰见白鲸。")
+        self.card(name="雾桥", aliases=[], kind="setting", facts="漂浮在半空")
+        story.add_drafts(
+            self.work, [fact("白鲸。", chapter=11, kind="setting", subject="白鲸")]
+        )
+        self.global_file.write_text(
+            json.dumps({"fixed_terms": {"灵脉": "Locked Line", "别书": "private"}})
+        )
+        task = self.terms()
+        self.assertTrue({"灵脉", "九转丹", "雾桥", "白鲸"} <= set(task.pending))
+        self.assertNotIn("九爷", task.pending)
+        self.assertNotIn("别书", task.pending)
+        self.assertTrue(task.index.describe("灵脉")["glossary"]["entries"][0]["locked"])
+        client = FakeClient([response(plans=[])] * task.estimate["calls"])
+        agent.run(task, client)
+        self.assertNotIn("private", str(client.chat.completions.calls))
+        self.global_file.write_text(json.dumps({"fixed_terms": {"灵脉": "New Name"}}))
+        self.assertEqual(self.terms().pending, ["灵脉"])
+
+    def test_distinct_senses_and_conflicts_survive_repeated_prior_guesses(self):
+        for n in range(3, 14):
+            (self.work / f"glossary_{n}.json").write_bytes(self.legacy.read_bytes())
+        (self.work / "glossary_14.json").write_text(
+            json.dumps(
+                {
+                    "contextual_terms": {
+                        "灵脉": {"身体": "Meridian", "地理": "Spirit Vein"}
+                    },
+                    "_manual": [["contextual_terms", "灵脉", "身体"]],
+                }
+            )
+        )
+        (self.work / "glossary_conflicts.jsonl").write_text(
+            json.dumps(
+                {
+                    "chapter": 14,
+                    "category": "contextual_terms",
+                    "term": "灵脉",
+                    "context": "地理",
+                    "old": "Spirit Vein",
+                    "new": "Ley Line",
+                }
+            )
+        )
+        client = FakeClient([response(plans=[])])
+        agent.run(self.terms("灵脉"), client)
+        (target,) = json.loads(
+            client.chat.completions.calls[0]["messages"][1]["content"]
+        )["targets"]
+        glossary = target["glossary"]
+        self.assertEqual(
+            [(row["context"], row["locked"]) for row in glossary["entries"]],
+            [("身体", True), ("", False), ("地理", False)],
+        )
+        self.assertEqual(glossary["conflicts"][0]["new"], "Ley Line")
+
+    def test_detect_glossary_change_during_call(self):
+        def change(*args, **kwargs):
+            self.legacy.write_text("{}")
+            return response(plans=[])
+
+        with (
+            patch.object(llm, "call_chat", side_effect=change),
+            self.assertRaises(storage.Conflict),
+        ):
+            agent.run(self.terms("灵脉"), object())
+        self.assertFalse(planning.checkpoints(self.work, "term"))

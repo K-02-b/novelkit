@@ -18,6 +18,34 @@ class Guidance:
     protected: set[str] = field(default_factory=set)
 
 
+def terms(work, number, source, records=None):
+    """Use the same approved snapshot as the glossary, including its manual locks."""
+    if records is None:
+        from . import planning
+
+        records = planning.active(work, kind="term")
+    result = Guidance()
+    for item in records:
+        name = item["entity"]
+        if name not in source:
+            continue
+        if number < item["revealed_at"]:
+            result.protected.add(name)
+        for rule in item["rules"]:
+            if number < rule["start"] or (
+                rule["end"] is not None and number > rule["end"]
+            ):
+                continue
+            row = {
+                "entity": name,
+                "instruction": f"译作 {rule['translation']}。" + rule["instruction"],
+            }
+            if item["context"]:
+                row["scene"] = item["context"]
+            result.rules.append(row)
+    return result
+
+
 def positions(rows, selected):
     """Translate aligned row numbers (including gaps/merges) to original paragraphs."""
     wanted = set(selected)

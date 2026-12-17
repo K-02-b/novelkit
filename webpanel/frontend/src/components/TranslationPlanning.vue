@@ -3,13 +3,13 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { Plus, RefreshCw } from '@lucide/vue'
 import { post, request, useLoader, workPath } from '../api'
 import { finished, running } from '../jobs'
-import { matchingPlans } from '../planning'
+import { matchingPlans, planningNames } from '../planning'
 import PlanningTask from './PlanningTask.vue'
 import PlanRecord from './PlanRecord.vue'
 import PlanEditor from './PlanEditor.vue'
 
 const props = defineProps({ work: String, kind: String, memoryEnabled: Boolean })
-const emit = defineEmits(['jump', 'top'])
+const emit = defineEmits(['jump', 'top', 'plan'])
 const path = workPath(props.work, '/planning')
 const { busy: reading, load, error } = useLoader()
 const data = shallowRef(null)
@@ -43,7 +43,9 @@ function reload() {
 }
 reload()
 watch(finished, (job) => {
-  if (job.work !== props.work || job.kind !== 'plan-' + props.kind) return
+  if (job.work !== props.work || !['plan-term', 'plan-character'].includes(job.kind)) return
+  // Both agents share the book's revision even when the other tab is open.
+  if (job.kind !== 'plan-' + props.kind) return reload()
   message.value = {
     done: '规划完成，可按状态查看新建议及已确认的规划。',
     failed: '规划未完成，请点顶栏铃铛查看详情。',
@@ -78,7 +80,10 @@ async function save(action, item, values) {
     }
     message.value = {
       save: '修改已保存，请确认后使用。',
-      approve: '已确认，后续翻译将使用适用的指令。',
+      approve:
+        props.kind === 'term'
+          ? '已确认，后续翻译按章节和语境选用译名。'
+          : '已确认，后续翻译将使用适用的指令。',
       reject: item.status === 'approved' ? '已停用。' : '已忽略。',
       restore: '已移回待审核。',
     }[action]
@@ -106,6 +111,17 @@ async function save(action, item, values) {
       @cancel="edit(null)"
     />
     <template v-else>
+      <div class="segments continuity-tabs" aria-label="规划类型">
+        <button
+          v-for="(label, key) in planningNames"
+          :key="key"
+          :aria-pressed="kind === key"
+          :disabled="writing"
+          @click="kind !== key && $emit('plan', key)"
+        >
+          {{ label }}
+        </button>
+      </div>
       <PlanningTask
         :key="kind"
         :kind="kind"
@@ -125,7 +141,9 @@ async function save(action, item, values) {
           </button>
         </div>
       </div>
-      <small v-if="!memoryEnabled" class="warn">本书记忆已暂停，翻译时也会跳过规划。</small>
+      <small v-if="!memoryEnabled" class="warn"
+        >本书记忆已暂停。翻译仍使用已审定的译名，跳过人物和术语的附加指令。</small
+      >
       <p v-if="message" class="info" role="status">{{ message }}</p>
       <template v-if="records.length">
         <div class="row tight">
@@ -140,7 +158,7 @@ async function save(action, item, values) {
             type="search"
             aria-label="搜索规划"
             v-model="query"
-            placeholder="搜索名称、属性或指令"
+            :placeholder="kind === 'term' ? '搜索原词、译名或语境' : '搜索名称、属性或指令'"
           />
         </div>
         <PlanRecord
