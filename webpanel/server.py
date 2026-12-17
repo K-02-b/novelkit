@@ -54,8 +54,8 @@ from services import import_epub as epub_service  # noqa: E402
 from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
-from services import continuity, covers, observer, style_library  # noqa: E402
-from novelkit import memory, semantic, story, styles  # noqa: E402
+from services import continuity, covers, observer, planning as planning_service, style_library  # noqa: E402
+from novelkit import memory, planning, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -391,6 +391,9 @@ def api_story(handler, match, body, query) -> None:
     if work is None:
         return _error(handler, "作品不存在", 404)
     section = match.group("section")
+    if section == "planning":
+        result = planning.book(work) if handler.command == "GET" else planning_service.request(work, body)
+        return _json_response(handler, result, 200 if result.get("ok") else 409)
     if section in ("observer", "review"):
         request = observer.request if section == "observer" else observer.review_request
         result = request(work, body)
@@ -1062,8 +1065,8 @@ ROUTES: List[Route] = [
     ("GET", _COVER, api_cover),
     ("POST", _COVER, api_cover),
     ("GET", _COVER_ASSET, api_cover_asset),
-    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story)$"), api_story),
-    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer|review)$"), api_story),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|planning)$"), api_story),
+    ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer|review|planning)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),

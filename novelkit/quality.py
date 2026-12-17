@@ -241,30 +241,32 @@ def commit(
     with storage.locked():
         try:
             store.reset(keep_chapters=True)
-            current = (
-                store.merged_up_to(number + 1)
-                if include_current
-                else store.merged_for_translation(number)
-            )
+            current = store.merged_for_request(number, include_current=include_current)
             if store.filter_for_content(current, source, future) != relevant:
-                storage.keep_pending(work, number, translated, "任务期间相关术语已改变")
-            if not getattr(args, "no_memory", False):
-                for focus, nearby, selected in memory_inputs:
-                    if (
-                        memory.select(work, number, focus, nearby).block
-                        != selected.block
-                    ):
-                        storage.keep_pending(
-                            work, number, translated, "任务期间作品记忆或已校译例已改变"
-                        )
+                raise storage.Conflict("任务期间相关术语已改变")
+            for focus, nearby, selected in memory_inputs:
+                latest = memory.select(
+                    work,
+                    number,
+                    focus,
+                    nearby,
+                    positions=selected.positions,
+                    enabled=not getattr(args, "no_memory", False),
+                    term_plans=store.request_plans,
+                )
+                if (
+                    latest.block != selected.block
+                    or latest.protected != selected.protected
+                ):
+                    raise storage.Conflict("任务期间翻译规划、作品记忆或已校译例已改变")
             for focus, previous in style_inputs:
                 if (
                     not args.no_style
                     and styles.select(work, number, focus).block != previous
                 ):
-                    storage.keep_pending(
-                        work, number, translated, "任务期间文风参考已改变"
-                    )
+                    raise storage.Conflict("任务期间文风参考已改变")
+        except storage.Conflict as exc:
+            storage.keep_pending(work, number, translated, str(exc))
         except (ValueError, OSError):
             storage.keep_pending(
                 work, number, translated, "无法复核最新术语、文风参考或作品记忆"

@@ -383,7 +383,7 @@ async function run(kind) {
               ><input type="checkbox" v-model="memoryEnabled" />使用本书记忆卡与已校译例</label
             >
             <p class="quiet">
-              同时控制已确认的剧情记忆和翻译偏好。按作品保存在当前浏览器，关闭后仍能在本地校对。
+              同时控制已确认的剧情记忆、翻译偏好和规划指令。按作品保存在当前浏览器。关闭后仍使用已审定的术语译名，也可在本地校对。
             </p>
           </div>
           <label class="check"><input type="checkbox" v-model="rag" />跨章检索 RAG</label>

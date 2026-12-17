@@ -275,7 +275,7 @@ def _run(args: argparse.Namespace) -> int:
     # 本章 glossary_<N>.json 里的词条多半是上一轮（翻译或精修）自动产出的，
     # 而用户这次的要求很可能正是"这个词应该换个译法"；把它当既定译法注入
     # 会让模型不敢改。作品级 / 全局术语库照常注入（那是人工基准）。
-    combined = store.merged_for_translation(args.chapter)
+    combined = store.merged_for_request(args.chapter)
     chapter_text = "\n".join(s["zh"] for s in plan)
     future_ctx = nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
     relevant = store.filter_for_content(combined, chapter_text, future_ctx)
@@ -317,22 +317,24 @@ def _run(args: argparse.Namespace) -> int:
 
     for index, batch in enumerate(batches, start=1):
         focus = "\n".join(seg["zh"] for seg in batch)
-        active = store.filter_for_content(combined, focus, future_ctx)
-        neighbors = nkcontext.neighbors(rows, (s["row"] for s in batch), distance=args.neighbors,
-                                        omit_english=args.ignore_draft)
+        chosen, neighbors = nkcontext.partial_context(
+            work_dir, args.chapter, focus, args, rows, (s["row"] for s in batch),
+            omit_english=args.ignore_draft, term_plans=store.request_plans)
+        future = "" if chosen.protected else future_ctx
+        active = store.filter_for_content(combined, focus, future)
         style = nkcontext.style(work_dir, args.chapter, focus, args)
         style_inputs.append((focus, style))
-        chosen = nkcontext.continuity(work_dir, args.chapter, focus, args, neighbors)
         memory_inputs.append((focus, neighbors, chosen))
         research = ""
         if researcher:
             research = nkcontext.research(
                 researcher, args, args.chapter, focus, active,
                 lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u), cards=chosen.cards,
+                past_only=chosen.protected,
             )
         system, user = nkprompt.build_refine_messages(
             system_prompt, batch, active, anchor=anchor, prev_context=prev_ctx,
-            future_context=future_ctx, research=research, style=style, book=chosen.block, neighbors=neighbors,
+            future_context=future, research=research, style=style, book=chosen.block, neighbors=neighbors,
             extra_instruction=instruction, ignore_draft=args.ignore_draft)
         if not args.ignore_draft:
             hints = {str(s["row"]): notes for s in batch

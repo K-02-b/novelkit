@@ -1,0 +1,169 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { analysisChoice, rememberAnalysis, renameLocalBook } from '../src/book.js'
+import {
+  editPlan,
+  matchingPlans,
+  matchesEstimate,
+  names,
+  newRule,
+  nextRule,
+  planningConsent,
+  planningOptions,
+  planValues,
+  ruleRange,
+} from '../src/planning.js'
+
+test('planning saves only the group and model, independent of extraction and review', (t) => {
+  const data = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+    removeItem: (key) => data.delete(key),
+  }
+  t.after(() => delete globalThis.localStorage)
+  const stages = ['character', 'term', 'analysis', 'review']
+  for (const kind of stages)
+    rememberAnalysis(
+      '甲',
+      { model: kind, profile_id: kind + '组合', consent: true, api_key: 'secret' },
+      kind,
+    )
+  renameLocalBook('甲', '乙')
+  for (const kind of stages) {
+    assert.equal(analysisChoice('甲', kind), undefined)
+    assert.deepEqual(analysisChoice('乙', kind), { model: kind, profile_id: kind + '组合' })
+  }
+  assert.ok(!JSON.stringify([...data.values()]).includes('secret'))
+})
+
+test('planning estimate and consent identify the target model, price ceiling, and audit authority', () => {
+  assert.deepEqual(names(' 夏尔、夏尔 ,\n 九爷 ，'), ['夏尔', '九爷'])
+  const options = planningOptions(
+    'character',
+    { profile_id: 'p', model: 'text', api_key: 'secret' },
+    'rev',
+    '夏尔',
+    false,
+    true,
+  )
+  assert.deepEqual(options, {
+    kind: 'character',
+    profile_id: 'p',
+    model: 'text',
+    profile_version: 'rev',
+    targets: ['夏尔'],
+    force: false,
+    audit: true,
+  })
+  const plan = {
+    kind: 'character',
+    model: 'text',
+    version: 'snapshot',
+    calls: 2,
+    max_calls: 16,
+    audit: true,
+  }
+  assert.equal(matchesEstimate(options, plan), true)
+  for (const override of [
+    { model: 'other' },
+    { kind: 'other' },
+    { audit: false },
+    { version: '' },
+    { max_calls: 1 },
+    { calls: -1 },
+  ])
+    assert.equal(matchesEstimate(options, { ...plan, ...override }), false)
+  const group = { name: '组', recipient: 'example.test', protocol: 'codex' }
+  const prompt = planningConsent('甲', plan, group, true)
+  for (const detail of ['甲', '人物全局分析', 'text', 'example.test', '最多 16 次', 'Codex', '自动确认'])
+    assert.ok(prompt.includes(detail))
+  assert.match(planningConsent('甲', plan, group, false), /仅保存为待审核/)
+  const termNotice = planningConsent('甲', { ...plan, kind: 'term' }, group, false)
+  assert.match(termNotice, /术语审定/)
+  assert.match(termNotice, /术语库译名和冲突记录/)
+})
+
+test('term decisions retain meanings, alternatives and ordered chapter-specific translations', () => {
+  const item = {
+    kind: 'term',
+    entity: '灵脉',
+    context: '地理',
+    truth: '地下能量网络',
+    rules: [
+      {
+        start: 0,
+        end: 8,
+        translation: 'Vein',
+        instruction: '暂不表明用途',
+        scene: '',
+        start_paragraph: null,
+      },
+    ],
+    alternatives: [{ translation: 'Spirit Meridian', reason: '易联想到经络' }],
+    entries: [{ translation: 'Old', locked: true }],
+    blocked: '保留锁定译名',
+    conflicts: [],
+    status: 'pending',
+  }
+  const form = editPlan(item)
+  form.rules.push(nextRule(form.rules[0]))
+  form.rules[1].translation = 'Ley Line'
+  form.alternatives[0].reason = '更适合经络'
+  const values = planValues(form)
+  assert.deepEqual(values.rules, [
+    { start: 0, end: 8, translation: 'Vein', instruction: '暂不表明用途' },
+    { start: 9, end: null, translation: 'Ley Line', instruction: '' },
+  ])
+  assert.equal(values.context, '地理')
+  assert.equal(values.attribute, '地理')
+  assert.equal(item.alternatives[0].reason, '易联想到经络')
+  for (const field of ['entries', 'conflicts', 'blocked', 'status', 'aliases'])
+    assert.ok(!(field in values))
+  for (const word of ['地理', 'spirit', 'vein'])
+    assert.deepEqual(matchingPlans([item], 'pending', word), [item])
+  const fixed = planValues(editPlan({ kind: 'term' }))
+  assert.equal(fixed.context, '')
+  assert.equal(fixed.attribute, '固定译名')
+  assert.equal(fixed.rules[0].translation, '')
+})
+
+test('open attributes and instructions survive editing without server-owned metadata', () => {
+  const rule = {
+    ...newRule(0),
+    end: 8,
+    end_paragraph: 2,
+    scene: '面对同门',
+    viewpoint: '甲',
+    instruction: '用双数称谓',
+  }
+  const item = {
+    id: '1',
+    status: 'pending',
+    entity: '九爷',
+    aliases: ['老九'],
+    attribute: '意识构成',
+    truth: '双魂',
+    rules: [rule],
+    established_from: 0,
+    revealed_at: 11,
+    evidence: [{ chapter: 11, paragraph: 2, quote: '双魂', digest: 'server' }],
+  }
+  const form = editPlan(item)
+  form.rules.push(nextRule(form.rules[0]))
+  form.rules[1].instruction = '称两位'
+  form.rules[1].end = ''
+  form.rules[1].end_paragraph = 8
+  assert.equal(item.rules.length, 1)
+  const values = planValues(form)
+  assert.equal(values.established_from, 0)
+  assert.equal(values.attribute, '意识构成')
+  assert.deepEqual(values.rules, [rule, { ...newRule(8), start_paragraph: 3, instruction: '称两位' }])
+  assert.deepEqual(values.evidence, [{ chapter: 11, paragraph: 2, quote: '双魂' }])
+  assert.ok(!('id' in values || 'status' in values))
+  assert.deepEqual(matchingPlans([item], 'pending', '老九'), [item])
+  assert.deepEqual(matchingPlans([item], 'approved', '老九'), [])
+  assert.deepEqual(matchingPlans([item], '', '双数'), [item])
+  assert.equal(ruleRange(rule), '简介 至 第 8 章第 2 段')
+  assert.equal(ruleRange(nextRule({ ...rule, end_paragraph: null })), '第 9 章起')
+})

@@ -15,7 +15,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import align, signals, storage, story, styles, text
+from . import align, planned_context, signals, storage, story, styles, text
 
 FILE = "memory.json"
 MAX_CARDS = 2000
@@ -356,13 +356,32 @@ class Selection:
     facts: list = field(default_factory=list)
     block: str = ""
     tone_conflict: bool = False
+    planning: list = field(default_factory=list)
+    protected: bool = False
+    positions: tuple | None = None
+    omitted_rules: int = 0
 
 
-def select(work: Path, number: int, source: str, nearby="", *, data=None):
+def select(
+    work: Path,
+    number: int,
+    source: str,
+    nearby="",
+    *,
+    data=None,
+    positions=None,
+    enabled=True,
+    term_plans=None,
+):
     """Newest applicable character state and verified, past-only parallel examples."""
+    vocabulary = planned_context.terms(work, number, source, term_plans)
+    if not enabled:
+        # --no-memory does not remove approved names from the glossary. Keep
+        # their embargo on future sources without sending any book memory.
+        return Selection(positions=positions, protected=bool(vocabulary.protected))
     if data is None:
         data = load(work)
-    result = Selection()
+    result = Selection(positions=positions)
     # Keep all other names for example exclusion, but only read evidence from
     # referenced chapters. Avoid re-reading an entire novel for every paragraph.
     ambiguous = set()
@@ -376,7 +395,19 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
     focus = matched(active, source)
     others = [c for c in matched(active, nearby) if c not in focus] if nearby else []
     facts = story.select(work, number, source, nearby, active, ambiguous=ambiguous)
-    if not focus and not others and not data["examples"] and not facts:
+    plan = planned_context.select(
+        work, number, source, nearby, positions, active, facts, ambiguous
+    )
+    plan.rules.extend(vocabulary.rules)
+    plan.protected.update(vocabulary.protected)
+    result.protected = bool(plan.protected)
+    if (
+        not focus
+        and not others
+        and not data["examples"]
+        and not facts
+        and not plan.rules
+    ):
         return result
     intro = "<book_memory>\n"
     ending = "\n</book_memory>"
@@ -397,7 +428,18 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
     def importance(c):
         return (sum(source.count(k) for k in names(c)), c["chapter"])
 
+    for rule in plan.rules:
+        if add({"翻译规划": rule}, MAX_BLOCK):
+            result.planning.append(rule)
+        else:
+            result.omitted_rules += 1
+
+    hidden = {n for n in plan.protected if n not in source and n not in nearby}
     for card in sorted(focus, key=importance, reverse=True) + others[:3]:
+        if plan.protected.intersection(names(card)) or any(
+            n in card["facts"] or n in card["voice"] for n in hidden
+        ):
+            continue
         fields = {
             "名称": card["name"],
             "自第几章生效": card["chapter"],
@@ -412,6 +454,12 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
             break
 
     for item in facts:
+        # An earlier fact can have been recalled via the same hidden alias as
+        # a suppressed card. Its original date does not make the link public.
+        if plan.protected.intersection((item["subject"], item["object"])) or any(
+            n in item["value"] for n in hidden
+        ):
+            continue
         if add(story.prompt_record(item), 3800):
             result.facts.append(item)
 
@@ -430,6 +478,8 @@ def select(work: Path, number: int, source: str, nearby="", *, data=None):
         if item["chapter"] >= number:
             continue
         zh = item["zh"]
+        if any(name in zh for name in plan.protected):
+            continue
         direct = any(n in zh for card in result.cards for n in names(card))
         if not direct and any(name in zh for name in other_people):
             continue

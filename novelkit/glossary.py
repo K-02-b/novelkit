@@ -98,9 +98,9 @@ def read_for_update(path: Path) -> Dict:
     return data
 
 
-def manual_keys(path: Path) -> set:
+def manual_keys(path: Path, *, data: dict | None = None) -> set:
     """没有人工标记的旧文件沿用原有的合并方式。"""
-    keys = read_for_update(path).get("_manual", [])
+    keys = (read_for_update(path) if data is None else data).get("_manual", [])
     if not isinstance(keys, list) or any(
         not isinstance(key, list) or len(key) != 3 or key[0] not in CATEGORIES
         or not isinstance(key[1], str)
@@ -226,6 +226,11 @@ class GlossaryStore:
         self._merged_upto: int = -1
         # (category, term, context|None) -> (首次登记章节, 权威译法)
         self._estab: Dict[Tuple[str, str, Optional[str]], Tuple[int, str]] = {}
+        # Translation planning is a request-local overlay, never a source for
+        # the tracker, an edit or a correction of a previous chapter.
+        self._planned: dict[str, dict[str, str]] = {}
+        self._planned_chapter = None
+        self.request_plans: list[dict] | None = None
 
     # ---------------------------------------------------------------- 缓存
 
@@ -273,6 +278,9 @@ class GlossaryStore:
         self._merged = None
         self._merged_upto = -1
         self._estab.clear()
+        self._planned = {}
+        self._planned_chapter = None
+        self.request_plans = None
 
         self.work_glossary = empty_glossary()
         loaded_work = load_glossary_file(self.work_glossary_path)
@@ -364,6 +372,9 @@ class GlossaryStore:
         翻译按章节顺序推进，这里只增量读取新增章节文件，
         整轮任务的文件读取次数是 O(n) 而不是旧版的 O(n²)。
         """
+        self._planned = {}
+        self._planned_chapter = None
+        self.request_plans = None
         if self._merged is None or self._merged_upto > target_num:
             self._merged = empty_glossary()
             self._estab = {}
@@ -403,6 +414,16 @@ class GlossaryStore:
         self._apply(manual, number, merged, self._estab)
         # Don't let this extra layer pollute later merged_up_to() calls.
         self._merged = None
+        return merged
+
+    def merged_for_request(self, number: int, *, include_current: bool = False) -> dict:
+        """Use only this chapter's approved names, alongside existing terms."""
+        from . import planning, term_planning
+
+        base = self.merged_up_to(number + 1) if include_current else self.merged_for_translation(number)
+        self.request_plans = planning.active(Path(self.work_dir), kind="term")
+        merged, self._planned = term_planning.overlay(base, self.request_plans, number)
+        self._planned_chapter = number
         return merged
 
     def established(
@@ -445,6 +466,23 @@ class GlossaryStore:
         def handle(category: str, term: str, context: Optional[str], value: str) -> None:
             value = value.strip()
             if not value:
+                return
+            # A chapter-specific name must not become a permanent auto term,
+            # even if the model repeats it or --allow-term-changes is set.
+            planned = self._planned.get(term)
+            if (self._planned_chapter == number and planned
+                    and (category == "fixed_terms" or (
+                        category == "contextual_terms" and ("" in planned or context in planned)
+                    ))):
+                old = planned.get(context or "", planned.get("", "按语境选词"))
+                if value != old:
+                    conflicts.append({
+                        "category": category, "term": term, "context": context,
+                        "old": old, "new": value, "chapter": number,
+                        "origin_chapter": AUTHORITY_WORK, "origin": "work",
+                        "severity": compare_translation(old, value),
+                        "action": "ignored", "reason": "translation_plan",
+                    })
                 return
             authority = self._estab.get((category, term, context))
             if authority is None and category == "fixed_terms" and term in senses:

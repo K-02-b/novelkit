@@ -12,6 +12,8 @@ from novelkit import (
     glossary,
     llm,
     memory,
+    planned_context,
+    planning,
     rag,
     review,
     semantic,
@@ -101,10 +103,20 @@ def candidate(work, number, token, change=None):
     return result
 
 
-def _issues(work, number, rows, data, store):
+def _issues(work, number, rows, data, store, selected=None):
     zh = "\n".join(row["zh"] or "" for row in rows)
-    terms = store.filter_for_content(store.merged_up_to(number + 1), zh)
-    cards = memory.current(data, number, work, source=zh)
+    terms = store.filter_for_content(
+        store.merged_for_request(number, include_current=True), zh
+    )
+    if selected is None and (work / planning.FILE).exists():
+        selected = memory.select(
+            work, number, zh, data=data, term_plans=store.request_plans
+        )
+    cards = (
+        selected.cards
+        if selected and selected.protected
+        else memory.current(data, number, work, source=zh)
+    )
     return review.review_rows(rows, terms["fixed_terms"], cards)
 
 
@@ -125,8 +137,8 @@ def insights(work, number, chapter, revision):
             cards=len(selected.cards), examples=len(selected.examples), facts=len(selected.facts)
         )
         if chapter["has_translated"]:
-            result["issues"] = _issues(work, number, rows, data, _store(work))
-    except (ValueError, OSError) as exc:
+            result["issues"] = _issues(work, number, rows, data, _store(work), selected)
+    except (ValueError, OSError, storage.Conflict) as exc:
         result["warning"] = str(exc)
     return result
 
@@ -208,7 +220,7 @@ def book(work, number):
     }
 
 
-def _sample(work, number, body):
+def _sample(work, number, body, *, with_positions=False):
     revision = body.get("chapter_version")
     if not revision:
         raise Error("请先刷新章节")
@@ -219,6 +231,7 @@ def _sample(work, number, body):
         type(i) is not int or i < 1 for i in selected
     ):
         raise Error("请检查选中行号")
+    locations = None
     if selected:
         en = editor.read_text(work, number, "translated")
         rows = align.align_cached(
@@ -229,11 +242,12 @@ def _sample(work, number, body):
         )
         if max(selected) > len(rows):
             raise Error("所选段落不存在")
+        locations = planned_context.positions(rows, selected)
         zh = "\n".join(rows[i - 1]["zh"] or "" for i in sorted(set(selected)))
     if not zh.strip():
         raise Error("请先添加中文原文")
     storage.check_version(work, number, revision)
-    return zh
+    return (zh, locations) if with_positions else zh
 
 
 def preview(work, number, body):
@@ -241,7 +255,7 @@ def preview(work, number, body):
     scope = body.get("scope", "past")
     if scope not in ("past", "future", "all"):
         raise Error("请选择检索范围")
-    source = _sample(work, number, body)
+    source, locations = _sample(work, number, body, with_positions=True)
     keyword = body.get("keyword", "")
     if (
         not isinstance(keyword, str)
@@ -253,16 +267,33 @@ def preview(work, number, body):
     if keyword:
         if keyword not in source or not re.search(r"[\u3400-\u9fff]", keyword):
             raise Error("请使用本章或所选段落中实际出现的中文原词")
-        source = "\n".join(line for line in source.splitlines() if keyword in line)
-    selected = (
-        memory.Selection()
-        if body.get("no_memory") is True
-        else memory.select(work, number, source)
+        parts = align.split_paragraphs(source)
+        locations = locations or tuple((n, 0, 0) for n in range(1, len(parts) + 1))
+        locations = tuple(p for p, line in zip(locations, parts) if keyword in line)
+        source = "\n".join(line for line in parts if keyword in line)
+    store = _store(work)
+    terms = (
+        None
+        if keyword
+        else store.merged_for_request(number, include_current=bool(body.get("rows")))
     )
+    selected = memory.select(
+        work,
+        number,
+        source,
+        positions=locations,
+        term_plans=store.request_plans,
+        enabled=body.get("no_memory") is not True,
+    )
+    future_only = selected.protected and scope == "future"
+    if selected.protected:
+        scope = "past"
     researcher = rag.TermResearcher(
         str(work), scope=scope, semantic=body.get("semantic") is True
     )
-    if keyword:
+    if future_only:
+        items = []
+    elif keyword:
         # A reader's deliberate lookup bypasses automatic candidate filtering and
         # fixed-name suppression. It never persists a new glossary entry or alias.
         aliases = tuple(
@@ -282,12 +313,6 @@ def preview(work, number, body):
             else []
         )
     else:
-        store = _store(work)
-        terms = (
-            store.merged_up_to(number + 1)
-            if body.get("rows")
-            else store.merged_for_translation(number)
-        )
         items = researcher.research(
             source,
             store.filter_for_content(terms, source),
@@ -295,6 +320,10 @@ def preview(work, number, body):
             cards=selected.cards,
         )
     rendered = researcher.render(items)
+    if selected.protected:
+        researcher.warnings.append("翻译规划保护揭露顺序，本次不引用后文及可能提前揭露身份的同名记忆。")
+    if selected.omitted_rules:
+        researcher.warnings.append(f"记忆额度不足，有 {selected.omitted_rules} 条翻译指令未纳入，建议分段处理。")
     if selected.tone_conflict:
         researcher.warnings.append(
             "相同台词的语气线索有差异，本次跳过冲突译例。单独选中一处可以分别预览。"
@@ -318,6 +347,7 @@ def preview(work, number, body):
         "examples": selected.examples,
         "cards": selected.cards,
         "facts": selected.facts,
+        "planning": selected.planning,
         "rendered": rendered,
     }
 

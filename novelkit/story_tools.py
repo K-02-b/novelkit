@@ -426,11 +426,11 @@ def _answer(response):
     return calls, None
 
 
-def _messages(system, initial, user, rounds, native, final):
+def _messages(system, initial, user, rounds, native, final, guide):
     if final:
         system += "\n本轮必须提交最终 JSON，不可再查询。"
     elif not native:
-        system += "\n" + _JSON_GUIDE
+        system += "\n" + guide
     messages = [{"role": "system", "content": system}]
     if initial != "[]":
         messages.extend(
@@ -490,6 +490,28 @@ def invoke(client, model, system, user, *, work, chapter, usage, session=None):
     elif session.index.work != work or session.index.chapter != chapter:
         raise Error("记忆检索范围已变化")
     available = bool(session.index.rows or session.evidence)
+    if session.initial is None:
+        session.initial = session._pack(session.index.related(user), "index", 900)
+    if available:
+        system += "\n" + _GUIDE
+    if session.evidence:
+        system += "\nget_context(id) " + _REVIEW_SPECS["get_context"][0]
+    tools = _REVIEW_TOOLS if session.evidence else _TOOLS
+    return run_session(
+        client,
+        model,
+        system,
+        user,
+        usage,
+        session,
+        tools if available else [],
+        _JSON_GUIDE,
+    )
+
+
+def run_session(client, model, system, user, usage, session, tools, guide):
+    """Run either chapter-scoped or book-wide queries with one shared hard cap."""
+    available = bool(tools)
     native = (
         available
         and not session.text_only
@@ -500,12 +522,6 @@ def invoke(client, model, system, user, *, work, chapter, usage, session=None):
         )
     )
     rounds = session.rounds
-    if session.initial is None:
-        session.initial = session._pack(session.index.related(user), "index", 900)
-    if available:
-        system += "\n" + _GUIDE
-    if session.evidence:
-        system += "\nget_context(id) " + _REVIEW_SPECS["get_context"][0]
     while session.attempts < MAX_ATTEMPTS:
         session.verify()
         session.attempts += 1
@@ -517,10 +533,12 @@ def invoke(client, model, system, user, *, work, chapter, usage, session=None):
         )
         params = {
             "model": model,
-            "messages": _messages(system, session.initial, user, rounds, native, final),
+            "messages": _messages(
+                system, session.initial, user, rounds, native, final, guide
+            ),
         }
         if native and not final:
-            params["tools"] = _REVIEW_TOOLS if session.evidence else _TOOLS
+            params["tools"] = tools
         elif session.formatted:
             params["response_format"] = {"type": "json_object"}
         try:

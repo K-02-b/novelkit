@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, useLoader } from '../api'
 import { finished, job } from '../jobs'
@@ -12,20 +12,23 @@ import StoryRecord from './StoryRecord.vue'
 import StoryReview from './StoryReview.vue'
 import StoryTree from './StoryTree.vue'
 
+const TranslationPlanning = defineAsyncComponent(() => import('./TranslationPlanning.vue'))
 const props = defineProps({
   work: String,
   chapter: Object,
   memoryEnabled: Boolean,
   openReviews: Boolean,
+  openPlan: String,
 })
-const emit = defineEmits(['saved', 'jump', 'top', 'analyze'])
+const emit = defineEmits(['saved', 'jump', 'top', 'analyze', 'plan'])
 const path = workPath(props.work, '/story')
 const { busy: reading, load, error } = useLoader()
 const writing = ref(false)
 const busy = computed(() => reading.value || writing.value)
 const result = shallowRef(null)
 const message = ref('')
-const view = ref(props.openReviews ? 'queue' : 'analysis')
+const view = ref(props.openPlan ? 'plan' : props.openReviews ? 'queue' : 'analysis')
+const planning = ref(null)
 const query = ref('')
 const kind = ref('')
 const queueStatus = ref('pending')
@@ -104,6 +107,7 @@ function apply(data, live = false) {
   selected.value = previous ? keepSelection(selected.value, page.value, previous) : []
 }
 function canLeave() {
+  if (planning.value) return planning.value.canLeave()
   return !writing.value && (!editor.value?.dirty() || confirm('放弃未保存的剧情记忆修改？'))
 }
 defineExpose({ canLeave })
@@ -166,8 +170,12 @@ watch(finished, (meta) => {
     }[meta.state]
 })
 function change(key) {
+  if (key === 'plan') {
+    if (view.value === key) return
+    if (!props.openPlan) return emit('plan', 'character')
+  }
+  if ((props.openReviews || props.openPlan) && key === 'analysis') return emit('analyze')
   if (!canLeave()) return
-  if (props.openReviews && key === 'analysis') return emit('analyze')
   view.value = key
   kind.value = ''
   query.value = ''
@@ -257,13 +265,13 @@ function clearHistory() {
     <div v-if="!editing" class="row tight story-nav">
       <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
         <button
-          v-for="key in ['analysis', 'queue', 'tree']"
+          v-for="key in ['analysis', 'plan', 'queue', 'tree']"
           :key="key"
           :aria-pressed="view === key"
           :disabled="writing"
           @click="change(key)"
         >
-          {{ key === 'analysis' ? '逐章分析' : sections[key] }}
+          {{ { analysis: '逐章分析', plan: '翻译规划' }[key] || sections[key] }}
         </button>
       </div>
       <label v-else class="row flex"
@@ -279,7 +287,7 @@ function clearHistory() {
         </select>
       </label>
       <button
-        v-if="chapter || view !== 'analysis'"
+        v-if="chapter || !['analysis', 'plan'].includes(view)"
         class="icon ghost"
         :disabled="busy"
         aria-label="刷新剧情记忆"
@@ -288,14 +296,24 @@ function clearHistory() {
         <RefreshCw :class="{ spin: reading }" />
       </button>
     </div>
-    <p role="alert" v-if="error" class="alert">
+    <TranslationPlanning
+      v-if="view === 'plan'"
+      ref="planning"
+      :work="work"
+      :kind="openPlan"
+      :memory-enabled="memoryEnabled"
+      @plan="$emit('plan', $event)"
+      @top="$emit('top')"
+      @jump="$emit('jump', $event)"
+    />
+    <p role="alert" v-else-if="error" class="alert">
       {{ error }} <button class="small" :disabled="busy" @click="reload">重新加载</button>
     </p>
     <p role="status" v-else-if="message" class="info">{{ message }}</p>
-    <p v-if="!result && reading" role="status" class="row tight">
+    <p v-if="view !== 'plan' && !result && reading" role="status" class="row tight">
       <LoaderCircle class="spin" />正在核对剧情记忆…
     </p>
-    <template v-if="result">
+    <template v-if="view !== 'plan' && result">
       <StoryEditor
         v-if="editing"
         ref="editor"
