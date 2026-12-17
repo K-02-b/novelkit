@@ -55,7 +55,7 @@ from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
 from services import continuity, covers, observer, planning as planning_service, style_library  # noqa: E402
-from novelkit import memory, planning, semantic, story, styles  # noqa: E402
+from novelkit import memory, planning, review_trace, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -391,6 +391,9 @@ def api_story(handler, match, body, query) -> None:
     if work is None:
         return _error(handler, "作品不存在", 404)
     section = match.group("section")
+    if section == "review-trace":
+        result = review_trace.page(work, query.get("batch", [""])[0], query.get("before", [""])[0])
+        return _json_response(handler, {"ok": True, **result})
     if section == "planning":
         result = planning.book(work) if handler.command == "GET" else planning_service.request(work, body)
         return _json_response(handler, result, 200 if result.get("ok") else 409)
@@ -1065,7 +1068,7 @@ ROUTES: List[Route] = [
     ("GET", _COVER, api_cover),
     ("POST", _COVER, api_cover),
     ("GET", _COVER_ASSET, api_cover_asset),
-    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|planning)$"), api_story),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|planning|review-trace)$"), api_story),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer|review|planning)$"), api_story),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),

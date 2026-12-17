@@ -294,6 +294,7 @@ class Session:
         self.attempt_limit = MAX_ATTEMPTS
         self.round_limit = MAX_ROUNDS
         self.passages = defaultdict(set)
+        self.events = []
         if self.evidence:
             self._digest, source = self._source()
             self._lines = align.split_paragraphs(source)
@@ -321,26 +322,31 @@ class Session:
         if self.read_source:
             self.corpus.verify()
 
+    def _scope(self, name, args):
+        if name == "read_passage":
+            if not self.allow_future and args["chapter"] > self.index.chapter:
+                return "blocked"
+            return ""
+        scope = args.get("scope", "all")
+        if not self.allow_future:
+            return {"all": "through", "future": "blocked"}.get(scope, scope)
+        return scope
+
     def source_rows(self, name, args):
         from .review_search import Corpus
 
         if not self.evidence:
             raise Error("原文查询仅供审核使用")
+        scope = self._scope(name, args)
+        if scope == "blocked":
+            return []
         if self.corpus is None:
             self.corpus = Corpus(self.index.work)
         self.read_source = True
         current = self.index.chapter
         if name == "read_passage":
-            if args["chapter"] > current and not self.allow_future:
-                return []
             rows = self.corpus.read(**args)
             return sorted(rows, key=lambda r: abs(r["paragraph"] - args["paragraph"]))
-        scope = args.get("scope", "all")
-        if not self.allow_future:
-            if scope == "future":
-                return []
-            if scope == "all":
-                scope = "through"
         retrieve = self.corpus.rag if name == "search_rag" else self.corpus.search
         return retrieve(
             args["query"],
@@ -464,7 +470,37 @@ class Session:
         self.remaining -= len(text)
         return text
 
+    def note(self, name, rows, mode=""):
+        """Record only coordinates, never the query, model reply or manuscript."""
+        self.events.append(
+            {
+                "tool": name,
+                "mode": mode,
+                "hits": len(rows),
+                "locations": [
+                    {"chapter": r["chapter"], "paragraph": r["paragraph"]}
+                    for r in rows
+                    if "chapter" in r and "paragraph" in r
+                ],
+            }
+        )
+
     def lookup(self, name, arguments):
+        limited = self.remaining < 200
+        raw = self._lookup(name, arguments)
+        if self.evidence:
+            rows = json.loads(raw)
+            mode = ""
+            if name == "get_context" and rows:
+                rows = rows[0]["passages"]
+            elif name in _SOURCES:
+                mode = self._scope(name, arguments)
+                if name == "search_rag" and self.corpus and rows:
+                    mode = self.corpus.last_mode
+            self.note(name, rows, "limited" if limited else mode)
+        return raw
+
+    def _lookup(self, name, arguments):
         _validate(name, arguments)
         if name not in _SPECS and not self.evidence:
             raise Error("仅可查阅本批待审草稿的上下文")

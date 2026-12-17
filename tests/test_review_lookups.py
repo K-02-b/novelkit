@@ -68,6 +68,16 @@ class ReviewTools(helpers.ReviewCase):
         with self.assertRaises(storage.Conflict):
             session.verify()
 
+    def test_trace_records_actual_access_in_blind_verification(self):
+        session = story_tools.Session(self.index, evidence={self.key: {}})
+        session.lookup("search_source", {"query": "潮汐"})
+        session.lookup("search_rag", {"query": "潮汐", "scope": "future"})
+        session.lookup("read_passage", {"chapter": 3, "paragraph": 1})
+        self.assertEqual(
+            [r["mode"] for r in session.events], ["through", "blocked", "blocked"]
+        )
+        self.assertEqual(session.events[0]["hits"], 1)
+
     def test_json_rag_with_unindexed_book(self):
         req = {
             "queries": [

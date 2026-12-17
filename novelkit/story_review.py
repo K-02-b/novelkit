@@ -19,6 +19,7 @@ from itertools import groupby
 from . import (
     memory,
     observer,
+    review_trace,
     storage,
     story,
     story_clues,
@@ -166,6 +167,7 @@ def snapshot(db, items):
                 **_summary(counts),
             }
         )
+    review_trace.attach(db, batches)
     return {"review_batches": batches}
 
 
@@ -721,6 +723,13 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
     instructions = _instructions(mode)
     if followup:
         instructions += "\n" + _SECOND
+        for item in items:
+            window = evidence[item["id"]].get("window")
+            session.note(
+                "auto_context",
+                window["passages"] if window else [],
+                "automatic" if window else "limited",
+            )
     for item in items:
         session.passages[item["chapter"], item["paragraph"]].add(
             evidence[item["id"]]["context"]
@@ -761,6 +770,7 @@ def _session(catalog, items, previous=None):
         session.text_only = previous.text_only
         session.formatted = previous.formatted
         session.corpus = previous.corpus
+        session.events = previous.events
         session.read_source = previous.read_source
         if session.remaining < 900:
             session.initial = "[]"
@@ -1007,6 +1017,15 @@ class _Review:
                         continue
                 counts = _commit(
                     work, db, self.batch_id, self.model, mode, batch, contexts, results
+                )
+                review_trace.record(
+                    db,
+                    self.batch_id,
+                    session.events,
+                    chapter=batch[0]["chapter"],
+                    index=index,
+                    total=total,
+                    attempts=session.attempts,
                 )
                 story_dependencies.record_reads(
                     db,

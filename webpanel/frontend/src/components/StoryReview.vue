@@ -15,6 +15,7 @@ import {
 } from '../storyReview'
 import { useStoryModels } from '../useStoryModels'
 import ReviewOptions from './ReviewOptions.vue'
+import ReviewTrace from './ReviewTrace.vue'
 
 const props = defineProps({
   work: String,
@@ -268,6 +269,13 @@ function undo(batch) {
         <div v-if="summary.handled" class="row wrap tight">
           <small v-for="detail in summary.details" :key="detail">{{ detail }}</small>
         </div>
+        <ReviewTrace
+          v-if="current.trace"
+          :key="current.id"
+          :batch="current.id"
+          :work="work"
+          :trace="current.trace"
+        />
         <button
           v-if="!current.undone"
           class="inline"
