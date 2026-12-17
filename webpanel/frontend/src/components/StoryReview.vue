@@ -18,6 +18,7 @@ import { useStoryModels } from '../useStoryModels'
 import TaskModel from './TaskModel.vue'
 import ReviewOptions from './ReviewOptions.vue'
 import ReviewTrace from './ReviewTrace.vue'
+import StoryConflict from './StoryConflict.vue'
 
 const props = defineProps({
   work: String,
@@ -342,6 +343,7 @@ function undo(batch) {
             <small v-if="originalValue(item)">修改前 · {{ originalValue(item) }}</small>
             <span>{{ item.value }}</span>
             <small>{{ item.review.reason }}</small>
+            <StoryConflict :records="item.review.conflicts" />
           </div>
           <button v-if="limit < explanations.length" class="small" @click="limit += 20">
             更多理由 · 还有 {{ explanations.length - limit }} 条

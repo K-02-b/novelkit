@@ -109,6 +109,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 智能审核可以确认有依据的释义、忽略和合并出处。全自动审核还可以修正草稿和生成后续版本，疑难项会在预算内主动补查本章及前文。两种模式均可调用以下本地只读工具。模型查到后文时，系统丢弃该轮判断，仅用本章和前文独立复核。
 
+全自动审核按节点归组，可以在一批内先确认主记录，再合并其他段落。冲突仲裁共用本批调用上限。仍有分歧时，`item.review.conflicts` 可列出至多 3 条参与对照的记录，包含 `id`、`chapter`、`paragraph`、`value`、`quote` 和 `status`。查证记录中的 `arbitrate` 表示核对过冲突出处。
+
 - `get_context(id)` 按本批草稿 ID 查本章上下文，默认前后各 5 段，优先返回同一面板的连续字段。`offset` 相对主引文按段移动。`read_passage(chapter, paragraph)` 按章号和原文段号定位。两者均可指定 `radius`（0 至 20）。
 - `search_source(query)` 搜索关键词，`search_rag(query)` 用本地向量检索并辅以词语匹配，向量不可用时回退到词语匹配。可选 `scope`（`past`、`current`、`future`、`all`）和从零开始的结果偏移量 `offset`。
 
@@ -121,6 +123,7 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 | `approve` / `reject` / `pending` | `approved` / `rejected` / `pending` | 确认使用、忽略或留给人工 |
 | `merge` | `merged` | 关联同一事实的新依据 |
 | `correct` | `corrected` | 修正当前草稿的说明并确认 |
+| `separate` | `separated` | 仲裁确认是独立事实，为该草稿另设未使用的主题，保留原文及适用范围 |
 | `update` / `append` / `archive` | `updated` / `appended` / `archived` | 更新、补充或按新出处标记失效，保留历史 |
 
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。

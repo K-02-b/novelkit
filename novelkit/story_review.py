@@ -19,6 +19,7 @@ from itertools import groupby
 from . import (
     memory,
     observer,
+    review_arbitration,
     review_nodes,
     review_proof,
     review_trace,
@@ -72,7 +73,7 @@ _SECOND = """本次只复核 drafts 中列出的疑难项。上次暂未解决�
 核实 window.passages 中同一主体的连续段落。additional 和 shared_passages 仅是检索线索，可能无关。
 仍有疑问可继续按章段查阅。根据当时原文和历史重新判断。确实无法解决时，指出缺少的证据或冲突，给出具体的 pending 理由。"""
 _LINKS = ("merge", "update", "append", "archive")
-_WRITES = (*_LINKS, "correct")
+_WRITES = (*_LINKS, "correct", "separate")
 _ACTIONS = ("approve", "reject", "pending", *_WRITES)
 
 _BAD_REPLY = "审核模型未返回有效的逐条结论，本批未修改。请检查模型后继续审核。"
@@ -90,6 +91,7 @@ def policy_version(mode):
             [
                 _instructions(mode),
                 _SECOND if mode == "full" else "",
+                review_arbitration.GUIDE if mode == "full" else "",
                 MAX_CALLS,
                 REVIEW_CHARS,
                 story_tools._AUDIT_TOOLS,
@@ -109,6 +111,7 @@ class Verdict:
     evidence: str = ""
     confirms_id: str = ""
     citations: list[dict] | None = None
+    topic: str = ""
 
 
 def _pending(reason):
@@ -167,6 +170,7 @@ def snapshot(db, items):
         elif key in manual:
             continue
         item["review"] = latest[key]
+    review_arbitration.attach(db, items)
     batches = []
     for batch, model, mode, at, undone in db.execute(
         "SELECT id,model,mode,at,undone FROM review_batches ORDER BY rowid DESC LIMIT 20"
@@ -200,6 +204,7 @@ def _summary(counts):
         "rejected": counts["reject"],
         "merged": counts["merge"],
         "corrected": counts["correct"],
+        "separated": counts["separate"],
         "updated": counts["update"],
         "appended": counts["append"],
         "archived": counts["archive"],
@@ -548,6 +553,17 @@ def _parse(reply, batch, ignored, session):
         ):
             raise Error(_BAD_REPLY)
         item = remaining.pop(key)
+        topic = raw.get("topic", "") if action == "separate" else ""
+        if action == "separate" and (
+            key not in getattr(session, "arbitrating", ())
+            or not isinstance(topic, str)
+            or not topic.strip()
+            or len(topic) > 32
+            or not topic.isprintable()
+            or re.search(r"https?://|sk-|Bearer\s|api[_ -]?key", topic, re.IGNORECASE)
+        ):
+            result[key] = _pending("请明确独立事实所属的新主题。")
+            continue
         citations = None
         if "citations" in raw and action not in ("reject", "pending"):
             try:
@@ -579,6 +595,7 @@ def _parse(reply, batch, ignored, session):
             evidence.strip(),
             confirms if isinstance(confirms, str) and len(confirms) <= 64 else "",
             citations,
+            topic.strip(),
         )
     return result
 
@@ -641,6 +658,14 @@ def _decision(item, context, verdict, mode, peers):
         return _pending("修订需要使用对应的操作并提供完整说明。")
     if action == "reject":
         return verdict
+    if action == "separate" and (
+        operation != "create"
+        or verdict.topic == item["topic"]
+        or not story_history.public_state(item)
+        or not verdict.basis
+        or not verdict.evidence
+    ):
+        return _pending("独立保留需要不同主题和明确原文依据。")
     # Verify the citation, not lexical overlap between the summary and citation.
     # A classified verdict may refer to the supplied quotation by draft ID.
     # Unclassified legacy replies can only attest to a complete quoted fact.
@@ -700,6 +725,7 @@ def _apply(work, db, item, verdict):
                     target_id=verdict.target,
                     value=verdict.value,
                     citations=verdict.citations,
+                    topic=verdict.topic,
                     actor="ai",
                 )
             story._change_status(
@@ -743,10 +769,12 @@ def _resolve(db, batch, contexts, verdicts, mode):
                     )
                 else:
                     checked = _pending(
-                        "同一主题存在其他记录，请区分新版本、补充或重复出处。"
+                        "现有记录与草稿的关系尚未核实。请对照两处原文，判断是否发生变化。"
                     )
             sequence.accept(row, checked)
             decisions[key] = checked
+        for key, reason in review_nodes.boundaries(db, batch, decisions):
+            decisions[key] = _pending(reason)
         return decisions
     peers = _smart_guards(db, batch)
     # A reviewer can resolve a conflict by dismissing a rival in the same
@@ -792,6 +820,13 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
         )
         if saved[0] == "approve":
             story_clues.confirm(work, db, batch_id, item, contexts[key], decisions[key])
+        elif mode == "full" and saved[0] == "pending":
+            review_arbitration.record(
+                db,
+                batch_id,
+                key,
+                review_arbitration.rivals(item, batch, contexts[key], decisions),
+            )
         counts[saved[0]] += 1
     story_dependencies.changed(work, db, before, story_dependencies.items(db, before))
     story._changed(db)
@@ -800,8 +835,11 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
 
 def _request(work, client, model, mode, items, evidence, usage, session, followup):
     instructions = _instructions(mode)
+    session.arbitrating = {k for k, v in evidence.items() if "arbitration" in v}
     if followup:
         instructions += "\n" + _SECOND
+        if session.arbitrating:
+            instructions += "\n" + review_arbitration.GUIDE
     evidence = review_proof.supply(
         session, items, evidence, followup=followup, full=mode == "full"
     )
@@ -832,18 +870,18 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
 
 def _session(catalog, items, previous=None):
     session = story_tools.Session(catalog, evidence={row["id"]: row for row in items})
+    session.reserve = 0
     if previous is None:
         # Reserve one independent answer and enough source material for it.
         session.allow_future = True
         session.attempt_limit = MAX_CALLS - 1
-        session.remaining -= REVIEW_CHARS // 2
+        session.reserve = REVIEW_CHARS // 2
+        session.remaining -= session.reserve
     else:
         # Do not carry any dialogue, untrusted reasons or future citations over.
         session.attempts = previous.attempts
         session.round_limit = previous.round_limit - len(previous.rounds)
-        session.remaining = previous.remaining + (
-            REVIEW_CHARS // 2 if previous.allow_future else 0
-        )
+        session.remaining = previous.remaining + previous.reserve
         session.text_only = previous.text_only
         session.formatted = previous.formatted
         session.corpus = previous.corpus
@@ -911,6 +949,7 @@ def _followup(db, session, batch, contexts, results):
             **contexts[key],
             "question": checked[key].reason,
         }
+    review_arbitration.prepare(evidence, batch, checked)
     return items, evidence
 
 
@@ -1059,6 +1098,8 @@ class _Review:
                         session, evidence = _isolated_check(
                             self.catalog, batch, contexts, session
                         )
+                        if mode == "full":
+                            review_arbitration.prepare(evidence, batch, {})
                         followup = True
                         print("查证涉及后文，正在用当时已有的原文独立复核", flush=True)
                         continue
@@ -1085,10 +1126,20 @@ class _Review:
                 ):
                     session.index = self.catalog
                     session.allow_future = False
-                    session.remaining += REVIEW_CHARS // 2
+                    session.remaining += session.reserve
+                    session.reserve = 0
                     session.attempt_limit = MAX_CALLS
                     items, evidence = _followup(db, session, batch, contexts, results)
                     if items:
+                        if any("arbitration" in data for data in evidence.values()):
+                            # Restart with the relevant pairs and a fresh transcript.
+                            # Reserve a blind verification if the arbiter reads ahead.
+                            session = _session(self.catalog, items, session)
+                            if session.attempts + 1 < MAX_CALLS and session.round_limit:
+                                session.reserve = min(session.remaining // 2, 6000)
+                                session.remaining -= session.reserve
+                                session.allow_future = True
+                                session.attempt_limit = MAX_CALLS - 1
                         print(f"全自动审核正在复核 {len(items)} 条疑难记录", flush=True)
                         followup = True
                         continue

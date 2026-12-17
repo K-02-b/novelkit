@@ -1,5 +1,6 @@
 <script setup>
 import StoryEvidence from './StoryEvidence.vue'
+import StoryConflict from './StoryConflict.vue'
 import { chapterTitle } from '../book'
 import { kindLabels, operations } from '../story'
 import { reviewDecisions } from '../storyReview'
@@ -42,6 +43,7 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
         · {{ item.review.model }}</small
       >
       <span>{{ item.review.reason }}</span>
+      <StoryConflict :records="item.review.conflicts" jumpable @jump="$emit('jump', $event)" />
     </div>
     <p v-if="!bounded && target && item.operation !== 'merge'" class="tip">
       上版 · {{ chapterTitle(target.revealed) }} · {{ target.value }}

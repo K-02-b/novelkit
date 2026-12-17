@@ -57,6 +57,7 @@ def record(db, key, action, *, actor="human"):
         "merge",
         "unmerge",
         "correct",
+        "separate",
         "cite",
         "update",
         "append",

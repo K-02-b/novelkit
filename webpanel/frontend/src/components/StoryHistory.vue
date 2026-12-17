@@ -15,6 +15,7 @@ const actions = {
   reject: '忽略或停用',
   restore: '移回待审',
   correct: '修正',
+  separate: '独立保留',
   cite: '补充依据',
   undo_revision: '撤销变更',
   unmerge: '撤销合并',

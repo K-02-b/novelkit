@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import review_window
+from . import review_arbitration, review_window
 
 
 def _additional(session, item, window, limit, cache):
@@ -69,6 +69,10 @@ def supply(session, items, contexts, *, followup, full):
         allowance = (session.remaining - 100) // left
         search = full and followup
         before = session.remaining
+        if "arbitration" in proof[key]:
+            review_arbitration.read(session, proof[key], min(1200, allowance // 3))
+            allowance -= before - session.remaining
+            before = session.remaining
         limit = min(review_window.MAX_RESULT, allowance - (380 if search else 0))
         window = session.context(key, limit=limit)
         if not window and not panel:

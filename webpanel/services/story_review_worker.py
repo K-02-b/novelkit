@@ -54,6 +54,7 @@ def run(packet):
                 f"审核完成，确认 {totals['approved']} 条，合并 {totals['merged']} 条，"
                 f"修正 {totals['corrected']} 条，更新 {totals['updated']} 条，"
                 f"补充 {totals['appended']} 条，失效 {totals['archived']} 条，"
+                f"独立保留 {totals['separated']} 条，"
                 f"忽略 {totals['rejected']} 条，留给人工 {totals['pending']} 条"
             )
 

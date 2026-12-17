@@ -86,7 +86,7 @@ class BatchMerges(ReviewCase):
     def test_parallel_source_can_be_earlier_than_manual_anchor_but_not_a_state_change(
         self,
     ):
-        a, b, c = self.seed(greeting(50), greeting(60), greeting(55, CHANGE))
+        a, b, c = self.seed(greeting(50), greeting(60), greeting(45, CHANGE))
         self.human("approve", b)
         result = self.review(
             "full", reply=votes({c: {"decision": "update", "target_id": b}})

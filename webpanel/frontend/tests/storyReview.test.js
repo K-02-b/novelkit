@@ -229,7 +229,7 @@ test('automatic handling counts all actions, including corrections and version c
     rate: '80%',
     details: ['通过 2', '忽略 1', '合并 1', '修正 1', '更新 1', '补充 1', '标记失效 1'],
   })
-  for (const decision of ['correct', 'update', 'append', 'archive']) {
+  for (const decision of ['correct', 'separate', 'update', 'append', 'archive']) {
     assert.ok(reviewDecisions[decision]?.startsWith('AI '))
   }
 })

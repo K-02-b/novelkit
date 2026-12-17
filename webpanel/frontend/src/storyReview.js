@@ -12,13 +12,14 @@ export const reviewPolicies = {
   organize:
     'AI 按主题核对全书已确认记忆，合并重复出处，保留原文引句和修改历史。待审核草稿和已有译文不变。',
   smart: 'AI 可确认有明确依据的概括，忽略琐事，合并重复出处。别名、状态变化和冲突留给人工。',
-  full: 'AI 可查证上下文，自行判断对白、别名和冲突。除确认、忽略和合并外，还能修正草稿，更新、补充记忆或标记失效。误判风险较高。',
+  full: 'AI 按主题查证上下文和历史版本，合并重复出处并复核冲突。可修正草稿、更新、补充、标记失效或将不同事实分开保留。误判风险较高。',
 }
 export const reviewDecisions = {
   approve: 'AI 通过',
   reject: 'AI 忽略',
   merge: 'AI 合并',
   correct: 'AI 修正',
+  separate: 'AI 独立保留',
   update: 'AI 更新',
   append: 'AI 补充',
   archive: 'AI 标记失效',
@@ -30,6 +31,7 @@ const outcomes = {
   rejected: '忽略',
   merged: '合并',
   corrected: '修正',
+  separated: '独立保留',
   updated: '更新',
   appended: '补充',
   archived: '标记失效',
