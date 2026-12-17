@@ -49,15 +49,18 @@ approve 采纳事实，reject 忽略明确错误、无长期价值或同一出�
 格式 [{"chapter":4,"paragraph":12,"quote":"【阵营：北港】"}]。只引用本次查到的本章或前章原句，每处不超240字，不能重复主段或跨到后文。
 window.passages 可含同一面板分行的姓名、等级、职业等字段。核准同一主体，不要串用下一个面板。
 等级、职业不等于已完成转职。若主段只有名称或编号，确认其他字段时必须引用对应段落。
-关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。
+关联操作必须填 target_id，优先选本条 related 中的 ID。已有目标的草稿不能换绑。
 earlier_clues 是尚未证实的前文线索。仅当本章原文独立证实其中一条的完整事实时，在本条 approve 结论加
 confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。不得仅因同名、猜测重复或状态后来变化而关联。
 没有确证则省略 confirms_id，照常独立审核本章。绝不能用线索本身证明本章事实。"""
-_SMART = """智能审核。允许 approve、reject、merge、pending。明确的原文释义可以通过。
+_SMART = """智能审核。允许 approve、reject、merge、pending。只能关联本条 related 中的 ID。明确的原文释义可以通过。
 复杂对白、别名、推断、冲突、状态变化、需要改写或调整生效时间的内容留给人工。仅自动采纳 direct。"""
 _FULL = """全自动审核。你有权决定草稿去留和版本关系。尽量在查证后直接做出决定，无法解决的矛盾和证据不足才交给人工。
 按 nodes 逐组审核。draft_ids 为同一记忆节点内按原文顺序排列的本批草稿，history 为截至本章的近期已确认版本，
 active 表示当前生效。先核对各段原文和生效时间，再比较组内事实。历史仅供核对，禁止输出其决定或改写历史。
+同一事实有多个出处时，优先沿用已确认主记录。否则选本组有直接证据的草稿作为主记录，给它 approve 或 correct，
+其余同义出处用 merge，target_id 填主记录的草稿 ID。不得把不同状态或新细节当作重复。标注 merge_only 的目标只能合并出处。
+本批也可关联同节点内更早段落刚确认的版本。禁止关联未采纳的草稿，禁止循环或跨组关联。
 可以查证别名、对白、条件、隐含事实、身份与状态变化；优先查本章上下文和已有记录。区分角色知道的内容与读者知道的内容。
 除了 approve、reject、merge、pending，还可用 correct 修正独立草稿的事实说明（value 必填），
 update 更新状态、append 补充细节、archive 从本章起使原版本失效（这三种均需 target_id，可用 value 修订说明）。
@@ -402,8 +405,15 @@ def _related(work, db, batch, sources, mode):
         matching = [
             other
             for other in active
-            if (other["chapter"], other["paragraph"])
-            < (item["chapter"], item["paragraph"])
+            if (
+                (other["chapter"], other["paragraph"])
+                < (item["chapter"], item["paragraph"])
+                or (
+                    mode == "full"
+                    and other["node_id"] == item["node_id"]
+                    and story_history.parallel_source(item, other)
+                )
+            )
             and all(other[k] == item[k] for k in ("kind", "subject", "object", "topic"))
             and not other["known_by"]
             and other["known_from"] is None
@@ -420,12 +430,7 @@ def _related(work, db, batch, sources, mode):
         for other in matching:
             if story._fresh(work, other, cache):
                 sources[other["id"]] = other
-                related.append(
-                    {
-                        k: other[k]
-                        for k in ("id", "value", "topic", "chapter", "paragraph")
-                    }
-                )
+                related.append(review_nodes.candidate(other, item))
                 if len(related) == 3:
                     break
         contexts[item["id"]] = {"context": text, "related": related}
@@ -567,8 +572,8 @@ def _parse(reply, batch, ignored, session):
     return result
 
 
-def _guards(db, batch, mode):
-    """Approved facts need explicit links. Unselected drafts are not established facts."""
+def _smart_guards(db, batch):
+    """Conservative smart mode also counts unselected drafts."""
     subjects = sorted({item["subject"] for item in batch})
     rows = db.execute(
         """SELECT id, status, payload FROM facts WHERE status!='rejected' AND revealed<=?
@@ -579,8 +584,8 @@ def _guards(db, batch, mode):
     )
     keys = {row["id"] for row in batch}
     peers = Counter(row["node_id"] for row in batch if row["operation"] != "merge")
-    for key, status, payload in rows:
-        if key in keys or (status == "pending" and mode == "full"):
+    for key, _status, payload in rows:
+        if key in keys:
             continue
         item = {**json.loads(payload), "id": key}
         node = story_tree.node_id(item)
@@ -644,6 +649,8 @@ def _decision(item, context, verdict, mode, peers):
             and (operation != action or verdict.target != item["target_id"])
         ):
             return _pending("未找到本条记录有效的同主题前置版本。")
+        if base.get("merge_only") and action != "merge":
+            return _pending("后段只能佐证同章事实，不能作为状态变化的前置版本。")
         if (
             action == "merge"
             and not verdict.basis
@@ -651,7 +658,7 @@ def _decision(item, context, verdict, mode, peers):
             and base["value"] != item["value"]
         ):
             return _pending("请核实两个出处是否确实说明同一事实。")
-    elif peers[item["node_id"]] > 1:
+    elif peers and peers[item["node_id"]] > 1:
         # Smart mode counts pending peers. Only discount the specific clue
         # attested by this verdict when both belong to the same node.
         linked = (
@@ -704,7 +711,33 @@ def _apply(work, db, item, verdict):
 
 
 def _resolve(db, batch, contexts, verdicts, mode):
-    peers = _guards(db, batch, mode)
+    if mode == "full":
+        sequence = review_nodes.Sequence()
+        decisions = {}
+        for row in review_nodes.ordered(batch, verdicts):
+            key = row["id"]
+            context = sequence.context(row, contexts[key])
+            checked = _decision(row, context, verdicts[key], mode, None)
+            if checked.action in ("approve", "correct") and sequence.competing(
+                row, context
+            ):
+                base = sequence.duplicate(row, context, checked)
+                if base:
+                    checked = replace(
+                        checked,
+                        action="merge",
+                        target=base["id"],
+                        value="",
+                        reason="已核实同一事实，保留本段作为补充出处。",
+                    )
+                else:
+                    checked = _pending(
+                        "同一主题存在其他记录，请区分新版本、补充或重复出处。"
+                    )
+            sequence.accept(row, checked)
+            decisions[key] = checked
+        return decisions
+    peers = _smart_guards(db, batch)
     # A reviewer can resolve a conflict by dismissing a rival in the same
     # transaction. Never silently supersede an approved version via "approve".
     decisions = {}
@@ -733,6 +766,8 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
     ).fetchone() != (model, mode, 0):
         raise storage.Conflict("审核批次已变更或已撤销")
     decisions = _resolve(db, batch, contexts, verdicts, mode)
+    if mode == "full":
+        batch = review_nodes.ordered(batch, verdicts)
     before = story_dependencies.items(db, (row["id"] for row in batch))
     counts = Counter()
     for item in batch:

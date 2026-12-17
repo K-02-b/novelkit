@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
-from . import story
+from . import story, story_history
 
 HISTORY = 4
 
@@ -87,3 +87,96 @@ def grouped(items, contexts):
         )
         node["draft_ids"].append(key)
     return list(nodes.values())
+
+
+def candidate(base, item):
+    """A model can cite a candidate ID, never set a node key or a scope."""
+    result = {k: base[k] for k in ("id", "value", "topic", "chapter", "paragraph")}
+    if (base["chapter"], base["paragraph"]) > (item["chapter"], item["paragraph"]):
+        result["merge_only"] = True
+    if not story_history.public_state(base):
+        result["restricted"] = True
+    return result
+
+
+def ordered(batch, verdicts):
+    """Write an explicitly chosen same-chapter anchor before its parallel sources."""
+    rows = {r["id"]: r for r in batch}
+
+    def position(row):
+        vote = verdicts[row["id"]]
+        base = rows.get(vote.target)
+        if (
+            vote.action == "merge"
+            and base
+            and base["node_id"] == row["node_id"]
+            and base["paragraph"] > row["paragraph"]
+        ):
+            return base["paragraph"], 1
+        return row["paragraph"], 0
+
+    return sorted(batch, key=position)
+
+
+def canonical(value):
+    return " ".join(value.split()).rstrip("。")
+
+
+class Sequence:
+    """Draft-local state. The database revalidates every target at write time."""
+
+    def __init__(self):
+        self.latest = {}
+
+    def context(self, item, context):
+        node = item["node_id"]
+        if node not in self.latest:
+            return context
+        base = self.latest[node]
+        related = []
+        if base and (
+            base["paragraph"] < item["paragraph"]
+            or story_history.parallel_source(item, base)
+        ):
+            related.append(candidate(base, item))
+        return {**context, "related": related}
+
+    def accept(self, row, decision):
+        if decision.action in ("pending", "reject", "merge"):
+            return
+        node = row["node_id"]
+        if decision.action == "archive":
+            self.latest[node] = None
+        elif story_history.public_state(row):
+            self.latest[node] = {
+                **row,
+                "value": decision.value or row["value"],
+                "operation": "create"
+                if decision.action in ("correct", "approve")
+                else decision.action,
+            }
+
+    def competing(self, item, context):
+        node = item["node_id"]
+        if node in self.latest:
+            return self.latest[node] is not None
+        return any(r["active"] for r in context.get("history", ()))
+
+    def duplicate(self, item, context, decision):
+        # Only coalesce a positive, independently validated verdict. Distinct
+        # untagged events and aliases have unique node IDs even on equal text.
+        if (
+            item["operation"] != "create"
+            or decision.action not in ("approve", "correct")
+            or not story_history.public_state(item)
+        ):
+            return None
+        value = canonical(decision.value or item["value"])
+        return next(
+            (
+                base
+                for base in context["related"]
+                if not base.get("restricted") and canonical(base["value"]) == value
+            ),
+            None,
+        )
