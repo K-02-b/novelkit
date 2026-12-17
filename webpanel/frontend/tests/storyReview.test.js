@@ -85,18 +85,44 @@ test('review selection is independent of extraction and stores no key or consent
   try {
     const reader = { profile_id: 'active', model: 'a' }
     const reviewer = { profile_id: 'backup', model: 'b' }
+    const organizer = { profile_id: 'backup', model: 'c' }
     rememberAnalysis('甲', reader)
     rememberAnalysis('甲', { ...reviewer, api_key: 'secret', consent: true, mode: 'full' }, 'review')
+    rememberAnalysis('甲', organizer, 'organize')
     assert.equal(values.get('novelkit:analysis-model:甲'), JSON.stringify(reader))
     assert.equal(values.get('novelkit:review-model:甲'), JSON.stringify(reviewer))
     assert.equal(analysisChoice('乙', 'review'), undefined)
     renameLocalBook('甲', '新书')
     assert.deepEqual(analysisChoice('新书'), reader)
     assert.deepEqual(analysisChoice('新书', 'review'), reviewer)
+    assert.deepEqual(analysisChoice('新书', 'organize'), organizer)
+    assert.equal(analysisChoice('甲', 'organize'), undefined)
     assert.equal(analysisChoice('甲', 'review'), undefined)
   } finally {
     delete globalThis.localStorage
   }
+})
+
+test('organization requires distinct consent for approved memories, not a draft selection', () => {
+  const choice = { profile_id: 'saved', model: 'organizer' }
+  const plan = { mode: 'organize', model: 'organizer', groups: 6, max_calls: 12 }
+  assert.ok(matchesReview('organize', choice, plan))
+  assert.equal(matchesReview('full', choice, plan), false)
+  const consent = reviewConsent(plan, { name: '分组', recipient: 'https://review.example' })
+  for (const word of [
+    '分组',
+    'organizer',
+    'https://review.example',
+    '6 个主题',
+    '已确认记忆',
+    '原文引句',
+    '补充证据',
+    '人工确认',
+    '整批撤销',
+    '12 次请求',
+  ])
+    assert.ok(consent.includes(word))
+  assert.doesNotMatch(consent, /草稿|全自动审核|任意章节|undefined/)
 })
 
 test('only automatic modes include reviewer options, with an explicit recipient and request bound', () => {

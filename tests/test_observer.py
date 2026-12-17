@@ -372,6 +372,87 @@ class ObserverTests(unittest.TestCase):
                 request(self.work, start)
             queue.assert_not_called()
 
+    def test_organization_has_its_own_scope_model_consent_and_job(self):
+        from unittest.mock import MagicMock
+
+        from novelkit import story_organize
+        from webpanel.services import story_review_worker as worker
+
+        profile = self.saved_selection(api_key="organize-secret")
+        request = service.review_request
+        params = dict(profile, action="estimate", mode="organize")
+        (self.work / "3_origin.txt").write_text(SOURCE, encoding="utf-8")
+        ids = []
+        story.add_drafts(
+            self.work, [dict(FACT, chapter=n) for n in (2, 3)], inserted_ids=ids
+        )
+        self.assertEqual(request(self.work, params)["estimate"]["count"], 0)
+        story.update(
+            self.work,
+            {
+                "version": story.book(self.work)["version"],
+                "action": "approve",
+                "ids": ids,
+            },
+        )
+        plan = request(self.work, params)["estimate"]
+        self.assertEqual(
+            (plan["count"], plan["groups"], plan["mode"]), (1, 1, "organize")
+        )
+        self.assertNotIn("organize-secret", str(plan))
+        start = dict(params, action="start", consent=True, version=plan["version"])
+        with patch.object(jobs, "start") as launch:
+            for change in (
+                {"ids": ids},
+                {"start": 1},
+                {"force": True},
+                {"consent": False},
+            ):
+                with self.assertRaises(observer.Error):
+                    request(self.work, {**start, **change})
+            for change in (
+                {"model": "observer-test"},
+                {"mode": "full"},
+                {"version": ""},
+            ):
+                with self.assertRaises(storage.Conflict):
+                    request(self.work, {**start, **change})
+            with self.assertRaises(observer.Error):
+                service.request(
+                    self.work,
+                    dict(
+                        profile,
+                        action="estimate",
+                        review={
+                            "mode": "organize",
+                            "profile_id": profile["profile_id"],
+                            "model": profile["model"],
+                        },
+                    ),
+                )
+            launch.assert_not_called()
+            request(self.work, start)
+        self.assertEqual(launch.call_args.args[0], "story-organize")
+        self.assertNotIn("organize-secret", str(launch.call_args.args))
+        packet = json.loads(launch.call_args.kwargs["private_input"])
+        with (
+            patch.object(worker.llm, "create_client", return_value=MagicMock()),
+            patch.object(worker.story_review, "run") as reviewer,
+            patch.object(
+                story_organize,
+                "run",
+                return_value={"groups": 1, "merged": 1, "kept": 0},
+            ) as organizer,
+        ):
+            worker.run(packet)
+            reviewer.assert_not_called()
+            organizer.assert_called_once()
+            self.assertEqual(organizer.call_args.args[2], profile["model"])
+            self.assertEqual(
+                organizer.call_args.kwargs["version"],
+                story_organize.plan(self.work)["version"],
+            )
+
     def test_followup_failure_keeps_progress_and_only_sends_new_ids(self):
         from unittest.mock import MagicMock
 

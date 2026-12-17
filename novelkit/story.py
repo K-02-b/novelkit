@@ -677,6 +677,7 @@ def undo_revision(db, key, payload, fingerprint, *, actor="ai"):
         original = row[1]
     before = db.execute(
         """SELECT before FROM fact_history WHERE fact_id=?
+           AND actor!='organize'
            AND action NOT IN ('approve','reject','restore') ORDER BY seq DESC LIMIT 1""",
         (key,),
     ).fetchone()

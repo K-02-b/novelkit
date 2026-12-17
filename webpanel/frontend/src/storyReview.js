@@ -1,9 +1,16 @@
 import { chapterRange } from './story.js'
 
-export const reviewModes = { manual: '人工审核', smart: '智能审核', full: '全自动审核' }
+export const reviewModes = {
+  manual: '人工审核',
+  smart: '智能审核',
+  full: '全自动审核',
+  organize: '全书记忆整理',
+}
 export const reviewAccess =
   '审核范围只限定草稿。审核模型可检索本书任意章节的原文，含后文，并接收命中片段。'
 export const reviewPolicies = {
+  organize:
+    'AI 按主题核对全书已确认记忆，合并重复出处，保留原文引句和修改历史。待审核草稿和已有译文不变。',
   smart: 'AI 可确认有明确依据的概括，忽略琐事，合并重复出处。别名、状态变化和冲突留给人工。',
   full: 'AI 可查证上下文，自行判断对白、别名和冲突。除确认、忽略和合并外，还能修正草稿，更新、补充记忆或标记失效。误判风险较高。',
 }
@@ -70,6 +77,13 @@ export function reviewBudget(plan) {
 }
 
 export function reviewConsent(plan, group) {
+  if (plan.mode === 'organize') {
+    return [
+      `将 ${plan.groups} 个主题的已确认记忆、原文引句及补充证据发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
+      '包含人工确认的记录。合并可能影响后续翻译，可在整理记录中整批撤销。不会重新提取或修改已保存的译文。',
+      `最多 ${plan.max_calls} 次请求，可能产生费用。`,
+    ].join('\n')
+  }
   return [
     `${reviewModes[plan.mode]}会将草稿、原文片段和相关记忆发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
     reviewPolicies[plan.mode],

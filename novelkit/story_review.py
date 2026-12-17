@@ -154,8 +154,19 @@ def snapshot(db, items):
     manual = story_history.manual_ids(db)
     for item in items:
         key = item["id"]
-        if key not in manual and key in latest:
-            item["review"] = latest[key]
+        if key not in latest:
+            continue
+        if latest[key]["mode"] == "organize":
+            changes = item.get("revisions", [])
+            if (
+                not changes
+                or changes[-1]["actor"] != "organize"
+                or changes[-1]["action"] != "merge"
+            ):
+                continue
+        elif key in manual:
+            continue
+        item["review"] = latest[key]
     batches = []
     for batch, model, mode, at, undone in db.execute(
         "SELECT id,model,mode,at,undone FROM review_batches ORDER BY rowid DESC LIMIT 20"
@@ -1143,6 +1154,12 @@ def undo(work, db, batch_id):
     """Roll back a whole review, in reverse dependency order or not at all."""
     if not isinstance(batch_id, str) or not _exists(db):
         raise Error("请选择审核批次")
+    if db.execute(
+        "SELECT 1 FROM review_batches WHERE id=? AND mode='organize'", (batch_id,)
+    ).fetchone():
+        from . import story_organize
+
+        return story_organize.undo(work, db, batch_id)
     rows = db.execute(
         """SELECT d.seq,d.fact_id,d.decision,d.fingerprint,d.old_payload,d.old_fingerprint
         FROM review_decisions d JOIN review_batches b ON b.id=d.batch_id

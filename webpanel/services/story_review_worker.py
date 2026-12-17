@@ -13,6 +13,25 @@ def run(packet):
     reviewer = packet["review"]
     batch_id = uuid.uuid4().hex
     with ExitStack() as stack:
+        if reviewer and reviewer["mode"] == "organize":
+            from novelkit import story_organize
+
+            if "analysis" in packet or packet["options"]:
+                raise observer.Error("请单独估算全书记忆整理")
+            with closing(llm.create_client(**reviewer["client"])) as organizer:
+                result = story_organize.run(
+                    work,
+                    organizer,
+                    reviewer["selection"]["model"],
+                    batch_id=batch_id,
+                    version=packet["version"],
+                )
+            print(
+                f"整理完成，共检查 {result['groups']} 个主题，"
+                f"合并 {result['merged']} 条重复出处，保留 {result['kept']} 条独立记录"
+            )
+            return
+
         client = None
 
         def review(**scope):
@@ -76,17 +95,23 @@ def run(packet):
 
 
 def main():
+    organizing = False
     try:
-        run(json.load(sys.stdin.buffer))
+        packet = json.load(sys.stdin.buffer)
+        organizing = (packet.get("review") or {}).get("mode") == "organize"
+        run(packet)
         return 0
     except (observer.Error, storage.Conflict, llm.DependencyError) as exc:
         print(f"任务中止，{exc}")
     except Exception as exc:  # noqa: BLE001
         # Provider errors can contain private configuration and source passages.
         print(f"任务中止（{type(exc).__name__}），请检查模型配置和原文")
-    print(
-        "已完成的章节和审核批次均已保存。请按原范围重新估算并继续，或在待审核列表补审。"
-    )
+    if organizing:
+        print("请到「整理记忆」重新估算并继续。")
+    else:
+        print(
+            "已完成的章节和审核批次均已保存。请按原范围重新估算并继续，或在待审核列表补审。"
+        )
     return 1
 
 

@@ -69,7 +69,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
 | GET / POST | `/planning` | 读取、估算、启动、编辑与审核全书翻译规划 |
 | GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
-| POST | `/review` | 对已有待审剧情记忆估算或启动 AI 审核。与译稿复核的子路径独立 |
+| POST | `/review` | 估算或启动待审剧情记忆的 AI 审核，或单独整理全书已确认的剧情记忆 |
 | GET | `/review-trace?batch=<id>&before=<游标>` | 用审核批次的 `id` 和 `trace.before` 分页读取更早的查证记录。每页最多 10 组，返回 `entries` 和下一页的 `before`，为 `null` 时结束 |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
@@ -96,6 +96,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 `/observer` 的可选 `recheck_budget` 为 0（关闭，默认）或 1 至 100 的整数，启用时须选择已保存的分析模型。估算与启动需传入相同的范围、模型、配置版本、预算及审核选项。`estimate.recheck` 提供当前受影响的 `pending` 章数、前 10 个 `chapters`、`model`、`budget`、`max_calls`。重新提取的章节不重复计入待复核数。此上限独立于提取及审核请求，含运行期间新增的受影响章节，单次复核最多处理一章的 8 条前文变更。`/story` 的 `recheck_chapters` 列出全书已排队章号，复核新增的记录带 `recheck_draft: true`。发布新草稿与消费队列在同一事务中完成。
 
 `/story` 的每条记录含 `revision`。确认、忽略、恢复及编辑可随 `version` 传 `expected: {"记录ID":"revision"}`，必须覆盖全部操作对象。其他条目变化不会挡住本次操作，任一目标变化则整批返回 409。省略时仍校验全书版本。
+
+全书记忆整理通过 `/review` 单独提交 `mode: "organize"`，沿用估算、选择模型和启动确认流程。该模式可处理已人工确认的记录，拒绝 `ids`、`start`、`end` 和 `force`，也不能作为逐章分析的联动审核。估算中的 `groups` 表示节点数，`count` 表示待比对的后续出处数。任务类型为 `story-organize`，成功合并的出处记入整理批次。
 
 `/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。
 
