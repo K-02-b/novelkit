@@ -40,7 +40,7 @@ class ReviewContext(unittest.TestCase):
         self.origin = self.work / "0_origin.txt"
         self.line = "甲" * 1000 + QUOTE + "乙" * 1000
         self.origin.write_text(
-            f"第一段不能看到。\n\n前句。\n{self.line}\n后句。\n最终段不能看到。",
+            f"第一段。\n\n前句。\n{self.line}\n后句。\n最终段。",
             encoding="utf-8",
         )
         (self.work / "1_origin.txt").write_text("绝不能读到后章", encoding="utf-8")
@@ -72,7 +72,13 @@ class ReviewContext(unittest.TestCase):
         self.assertEqual((window["before"], window["after"]), ("前句。", "后句。"))
         self.assertEqual(window["text"], "甲" * 240 + QUOTE + "乙" * 240)
         self.assertEqual((window["chapter"], window["paragraph"]), (0, 3))
-        self.assertNotIn("不能", message["content"])
+        self.assertEqual([r["paragraph"] for r in window["passages"]], [1, 2, 3, 4, 5])
+        self.assertIn("第一段。", message["content"])
+        self.assertIn("最终段。", message["content"])
+        self.assertNotIn("绝不能读到后章", message["content"])
+        self.assertTrue(window["truncated"])
+        self.assertEqual(session.passages[(0, 3)], {window["text"]})
+        self.assertNotIn(self.line, session.passages[(0, 3)])
         self.assertNotIn("译稿", message["content"])
         self.assertNotIn("digest", message["content"])
         remaining = session.remaining
@@ -111,7 +117,12 @@ class ReviewContext(unittest.TestCase):
             {"work": "other"},
             {"chapter": 1},
             {"paragraph": 5},
-            {"offset": 3},
+            {"offset": True},
+            {"offset": 1.1},
+            {"radius": -1},
+            {"radius": 21},
+            {"radius": True},
+            {"radius": "3"},
         ):
             with self.assertRaises(story_tools.Error):
                 session.lookup("get_context", {"id": "draft", **extra})
@@ -124,6 +135,83 @@ class ReviewContext(unittest.TestCase):
             self.session(digest="changed").context("draft")
         with self.assertRaises(story_tools.Error):
             story_tools.Session(self.index).lookup("get_context", {"id": "draft"})
+
+    def test_centered_range_and_subsequent_pages_in_both_protocols(self):
+        lines = [f"第{i}段。" for i in range(1, 38)]
+        lines[17] = QUOTE
+        self.origin.write_text("\n".join(lines), encoding="utf-8")
+        for protocol in ("openai_chat", "codex"):
+            with self.subTest(protocol=protocol):
+                session = self.session(paragraph=18, digest=story._digest(QUOTE))
+                args = [{}, {"offset": 11}, {"offset": -11}, {"radius": 14}]
+                queries = []
+                for options in args:
+                    request = {"id": "draft", **options}
+                    if protocol == "codex":
+                        queries.append(
+                            FakeResponse(
+                                json.dumps(
+                                    {
+                                        "queries": [
+                                            {
+                                                "name": "get_context",
+                                                "arguments": request,
+                                            }
+                                        ]
+                                    }
+                                )
+                            )
+                        )
+                    else:
+                        queries.append(lookup("get_context", **request))
+                client = FakeClient([*queries, FINAL])
+                client.protocol = protocol
+                ask(client, session)
+                first = client.chat.completions.calls[0]
+                if protocol == "codex":
+                    self.assertIn("radius", first["messages"][0]["content"])
+                else:
+                    spec = next(
+                        row["function"]
+                        for row in first["tools"]
+                        if row["function"]["name"] == "get_context"
+                    )
+                    self.assertEqual(
+                        set(spec["parameters"]["properties"]),
+                        {"id", "offset", "radius"},
+                    )
+                for calls, (begin, end) in zip(
+                    session.rounds, [(13, 23), (24, 34), (2, 12), (4, 32)], strict=True
+                ):
+                    (window,) = json.loads(calls[0][-1])
+                    self.assertEqual(
+                        window["passages"],
+                        [
+                            {"chapter": 0, "paragraph": i, "text": lines[i - 1]}
+                            for i in range(begin, end + 1)
+                        ],
+                    )
+                    self.assertFalse(window["truncated"])
+                self.assertEqual(
+                    sorted(session.passages), [(0, i) for i in range(2, 35)]
+                )
+                self.assertNotIn("绝不能读到后章", str(client.chat.completions.calls))
+
+    def test_only_shown_excerpt_is_available_and_shift_does_not_wrap(self):
+        session = self.session()
+        for offset in (-3, 3):
+            self.assertEqual(
+                session.lookup("get_context", {"id": "draft", "offset": offset}), "[]"
+            )
+        self.assertIsNone(session.context("draft", limit=32))
+        self.assertFalse(session.passages)
+        single = session.context("draft", radius=0)
+        self.assertEqual([r["paragraph"] for r in single["passages"]], [3])
+        self.assertFalse(single["before"] or single["after"])
+        self.assertEqual(set(session.passages), {(0, 3)})
+        session.remaining = 60
+        self.assertIsNone(session.context("draft", radius=20))
+        self.assertEqual(set(session.passages), {(0, 3)})
 
     def test_stale_neighbor_symlink_and_replaced_book_fail_closed(self):
         session = self.session()
@@ -150,7 +238,7 @@ class ReviewContext(unittest.TestCase):
         sections = [session.context(key) for key in keys]
         self.assertGreaterEqual(session.remaining, 0)
         self.assertLessEqual(
-            len(story_tools._json([r for r in sections if r])), story_tools.MAX_CHARS
+            len(story_tools._json([r for r in sections if r])), story_tools.REVIEW_CHARS
         )
         session = self.session()
         query = lookup("get_context", id="draft")
