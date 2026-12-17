@@ -165,7 +165,59 @@ def _fresh(work, item, cache):
             _digest(_paragraph(work, sample, cache, "translated")) == sample["digest"]
             for sample in item["samples"]
         )
-    return _digest(_paragraph(work, item, cache)) == item["digest"]
+    return _digest(_paragraph(work, item, cache)) == item["digest"] and all(
+        _digest(_paragraph(work, source, cache)) == source["digest"]
+        for source in item.get("citations", ())
+    )
+
+
+def review_citations(work, item, citations, seen):
+    """Bind optional extra evidence to the exact source snippets shown in review.
+
+    This step runs before accepting a model verdict. A later passage can guide
+    investigation but cannot establish a fact in an earlier chapter.
+    """
+    if not isinstance(seen, dict):
+        raise memory.MemoryInputError("缺少审核查证记录")
+    return _citations(work, item, citations, {}, seen=seen)
+
+
+def _citations(work, item, citations, cache, *, seen=None):
+    """Validate model quotes on read and re-check their source hashes on commit."""
+    if not isinstance(citations, list) or len(citations) > 8:
+        raise memory.MemoryInputError("补充原文依据最多 8 条")
+    if citations and item["kind"] == "preference":
+        raise memory.MemoryInputError("校稿偏好不能附加原文依据")
+    result = []
+    fields = {"chapter", "paragraph", "quote"}
+    if seen is None:
+        fields.add("digest")
+    positions = {(item["chapter"], item["paragraph"])}
+    for raw in citations:
+        if not isinstance(raw, dict) or set(raw) != fields:
+            raise memory.MemoryInputError("补充依据仅接受章号、段号和原文引句")
+        chapter = _number(raw["chapter"])
+        paragraph = _number(raw["paragraph"], 1)
+        quote = _string(raw["quote"], "补充引句", 240)
+        if chapter > item["chapter"]:
+            raise memory.MemoryInputError("后文不能作为提前确认此条记忆的依据")
+        position = chapter, paragraph
+        if position in positions:
+            raise memory.MemoryInputError("同一段落不能重复作为依据")
+        positions.add(position)
+        if seen is not None and not any(
+            quote in excerpt for excerpt in seen.get(position, ())
+        ):
+            raise memory.MemoryInputError("补充依据必须来自本次审核查阅的原文")
+        source = {"chapter": chapter, "paragraph": paragraph, "quote": quote}
+        line = _paragraph(work, source, cache)
+        digest = _digest(line)
+        if seen is None and digest != raw["digest"]:
+            raise storage.Conflict("补充依据已变更，请重新审核")
+        if quote not in line:
+            raise memory.MemoryInputError("补充引句与原文不符，请重新核对")
+        result.append({**source, "digest": digest})
+    return result
 
 
 def _preference(raw):
@@ -274,6 +326,10 @@ def _signature(item):
     # at the same source must still match its pre-tree review decision.
     if item.get("topic") and not item.get("operation"):
         fingerprint = {k: v for k, v in item.items() if k != "topic"}
+    # A supporting passage is not a new extraction. Both a citation-only
+    # approval and a corrected wording must still deduplicate on reanalysis.
+    if item.get("citations"):
+        fingerprint = {k: v for k, v in fingerprint.items() if k != "citations"}
     return _digest(json.dumps(fingerprint, sort_keys=True, ensure_ascii=False))
 
 
@@ -492,24 +548,39 @@ def _edit(work, db, body):
         if old["kind"] == "preference"
         else FIELDS
     )
+    if old.get("citations") and changes.get("citations") == []:
+        allowed = allowed | {"citations"}
     if set(changes) - allowed:
         raise memory.MemoryInputError("不能修改这些字段")
-    if (
-        not _fresh(work, old, {})
-        and not {"chapter", "paragraph", "quote"} <= changes.keys()
-    ):
+    fresh = _fresh(work, old, {})
+    if not fresh and not {"chapter", "paragraph", "quote"} <= changes.keys():
         raise storage.Conflict("依据已变更，请重新绑定原句")
     story_history.protect_children(db, key)
     item = _prepare(work, {**old, **changes}, {}, db=db, exclude=key)
     if item["kind"] != "preference":
         _check_source(work, item, body)
+        # Keep verified supporting passages on manual wording edits. A new
+        # anchor, subject or stale source requires a new decision; its earlier
+        # proof remains available in the recorded pre-edit snapshot.
+        if (
+            fresh
+            and "citations" not in changes
+            and old.get("citations")
+            and all(
+                item[k] == old[k]
+                for k in ("chapter", "paragraph", "quote", "subject", "object")
+            )
+        ):
+            item["citations"] = old["citations"]
     story_history.record(db, key, "edit")
     _put(db, item, key=key)
 
 
-def revise_draft(work, db, key, operation, *, target_id="", value="", actor="ai"):
-    """Revise only the proposed value or its link. The caller owns approval and rollback."""
-    if operation not in ("correct", "update", "append", "archive", "merge"):
+def revise_draft(
+    work, db, key, operation, *, target_id="", value="", actor="ai", citations=None
+):
+    """Revise the proposed wording, link or proof before an atomic approval."""
+    if operation not in ("correct", "update", "append", "archive", "merge", "approve"):
         raise memory.MemoryInputError("请选择有效的审核操作")
     if not isinstance(key, str) or not isinstance(target_id, str):
         raise memory.MemoryInputError("请选择有效的剧情记忆")
@@ -529,7 +600,10 @@ def revise_draft(work, db, key, operation, *, target_id="", value="", actor="ai"
     if raw["kind"] == "preference" or not _fresh(work, raw, cache):
         raise storage.Conflict("此草稿无法修订，请核对原文和类别")
     proposal = dict(raw)
-    if operation == "correct":
+    if operation == "approve":
+        if not citations or target_id or value:
+            raise memory.MemoryInputError("补充依据不能改变原记录的内容和关联")
+    elif operation == "correct":
         if target_id or raw.get("target_id") or value == "":
             raise memory.MemoryInputError("仅能修正独立草稿的事实说明")
     else:
@@ -551,13 +625,20 @@ def revise_draft(work, db, key, operation, *, target_id="", value="", actor="ai"
     # Revalidate the original quote, identity, scope, chronology, live target,
     # and its source hash. Do not accept arbitrary fields from model output.
     item = _prepare(work, proposal, cache, db=db, exclude=key)
+    if citations:
+        # Only the review path can supply additional proof. The model and
+        # create/edit endpoints do not own the saved paragraph hashes.
+        item["citations"] = _citations(work, item, citations, cache)
+    elif raw.get("citations"):
+        item["citations"] = raw["citations"]
     if actor == "ai" and item.get("topic", "") != raw.get("topic", ""):
         raise storage.Conflict("不能自动跨主题关联记忆")
     if raw.get("target_id") and item["target_digest"] != raw.get("target_digest"):
         raise storage.Conflict("原版本已修改，请重新核实")
     if item == raw:
         return None, None
-    story_history.record(db, key, operation, actor=actor)
+    action = "cite" if operation == "approve" else operation
+    story_history.record(db, key, action, actor=actor)
     _put(db, item, key=key, original_fingerprint=row[1])
     return tuple(row)
 
@@ -572,9 +653,13 @@ def undo_revision(db, key, payload, fingerprint, *, actor="ai"):
     ).fetchone()
     if not row:
         raise storage.Conflict("草稿状态已变更，无法撤销修订")
-    merged = json.loads(row[0]).get("operation") == "merge"
-    # Before revision_sources, a merged row kept the original fingerprint.
-    original = row[2] if row[2] is not None else row[1] if merged else None
+    current = json.loads(row[0])
+    merged = current.get("operation") == "merge"
+    # A citation-only approval retains its extraction fingerprint, as did
+    # merged rows before revision_sources was introduced.
+    original = row[2]
+    if original is None and (merged or current.get("citations")):
+        original = row[1]
     before = db.execute(
         """SELECT before FROM fact_history WHERE fact_id=?
            AND action NOT IN ('approve','reject','restore') ORDER BY seq DESC LIMIT 1""",

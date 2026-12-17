@@ -41,6 +41,9 @@ approve 采纳事实，reject 忽略明确错误、无长期价值或同一出�
 仅返回 JSON 对象 {"reviews":[{"id":"原草稿ID","decision":"approve","basis":"direct","evidence":"quote","reason":"简短中文理由"}]}。
 每条草稿恰好一项。basis 取 direct（明确叙述，包括释义）、verified（结合证据查明）、uncertain（存疑）。
 正向决定在 evidence 填 "quote" 表示整条原句，或原样摘录本条 quote 的相关部分。reason 最多 120 字。不得改写原文、身份主体、时间或知情范围。
+若依据分散在多段，先查原文，另在该结论的 citations 里逐段附上补充引句，至多8处。
+格式 [{"chapter":4,"paragraph":12,"quote":"【阵营：北港】"}]。只引用本次查到的本章或前章原句，每处不超240字，不能重复主段或跨到后文。
+面板的姓名、等级、职业可能分行。核准同一主体，不要串用下一个面板。等级、职业不等于已完成转职，有依据的部分可单独保留。
 关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。
 earlier_clues 是尚未证实的前文线索。仅当本章原文独立证实其中一条的完整事实时，在本条 approve 结论加
 confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。不得仅因同名、猜测重复或状态后来变化而关联。
@@ -93,6 +96,7 @@ class Verdict:
     basis: str = ""
     evidence: str = ""
     confirms_id: str = ""
+    citations: list[dict] | None = None
 
 
 def _pending(reason):
@@ -448,7 +452,7 @@ def _prompt(batch, contexts, mode):
     )
 
 
-def _parse(reply, batch, ignored):
+def _parse(reply, batch, ignored, session):
     decisions = reply.get("reviews") if isinstance(reply, dict) else None
     if ignored and isinstance(decisions, list):
         decisions = [
@@ -467,7 +471,7 @@ def _parse(reply, batch, ignored):
         or reply.get("success") is False
     ):
         raise Error(_BAD_REPLY)
-    remaining = {i["id"] for i in batch}
+    remaining = {i["id"]: i for i in batch}
     result = {}
     for raw in decisions:
         if not isinstance(raw, dict):
@@ -502,7 +506,16 @@ def _parse(reply, batch, ignored):
             or basis not in ("", "direct", "verified", "uncertain")
         ):
             raise Error(_BAD_REPLY)
-        remaining.remove(key)
+        item = remaining.pop(key)
+        citations = None
+        if "citations" in raw and action not in ("reject", "pending"):
+            try:
+                citations = story.review_citations(
+                    session.index.work, item, raw["citations"], session.passages
+                )
+            except Error as exc:
+                result[key] = _pending(str(exc))
+                continue
         # Linking is optional. Malformed suggestions cannot invalidate an
         # otherwise sound decision, nor identify a record outside the prompt.
         confirms = raw.get("confirms_id")
@@ -514,6 +527,7 @@ def _parse(reply, batch, ignored):
             basis,
             evidence.strip(),
             confirms if isinstance(confirms, str) and len(confirms) <= 64 else "",
+            citations,
         )
     return result
 
@@ -624,7 +638,7 @@ def _apply(work, db, item, verdict):
     if action != "pending":
         db.execute("SAVEPOINT proposal")
         try:
-            if action in _WRITES:
+            if action in _WRITES or (action == "approve" and verdict.citations):
                 old_payload, old_fingerprint = story.revise_draft(
                     work,
                     db,
@@ -632,6 +646,7 @@ def _apply(work, db, item, verdict):
                     action,
                     target_id=verdict.target,
                     value=verdict.value,
+                    citations=verdict.citations,
                     actor="ai",
                 )
             story._change_status(
@@ -706,6 +721,10 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
     instructions = _instructions(mode)
     if followup:
         instructions += "\n" + _SECOND
+    for item in items:
+        session.passages[item["chapter"], item["paragraph"]].add(
+            evidence[item["id"]]["context"]
+        )
     try:
         return story_tools.invoke(
             client,
@@ -777,7 +796,7 @@ def _isolated_check(catalog, batch, contexts, previous):
     return session, evidence
 
 
-def _validated(reply, items, ignored, supplemental):
+def _validated(reply, items, ignored, supplemental, session):
     # A bad reply is immaterial if the human already resolved the request.
     ignored = {r["id"] for r in items if r["id"] in ignored}
     valid = [r for r in items if r["id"] not in ignored]
@@ -788,7 +807,7 @@ def _validated(reply, items, ignored, supplemental):
             raise Error(
                 "审核请求失败，请检查模型配置和网络。已完成批次保留，可重新估算后继续。"
             )
-        return _parse(reply, valid, ignored)
+        return _parse(reply, valid, ignored, session)
     except Error:
         if not supplemental:
             raise
@@ -937,7 +956,11 @@ class _Review:
                 )
                 results.update(
                     _validated(
-                        reply, items, self.manual | outdated, followup or refreshed
+                        reply,
+                        items,
+                        self.manual | outdated,
+                        followup or refreshed,
+                        session,
                     )
                 )
                 if session.used_future:

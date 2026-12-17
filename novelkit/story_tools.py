@@ -455,6 +455,8 @@ class Session:
             if size > limit:
                 break
             self.shown[row["id"]] = row
+            if self.evidence and tool == "get_evidence":
+                self.passages[row["chapter"], row["paragraph"]].add(row["quote"])
             result.append(encoded)
             if len(result) == 8:
                 break

@@ -141,3 +141,73 @@ class ReviewTools(helpers.ReviewCase):
         self.assertEqual(rows[0]["chapter"], 3)
         self.assertTrue(session.used_future)
         self.assertGreaterEqual(session.remaining, 0)
+
+    def test_a_verified_correction_has_two_sources_and_can_be_undone(self):
+        from test_story_citations import ANCHOR, CITATION, DRAFT, JOB, LEVEL
+
+        lines = ["路标。"] * 52 + [
+            ANCHOR,
+            LEVEL,
+            JOB,
+            "【玩家id——桦木皮】",
+            "【职业：猎人】",
+        ]
+        self.chapter(36, "\n".join(lines))
+        (key,) = self.add(DRAFT)
+        client = FakeClient(
+            [
+                answer(key, "pending", basis="uncertain"),
+                answer(
+                    key,
+                    "correct",
+                    basis="verified",
+                    value="沈心的职业是圣剑士。",
+                    citations=[CITATION],
+                ),
+            ]
+        )
+        stats = story_review.run(self.work, client, "test", mode="full", ids=[key])
+        self.assertEqual(stats["corrected"], 1)
+        second = client.chat.completions.calls[1]["messages"][-1]["content"]
+        self.assertIn(JOB, second)
+        self.assertNotIn("桦木皮", second)
+        item = self.snapshot()["items"][key]
+        self.assertEqual(item["citations"][0]["paragraph"], 55)
+        self.assertEqual(item["quote"], ANCHOR)
+        self.assertNotIn("转职", item["value"])
+        self.undo(stats["batch_id"])
+        old = self.snapshot()["items"][key]
+        self.assertNotIn("citations", old)
+        self.assertEqual(old["value"], DRAFT["value"])
+
+    def test_unseen_or_fabricated_quotes_do_not_authorize_writes(self):
+        for citation in [
+            {"chapter": 1, "paragraph": 1, "quote": "潮汐来自西海。"},
+            {"chapter": 2, "paragraph": 1, "quote": "九爷在船上。"},
+            {"chapter": 3, "paragraph": 1, "quote": "潮汐是九爷的化名。"},
+        ]:
+            client = FakeClient([answer(self.key, citations=[citation])])
+            result = story_review.run(
+                self.work, client, "mock", mode="smart", force=True
+            )
+            self.assertEqual(result["pending"], 1)
+
+    def test_explicit_citation_on_an_ordinary_approval(self):
+        client = FakeClient(
+            [
+                lookup("search_source", query="潮汐", scope="past"),
+                answer(
+                    self.key,
+                    citations=[
+                        {"chapter": 1, "paragraph": 1, "quote": "潮汐来自西海。"}
+                    ],
+                ),
+            ]
+        )
+        result = self.review_client(client)
+        self.assertEqual(result["approved"], 1)
+        self.assertEqual(
+            self.snapshot()["items"][self.key]["citations"][0]["chapter"], 1
+        )
+        self.chapter(1, "东海。")
+        self.assertTrue(self.snapshot()["items"][self.key]["stale"])
