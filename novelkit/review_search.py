@@ -8,7 +8,7 @@ import stat
 from itertools import islice
 from pathlib import Path
 
-from . import align, memory, storage
+from . import align, evidence, memory, rag, semantic, storage
 
 _FILE = re.compile(r"(0|[1-9][0-9]{0,8})_origin\.txt")
 _CHANGED = "审核期间作品或原文已变化，请重新估算后继续"
@@ -61,6 +61,7 @@ class Corpus:
         self.identity, self.files = _snapshot(self.work)
         self.raw = {}
         self.lines = {}
+        self.last_mode = None
 
     def verify(self):
         if _snapshot(self.work) != (self.identity, self.files):
@@ -90,7 +91,7 @@ class Corpus:
             or not query.strip()
             or len(query) > 120
             or not query.isprintable()
-            or scope not in ("all", "past", "current", "future")
+            or scope not in ("all", "past", "current", "future", "through")
         ):
             raise memory.MemoryInputError("请检查原文查询词和检索范围")
         self.verify()
@@ -101,6 +102,7 @@ class Corpus:
                 if scope == "all"
                 or (scope == "current" and n == chapter)
                 or (scope == "past" and n < chapter)
+                or (scope == "through" and n <= chapter)
                 or (scope == "future" and n > chapter)
             ),
             key=lambda n: (abs(n - chapter), n),
@@ -138,3 +140,102 @@ class Corpus:
         result = list(islice(hits, offset, offset + _PAGE))
         self.verify()
         return result
+
+    def _localize(self, number, snippet):
+        """Encoder passages can join lines and insert spaces at sentence breaks.
+
+        Match against the source again, returning *only* original paragraphs.
+        Vector text, normalized snippets and synthetic separators are not evidence.
+        """
+        lines = self.lines[number]
+        compact = ["".join(line.split()) for line in lines]
+        target = "".join(snippet.split())
+        start = "".join(compact).find(target)
+        if not target or start < 0:
+            return
+        end = start + len(target)
+        for pos, (line, plain) in enumerate(zip(lines, compact), 1):
+            if start < len(plain):
+                at = 0
+                if start > 0 and len(line) > _WIDTH:
+                    at = next(islice(re.finditer(r"\S", line), start, None)).start()
+                yield _row(number, pos, line, at)
+            start -= len(plain)
+            end -= len(plain)
+            if end <= 0:
+                break
+
+    def _vectors(self, query, numbers):
+        # Normally semantic.rank excludes the chapter being translated.
+        # Here the requested scope is already filtered and may include it.
+        try:
+            ranked, _ = semantic.rank(
+                self.work, [(n, self.raw[n]) for n in numbers], query, -1, "all"
+            )
+            candidates = semantic.choose(ranked, query, [])
+        except storage.Conflict:
+            raise
+        except Exception:  # noqa: BLE001 - optional runtimes use vendor-specific errors
+            # Like translation RAG, keep lexical retrieval working even if the
+            # optional local inference runtime or index is unavailable.
+            return []
+        return [
+            row
+            for number, snippet in candidates
+            if number in numbers
+            for row in self._localize(number, snippet)
+        ]
+
+    def _lexical(self, query, numbers):
+        # Use the translation retriever's Chinese term and evidence ranking
+        # routines, retaining the paragraph coordinate rather than rendering XML.
+        terms = rag._ngram_counts(query, max_len=2)
+        pattern = re.compile("|".join(map(re.escape, terms))) if terms else None
+        intentions = evidence.intentions(query)
+        clues = {term: rag._clues(query, term) for term in (*terms, query)}
+        hits = []
+        for number in numbers:
+            for pos, line in enumerate(self.lines[number], 1):
+                at = line.find(query)
+                exact = at >= 0
+                term = query
+                if not exact:
+                    match = pattern.search(line) if pattern else None
+                    if not match:
+                        continue
+                    at, term = match.start(), match[0]
+                center = rag._snippet_around(line, at, len(term), 100)
+                score, _ = evidence.candidate(
+                    line,
+                    at,
+                    term,
+                    center,
+                    intentions,
+                    rag._clues,
+                    clues[term],
+                    100,
+                )
+                hits.append(
+                    (exact, score + rag._snippet_priority(center), number, pos, at)
+                )
+        # Stable ties retain chapter proximity, then source order.
+        hits.sort(key=lambda hit: hit[:2], reverse=True)
+        for _, _, number, pos, at in hits:
+            yield _row(number, pos, self.lines[number][pos - 1], at)
+
+    def rag(self, query, *, chapter, scope="all", offset=0):
+        """Retrieve paraphrases locally and supplement with lexical matches."""
+        numbers = self._scope(query, chapter, scope, offset)
+        query = query.strip()
+        for number in numbers:
+            self._load(number)
+        matches = self._vectors(query, numbers)
+        self.last_mode = "semantic" if matches else "lexical"
+        seen = {(r["chapter"], r["paragraph"]) for r in matches}
+        for row in self._lexical(query, numbers):
+            if (row["chapter"], row["paragraph"]) not in seen:
+                matches.append(row)
+                if len(matches) >= offset + _PAGE:
+                    break
+        self.verify()
+        return matches[offset : offset + _PAGE]

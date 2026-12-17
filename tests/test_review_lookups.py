@@ -67,3 +67,17 @@ class ReviewTools(helpers.ReviewCase):
         self.chapter(1, "改动。")
         with self.assertRaises(storage.Conflict):
             session.verify()
+
+    def test_json_rag_with_unindexed_book(self):
+        req = {
+            "queries": [
+                {"name": "search_rag", "arguments": {"query": "潮汐", "scope": "past"}}
+            ]
+        }
+        client = FakeClient([FakeResponse(json.dumps(req)), answer(self.key)])
+        client.protocol = "codex"
+        self.assertEqual(self.review_client(client)["approved"], 1)
+        first, last = client.chat.completions.calls
+        self.assertIn("search_rag", first["messages"][0]["content"])
+        self.assertIn("潮汐来自西海", last["messages"][-1]["content"])
+        self.assertNotIn("化名", last["messages"][-1]["content"])

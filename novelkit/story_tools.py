@@ -32,6 +32,11 @@ _SPECS = {
     "get_evidence": ("按记录 ID 查原句依据", ("id",), ()),
 }
 _SOURCES = {
+    "search_rag": (
+        "按含义查找相似原文，优先本地向量并补充关键词，索引不可用时按词检索",
+        ("query",),
+        ("scope", "offset"),
+    ),
     "search_source": (
         "按关键词搜原文，按段返回本章或前文，offset 从0起，最多8段",
         ("query",),
@@ -307,7 +312,8 @@ class Session:
         if self.corpus is None:
             self.corpus = Corpus(self.index.work)
         self.read_source = True
-        return self.corpus.search(
+        retrieve = self.corpus.rag if name == "search_rag" else self.corpus.search
+        return retrieve(
             args["query"],
             chapter=self.index.chapter,
             scope=args.get("scope", "current"),
