@@ -29,7 +29,7 @@ _SPECS = {
     "get_memory": ("按记录 ID 查详情", ("id",), ()),
     "get_history": ("按记录 ID 查同一节点历次变化", ("id",), ("offset",)),
     "get_relations": ("按名称查关系，可限定另一方", ("name",), ("other", "offset")),
-    "get_evidence": ("按记录 ID 查原句依据", ("id",), ()),
+    "get_evidence": ("按记录 ID 查原句和补充依据，长引文可能仅返回部分出处", ("id",), ()),
 }
 _SOURCES = {
     "read_passage": (
@@ -454,6 +454,18 @@ class Session:
                 item["current"] = True
             if tool == "get_evidence":
                 item["quote"] = row["quote"]
+                # Preserve the primary quote even if the full bundle is too big.
+                for source in row.get("citations", ()):
+                    candidate = {
+                        **item,
+                        "citations": [
+                            *item.get("citations", ()),
+                            {k: source[k] for k in ("chapter", "paragraph", "quote")},
+                        ],
+                    }
+                    if size + len(_json(candidate)) + bool(result) > limit:
+                        break
+                    item = candidate
             elif tool in ("index", "list_children") and len(item["value"]) > 48:
                 item["value"] = item["value"][:48] + "…"
             encoded = _json(item)
@@ -462,7 +474,10 @@ class Session:
                 break
             self.shown[row["id"]] = row
             if self.evidence and tool == "get_evidence":
-                self.passages[row["chapter"], row["paragraph"]].add(row["quote"])
+                for proof in (item, *item.get("citations", ())):
+                    self.passages[proof["chapter"], proof["paragraph"]].add(
+                        proof["quote"]
+                    )
             result.append(encoded)
             if len(result) == 8:
                 break
@@ -493,6 +508,8 @@ class Session:
             mode = ""
             if name == "get_context" and rows:
                 rows = rows[0]["passages"]
+            elif name == "get_evidence" and rows:
+                rows.extend(rows[0].get("citations", ()))
             elif name in _SOURCES:
                 mode = self._scope(name, arguments)
                 if name == "search_rag" and self.corpus and rows:

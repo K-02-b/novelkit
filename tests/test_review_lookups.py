@@ -185,6 +185,17 @@ class ReviewTools(helpers.ReviewCase):
         self.assertEqual(item["citations"][0]["paragraph"], 55)
         self.assertEqual(item["quote"], ANCHOR)
         self.assertNotIn("转职", item["value"])
+        self.chapter(37, "沈心登场。")
+        later = story_tools.Session(
+            story_tools.Index(self.work, 37), evidence={"D": {}}
+        )
+        later.lookup("get_entity", {"name": "沈心"})
+        (proof,) = json.loads(later.lookup("get_evidence", {"id": key}))
+        self.assertEqual(proof["citations"], [CITATION])
+        self.assertEqual(later.passages[36, 55], {JOB})
+        self.assertEqual(later.events[-1]["hits"], 2)
+        self.assertEqual(later.events[-1]["locations"][-1]["paragraph"], 55)
+        self.assertNotIn("digest", str(proof))
         self.undo(stats["batch_id"])
         old = self.snapshot()["items"][key]
         self.assertNotIn("citations", old)
