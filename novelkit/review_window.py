@@ -87,6 +87,11 @@ def panel_bounds(lines, center):
     return first, stop, False
 
 
+def player_label(line):
+    field = _field(line)
+    return bool(field and _PLAYER.fullmatch(field[0]))
+
+
 def panel_player(lines, center):
     """Identify the player explicitly named by this block, even on a field row."""
     if not 0 <= center < len(lines):

@@ -533,10 +533,12 @@ class Session:
             draft = arguments["id"]
             radius = arguments.get("radius", review_window.DEFAULT_RADIUS)
             offset = arguments.get("offset", 0)
-            if (draft, radius, offset, review_window.MAX_RESULT) not in self._contexts:
-                result = self.context(draft, radius=radius, offset=offset)
-                if result:
-                    return _json([result])
+            # Auto-supplied panels can precede the first explicit tool call.
+            # Charge the new copy and honour the current remaining allowance.
+            self._contexts.pop((draft, radius, offset, review_window.MAX_RESULT), None)
+            result = self.context(draft, radius=radius, offset=offset)
+            if result:
+                return _json([result])
             self.remaining -= 2
             return "[]"
         return self._pack(

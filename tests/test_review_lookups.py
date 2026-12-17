@@ -92,6 +92,60 @@ class ReviewTools(helpers.ReviewCase):
         self.assertIn("潮汐来自西海", last["messages"][-1]["content"])
         self.assertNotIn("化名", last["messages"][-1]["content"])
 
+    def test_full_finds_earlier_proof_without_a_tool_request(self):
+        self.chapter(1, "此前九爷也是船员。")
+        proof = {"chapter": 1, "paragraph": 1, "quote": "此前九爷也是船员。"}
+        client = FakeClient(
+            [
+                answer(self.key, "pending", basis="uncertain"),
+                answer(self.key, basis="verified", citations=[proof]),
+            ]
+        )
+        self.assertEqual(self.review_client(client)["approved"], 1)
+        first, second = client.chat.completions.calls
+        self.assertNotIn(proof["quote"], str(first))
+        self.assertNotIn("化名", str(second))
+        draft = json.loads(second["messages"][-1]["content"])["drafts"][0]
+        self.assertEqual(draft["additional"][0]["text"], proof["quote"])
+        trace = self.snapshot()["review_batches"][0]["trace"]
+        self.assertEqual(trace["attempts"], 2)
+        self.assertEqual(
+            [e["tool"] for e in trace["entries"][0]["events"]],
+            ["auto_context", "auto_search"],
+        )
+
+    def test_auto_fallback_looks_for_similar_phrasing_and_can_remain_uncertain(self):
+        self.chapter(1, "众人都在船上。")
+        client = FakeClient([answer(self.key, "pending", basis="uncertain")] * 2)
+        self.assertEqual(self.review_client(client)["pending"], 1)
+        trace = self.snapshot()["review_batches"][0]["trace"]
+        last = trace["entries"][0]["events"][-1]
+        self.assertEqual((last["tool"], last["mode"]), ("auto_rag", "lexical"))
+        self.assertEqual(last["locations"], [{"chapter": 1, "paragraph": 1}])
+        self.assertNotIn("化名", str(client.chat.completions.calls))
+
+    def test_full_budget_is_shared_by_all_eight_unresolved_drafts(self):
+        from novelkit import review_proof, story
+
+        lines = [str(i) + "九爷赶路。" * 160 for i in range(100)]
+        self.chapter(2, "\n".join(lines))
+        items = [
+            {
+                **helpers.fact("九爷赶路。", chapter=2, paragraph=p),
+                "id": str(p),
+                "digest": story._digest(lines[p - 1]),
+            }
+            for p in range(10, 90, 10)
+        ]
+        session = story_tools.Session(self.index, evidence={r["id"]: r for r in items})
+        session.remaining = story_tools.REVIEW_CHARS // 2
+        base = {row["id"]: {} for row in items}
+        data = review_proof.supply(session, items, base, followup=True, full=True)
+        self.assertTrue(all(row["window"]["passages"] for row in data.values()))
+        self.assertTrue(all(row["additional"] for row in data.values()))
+        self.assertTrue(all(not row for row in base.values()))
+        self.assertGreaterEqual(session.remaining, 0)
+
     def test_later_material_requires_a_clean_second_decision(self):
         client = FakeClient(
             [
@@ -178,6 +232,9 @@ class ReviewTools(helpers.ReviewCase):
         )
         stats = story_review.run(self.work, client, "test", mode="full", ids=[key])
         self.assertEqual(stats["corrected"], 1)
+        first = client.chat.completions.calls[0]["messages"][-1]["content"]
+        self.assertIn(JOB, first)
+        self.assertNotIn("桦木皮", first)
         second = client.chat.completions.calls[1]["messages"][-1]["content"]
         self.assertIn(JOB, second)
         self.assertNotIn("桦木皮", second)
@@ -200,6 +257,28 @@ class ReviewTools(helpers.ReviewCase):
         old = self.snapshot()["items"][key]
         self.assertNotIn("citations", old)
         self.assertEqual(old["value"], DRAFT["value"])
+
+    def test_verified_claim_from_player_id_alone_requires_a_field_citation(self):
+        from test_story_citations import ANCHOR, CITATION, DRAFT, JOB, LEVEL
+
+        self.chapter(36, "\n".join(["路标。"] * 52 + [ANCHOR, LEVEL, JOB]))
+        (key,) = self.add(DRAFT)
+        client = FakeClient(
+            [
+                lookup("get_context", id=key),
+                answer(key, basis="verified"),
+                answer(
+                    key,
+                    "correct",
+                    basis="verified",
+                    value="沈心的职业是圣剑士。",
+                    citations=[CITATION],
+                ),
+            ]
+        )
+        result = story_review.run(self.work, client, "mock", mode="full", ids=[key])
+        self.assertEqual(result["corrected"], 1)
+        self.assertIn(JOB, client.chat.completions.calls[1]["messages"][-1]["content"])
 
     def test_unseen_or_fabricated_quotes_do_not_authorize_writes(self):
         for citation in [

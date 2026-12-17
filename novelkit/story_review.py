@@ -19,7 +19,9 @@ from itertools import groupby
 from . import (
     memory,
     observer,
+    review_proof,
     review_trace,
+    review_window,
     storage,
     story,
     story_clues,
@@ -44,7 +46,8 @@ approve 采纳事实，reject 忽略明确错误、无长期价值或同一出�
 正向决定在 evidence 填 "quote" 表示整条原句，或原样摘录本条 quote 的相关部分。reason 最多 120 字。不得改写原文、身份主体、时间或知情范围。
 若依据分散在多段，先查原文，另在该结论的 citations 里逐段附上补充引句，至多8处。
 格式 [{"chapter":4,"paragraph":12,"quote":"【阵营：北港】"}]。只引用本次查到的本章或前章原句，每处不超240字，不能重复主段或跨到后文。
-面板的姓名、等级、职业可能分行。核准同一主体，不要串用下一个面板。等级、职业不等于已完成转职，有依据的部分可单独保留。
+window.passages 可含同一面板分行的姓名、等级、职业等字段。核准同一主体，不要串用下一个面板。
+等级、职业不等于已完成转职。若主段只有名称或编号，确认其他字段时必须引用对应段落。
 关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。
 earlier_clues 是尚未证实的前文线索。仅当本章原文独立证实其中一条的完整事实时，在本条 approve 结论加
 confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。不得仅因同名、猜测重复或状态后来变化而关联。
@@ -57,9 +60,11 @@ _FULL = """全自动审核。你有权决定草稿去留和版本关系。尽量
 update 更新状态、append 补充细节、archive 从本章起使原版本失效（这三种均需 target_id，可用 value 修订说明）。
 value 用中文单行填写，最多 240 字，更新与补充写完整新状态。已有版本建议若正确可直接 approve。
 同一主题冲突时核实时间与证据，选择正确版本、忽略错误、合并同义出处或建立后继版本。不得直接覆盖历史记录。
-引号或措辞差异本身无需人工。避免用 pending 代替查证，不得为了提高处理率而杜撰确定性。"""
-_SECOND = """本次只复核 drafts 中列出的疑难项。上次暂未解决的原因见 question，本章补充证据见 window。
-根据原文和历史重新判断。如果确实无法消解分歧，给出具体的 pending 理由。"""
+引号或措辞差异本身无需人工。证据仅支持部分内容时，优先用 correct 保留有依据的事实，删去无据推断，并附上 citations。
+避免用 pending 代替查证，不得为了提高处理率而杜撰确定性。"""
+_SECOND = """本次只复核 drafts 中列出的疑难项。上次暂未解决的原因见 question。
+核实 window.passages 中同一主体的连续段落。additional 和 shared_passages 仅是检索线索，可能无关。
+仍有疑问可继续按章段查阅。根据当时原文和历史重新判断。确实无法解决时，指出缺少的证据或冲突，给出具体的 pending 理由。"""
 _LINKS = ("merge", "update", "append", "archive")
 _WRITES = (*_LINKS, "correct")
 _ACTIONS = ("approve", "reject", "pending", *_WRITES)
@@ -518,6 +523,16 @@ def _parse(reply, batch, ignored, session):
             except Error as exc:
                 result[key] = _pending(str(exc))
                 continue
+        if (
+            action not in ("reject", "pending")
+            and basis == "verified"
+            and not citations
+            and review_window.player_label(session._lines[item["paragraph"] - 1])
+        ):
+            result[key] = _pending(
+                "主段只标明角色。请在 citations 中补充实际查证的原文段落。"
+            )
+            continue
         # Linking is optional. Malformed suggestions cannot invalidate an
         # otherwise sound decision, nor identify a record outside the prompt.
         confirms = raw.get("confirms_id")
@@ -723,13 +738,11 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
     instructions = _instructions(mode)
     if followup:
         instructions += "\n" + _SECOND
-        for item in items:
-            window = evidence[item["id"]].get("window")
-            session.note(
-                "auto_context",
-                window["passages"] if window else [],
-                "automatic" if window else "limited",
-            )
+    evidence = review_proof.supply(
+        session, items, evidence, followup=followup, full=mode == "full"
+    )
+    if session.initial is None and session.remaining < 900:
+        session.initial = "[]"
     for item in items:
         session.passages[item["chapter"], item["paragraph"]].add(
             evidence[item["id"]]["context"]
@@ -786,9 +799,6 @@ def _isolated_check(catalog, batch, contexts, previous):
         evidence[key] = {
             **contexts[key],
             "question": "之前的查证涉及后文。本轮只能依据当时可知的事实独立判断。",
-            "window": session.context(
-                key, limit=min(3600, session.remaining // (len(batch) - len(evidence)))
-            ),
         }
     # Earlier excerpts found while investigating the later clue can be useful.
     # Never reuse generated summaries, search terms or a previous verdict.
@@ -800,7 +810,7 @@ def _isolated_check(catalog, batch, contexts, previous):
         if text not in session.passages.get((n, p), ())
     )
     if session.remaining >= 200:
-        selected = session.pack_passages(earlier)
+        selected = session.pack_passages(earlier, limit=1200)
         if selected:
             evidence[batch[0]["id"]]["shared_passages"] = selected
     return session, evidence
@@ -829,14 +839,13 @@ def _validated(reply, items, ignored, supplemental, session):
 def _followup(db, session, batch, contexts, results):
     checked = _resolve(db, batch, contexts, results, "full")
     items = [r for r in batch if checked[r["id"]].action == "pending"]
-    session.evidence = {r["id"]: r for r in batch}
+    session.evidence = {r["id"]: r for r in items}
     evidence = {}
     for row in items:
         key = row["id"]
         evidence[key] = {
             **contexts[key],
             "question": checked[key].reason,
-            "window": session.context(key),
         }
     return items, evidence
 
@@ -999,7 +1008,11 @@ class _Review:
                         print(f"相关记忆已更新，正在复核 {len(items)} 条", flush=True)
                         session = _session(self.catalog, items, session)
                         evidence = contexts
-                        refreshed, followup = True, False
+                        refreshed, followup = True, mode == "full"
+                        if followup:
+                            items, evidence = _followup(
+                                db, session, batch, contexts, results
+                            )
                         continue
                 if (
                     mode == "full"
