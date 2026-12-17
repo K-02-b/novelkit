@@ -34,10 +34,12 @@ function top() {
       <StoryMemory
         ref="memory"
         :open-reviews="!!$route.query.review"
+        :open-plan="$route.query.plan === 'character' ? $route.query.plan : ''"
         :work="work"
         :memory-enabled="enabled"
         @jump="inspect"
         @analyze="router.replace(bookRoute(work, 'analysis'))"
+        @plan="router.replace({ ...bookRoute(work, 'analysis'), query: { plan: $event } })"
         @top="top"
       />
     </section>

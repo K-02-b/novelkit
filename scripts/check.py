@@ -153,12 +153,15 @@ async def run_review(
         return True
 
     prompt = f"请评价以下翻译的质量。\n原文:\n{origin}\n\n译文:\n{translated}\n\n约束和风格参考:\n{glossary}"
+    system = REVIEW_SYSTEM_PROMPT
+    if "翻译规划" in glossary:
+        system += nkprompt.PLAN_INSTRUCTION
 
     async def attempt():
         response = await client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
+                {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
         )

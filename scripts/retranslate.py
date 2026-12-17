@@ -193,8 +193,6 @@ def _run(args: argparse.Namespace) -> int:
     store = nkglossary.GlossaryStore(str(work_dir), str(GLOBAL_GLOSSARY))
     combined = store.merged_up_to(args.chapter + 1)
     chapter_text = "\n".join(s["text"] for s in segments)
-    future_ctx = nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
-    relevant = store.filter_for_content(combined, chapter_text, future_ctx)
 
     system_prompt = nkprompt.load_system_prompt(DEFAULT_PROMPT, work_dir)
     prev_ctx = nkcontext.adjacent(work_dir, args.chapter, args.context)
@@ -212,14 +210,17 @@ def _run(args: argparse.Namespace) -> int:
             ui.error(str(exc))
             return EXIT_FATAL
 
-    neighbors = nkcontext.neighbors(rows, (s["row"] for s in segments), distance=args.neighbors)
+    chosen, neighbors = nkcontext.partial_context(
+        work_dir, args.chapter, chapter_text, args, rows, (s["row"] for s in segments))
+    future_ctx = "" if chosen.protected else nkcontext.adjacent(work_dir, args.chapter, args.future, future=True)
+    relevant = store.filter_for_content(combined, chapter_text, future_ctx)
     style = nkcontext.style(work_dir, args.chapter, chapter_text, args)
-    chosen = nkcontext.continuity(work_dir, args.chapter, chapter_text, args, neighbors)
     research = ""
     if args.rag:
         research = nkcontext.research(
             nkcontext.researcher(work_dir, args), args, args.chapter, chapter_text, relevant,
             lambda s, u: llm.ask_terms(client, model=args.model, system=s, user=u), cards=chosen.cards,
+            past_only=chosen.protected,
         )
 
     instruction = ""

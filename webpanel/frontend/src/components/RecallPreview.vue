@@ -105,7 +105,7 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
         预览不发给模型，不会修改翻译选项。实际任务会按设置使用检索，模型提名、邻段和字数限制可能改变结果。
       </p>
       <p v-if="!memoryEnabled" class="warn">
-        翻译选项中已暂停本书记忆，预览不使用卡片、译例、剧情记忆和翻译偏好。
+        翻译选项中已暂停本书记忆，预览不使用卡片、译例、剧情记忆、翻译偏好和翻译规划。
       </p>
       <p v-if="!enabled" class="warn">已关闭跨章检索。下方的跨章原文仅供查看。</p>
       <p v-else-if="scope !== preference" class="warn">当前翻译选项为「{{ labels[preference] }}」。</p>
@@ -134,6 +134,17 @@ watch([scope, embed, useSelection, () => props.chapter.version], preview, { imme
           用这个词建记忆卡
         </button>
       </div>
+      <section class="stack tight" v-if="result.planning?.length">
+        <strong>翻译规划 · {{ result.planning.length }} 条</strong>
+        <div v-for="(rule, index) of result.planning" :key="index" class="entry stack">
+          <div class="row wrap between tight">
+            <strong>{{ rule.entity }}</strong>
+            <small>{{ rule.paragraphs }}</small>
+          </div>
+          <small v-if="rule.scene">适用场景 · {{ rule.scene }}</small>
+          <p>{{ rule.instruction }}</p>
+        </div>
+      </section>
       <div
         v-if="result.cards.length || result.examples.length || result.facts?.length"
         class="stack tight"

@@ -5,9 +5,9 @@ import { initialChoice, modelStatus, taskGroups } from './taskModels.js'
 import { refreshNotice } from './profiles.js'
 import { running } from './jobs.js'
 
-// Analysis and review share one credentials snapshot but keep distinct model choices.
+// Text tasks share one credentials snapshot but keep distinct model choices.
 // The choice never includes a key or consent to run a future review.
-export function useStoryModels(work) {
+export function useStoryModels(work, kinds = ['analysis', 'review']) {
   const { busy, error, load } = useLoader()
   const credentials = shallowRef(null)
   const refreshing = ref('')
@@ -29,21 +29,17 @@ export function useStoryModels(work) {
       },
     })
   }
-  const analysis = selection('analysis')
-  const review = selection('review')
+  const selections = Object.fromEntries(kinds.map((kind) => [kind, selection(kind)]))
   function loadProfiles() {
     note.value = ''
     load(
       (signal) => request('/api/settings/credentials', { signal }),
       (data) => {
         credentials.value = data
-        analysis.choice = initialChoice(groups.value, data.active_id, analysisChoice(work), 'analysis')
-        review.choice = initialChoice(
-          groups.value,
-          data.active_id,
-          analysisChoice(work, 'review'),
-          'review',
-        )
+        for (const kind of kinds) {
+          const saved = analysisChoice(work, kind)
+          selections[kind].choice = initialChoice(groups.value, data.active_id, saved, kind)
+        }
       },
     )
   }
@@ -65,8 +61,7 @@ export function useStoryModels(work) {
     }
   }
   return {
-    analysis,
-    review,
+    ...selections,
     credentials,
     groups,
     locked,

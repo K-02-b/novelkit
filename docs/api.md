@@ -67,11 +67,16 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
 | POST | `/index-book` | 启动本地索引任务。需预先安装[本地检索模型](continuity.md#可选的本地向量检索)。接口不下载模型 |
 | POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
+| GET / POST | `/planning` | 读取、估算、启动、编辑与审核全书翻译规划 |
 | GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
 | POST | `/review` | 对已有待审剧情记忆估算或启动 AI 审核。与译稿复核的子路径独立 |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
+
+向 `/planning` 发送 `action: "estimate"`、`kind: "character"`、`profile_id`、`profile_version`、`model`。可选 `targets`（最多 100 个专名，默认自动发现）、`force`（重新分析）、`audit`（同一模型复核新建议）。确认后保留上述参数，改用 `action: "start"` 并发送 `consent: true` 和 `version: estimate.version`。估算给出基础请求 `calls` 和上限 `max_calls`，不接受原始密钥。
+
+`GET /planning` 返回 `version` 和 `items`，含历史、证据、停用原因和可能受影响的译文章段。手动操作带该版本，`save` 提供 `kind`、`item`，编辑已有记录时附 `id`。人物项填写 `entity`、`attribute`、`truth`、`established_from`、`revealed_at` 和 `rules`，每条指令需有 `start` 和 `instruction`，其余范围字段可省略。可附 `evidence`，每项提供 `chapter`、`paragraph`、`quote`。保存后待审。`approve`、`reject`、`restore` 带 `id` 分别用于确认、忽略或停用、恢复待审。
 
 `/observer` 返回基础请求 `calls`、含查询的 `max_calls`、包括协议兼容重试的 `max_attempts`，以及每批的 `tool_rounds`、`memory_chars`。工具 `search_memory`、`get_entity`、`list_children`、`get_memory`、`get_history`、`get_relations`、`get_evidence` 由工作进程按章限制范围，只能在模型对话内使用。
 

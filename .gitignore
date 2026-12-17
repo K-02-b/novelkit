@@ -18,6 +18,7 @@ nohup.out
 .review/
 memory.json
 story.sqlite3*
+translation_plans.sqlite3*
 .observer.json
 .preference-edits.json
 .semantic/

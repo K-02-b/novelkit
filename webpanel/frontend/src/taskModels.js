@@ -1,6 +1,12 @@
 import { inspectEndpoint, modelList, protocolInfo } from './profiles.js'
 
-export const taskLabels = { image: '生图', summary: '总结', analysis: '分析', review: '审核' }
+export const taskLabels = {
+  image: '生图',
+  summary: '总结',
+  analysis: '分析',
+  review: '审核',
+  character: '人物分析',
+}
 
 export function taskGroups(credentials) {
   return credentials.profiles

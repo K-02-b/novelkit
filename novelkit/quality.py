@@ -250,9 +250,12 @@ def commit(
                 storage.keep_pending(work, number, translated, "任务期间相关术语已改变")
             if not getattr(args, "no_memory", False):
                 for focus, nearby, selected in memory_inputs:
+                    latest = memory.select(
+                        work, number, focus, nearby, positions=selected.positions
+                    )
                     if (
-                        memory.select(work, number, focus, nearby).block
-                        != selected.block
+                        latest.block != selected.block
+                        or latest.protected != selected.protected
                     ):
                         storage.keep_pending(
                             work, number, translated, "任务期间作品记忆或已校译例已改变"

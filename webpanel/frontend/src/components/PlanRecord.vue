@@ -1,0 +1,109 @@
+<script setup>
+import { chapterTitle } from '../book'
+import { ruleRange } from '../planning'
+
+defineProps({ item: Object, busy: Boolean })
+defineEmits(['edit', 'change', 'jump'])
+const statusLabels = { pending: '待审核', approved: '已确认', rejected: '已忽略' }
+</script>
+
+<template>
+  <article class="entry stack">
+    <div class="row wrap between tight">
+      <strong>{{ item.entity }} · {{ item.attribute }}</strong>
+      <small :class="{ accent: item.status === 'approved' }">{{ statusLabels[item.status] }}</small>
+    </div>
+    <small v-if="item.aliases?.length">别名 · {{ item.aliases.join('、') }}</small>
+    <p>{{ item.truth }}</p>
+    <small
+      >{{ chapterTitle(item.established_from) }} 成立 · {{ chapterTitle(item.revealed_at) }} 揭露</small
+    >
+    <div v-for="(rule, i) of item.rules" :key="i" class="pair stack tight">
+      <small class="accent"
+        >{{ ruleRange(rule) }}{{ rule.viewpoint ? ' · ' + rule.viewpoint + '视角' : '' }}</small
+      >
+      <small v-if="rule.scene">适用场景 · {{ rule.scene }}</small>
+      <p>{{ rule.instruction }}</p>
+    </div>
+    <small v-if="item.reason">{{ item.reason }}</small>
+    <small v-if="item.manual || item.model">{{ item.manual ? '人工维护' : item.model }}</small>
+    <small v-if="item.review" :class="{ warn: item.review.decision === 'pending' }">
+      {{ item.review.decision === 'approve' ? 'AI 已确认' : '需人工核对' }} · {{ item.review.reason }}
+    </small>
+    <p v-if="item.stale" class="warn">依据有变，已暂停使用。请编辑核对。</p>
+    <p v-if="item.blocked" class="warn">{{ item.blocked }}</p>
+    <details v-if="item.evidence?.length">
+      <summary>原文依据 · {{ item.evidence.length }} 处</summary>
+      <div class="stack tight">
+        <div class="pair" v-for="(ref, i) in item.evidence" :key="i">
+          <p>{{ ref.quote }}</p>
+          <button
+            class="inline"
+            @click="$emit('jump', { number: ref.chapter, paragraph: ref.paragraph })"
+          >
+            {{ chapterTitle(ref.chapter) }} · 原文第 {{ ref.paragraph }} 段
+          </button>
+        </div>
+      </div>
+    </details>
+    <details v-if="item.impact?.length">
+      <summary>回查已译正文 · {{ item.impact_count }} 处</summary>
+      <div class="stack tight">
+        <small
+          >以下段落可能受影响，可前往中英对照核对并局部重译。{{
+            item.impact_count > item.impact.length ? '仅列出前 ' + item.impact.length + ' 处。' : ''
+          }}</small
+        >
+        <div class="row wrap tight">
+          <button
+            v-for="(ref, i) of item.impact"
+            :key="i"
+            class="small"
+            @click="$emit('jump', { number: ref.chapter, paragraph: ref.paragraph })"
+          >
+            {{ chapterTitle(ref.chapter) }} · 第 {{ ref.paragraph }} 段
+          </button>
+        </div>
+      </div>
+    </details>
+    <details v-if="item.history?.length">
+      <summary>历史版本 · {{ item.history.length }}</summary>
+      <div class="stack tight">
+        <div v-for="(old, i) of item.history" :key="i" class="stack tight pair">
+          <small>{{ old.at }} · {{ statusLabels[old.status] }}</small>
+          <span>{{ old.attribute }} · {{ old.truth }}</span>
+          <small v-for="(rule, k) of old.rules" :key="k"
+            >{{ ruleRange(rule) }} · {{ rule.instruction }}</small
+          >
+        </div>
+      </div>
+    </details>
+    <div class="row wrap tight">
+      <button
+        class="small primary"
+        v-if="item.status === 'pending'"
+        :disabled="busy || !!item.blocked || item.stale"
+        @click="$emit('change', 'approve')"
+      >
+        确认使用
+      </button>
+      <button
+        class="small"
+        v-if="item.status === 'rejected'"
+        :disabled="busy"
+        @click="$emit('change', 'restore')"
+      >
+        移回待审核
+      </button>
+      <button class="small" v-else :disabled="busy" @click="$emit('edit')">编辑</button>
+      <button
+        class="small ghost danger"
+        v-if="item.status !== 'rejected'"
+        :disabled="busy"
+        @click="$emit('change', 'reject')"
+      >
+        {{ item.status === 'approved' ? '停用' : '忽略' }}
+      </button>
+    </div>
+  </article>
+</template>

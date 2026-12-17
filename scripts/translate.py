@@ -379,7 +379,7 @@ class Translator:
         anchor = self.anchor_text(target_num, prev_context)
         style = context.style(self.work_dir, target_num, original_content, args)
         chosen = context.continuity(self.work_dir, target_num, original_content, args)
-        future_context = self.future_context(target_num)
+        future_context = "" if chosen.protected else self.future_context(target_num)
         relevant = self.store.filter_for_content(combined_glossary, original_content, future_context)
 
         if usage_total is None:
@@ -389,7 +389,7 @@ class Translator:
             research_block = context.research(
                 self.researcher(), args, target_num, original_content, relevant,
                 (lambda s, u: self._propose(s, u, usage_total)) if self.client is not None else None,
-                cards=chosen.cards,
+                cards=chosen.cards, past_only=chosen.protected,
             )
 
         if args.note and args.note >= 2:
@@ -558,6 +558,18 @@ class Translator:
         if len(zh) != len(en):
             raise ValueError("初稿未逐段对齐，无法安全修订")
         pairs = [{"zh": z, "en": e} for z, e in zip(zh, en)]
+        nearby = context.neighbors(pairs, rows)
+        if '{"翻译规划":' in book:
+            # The revision may target only one side of a reveal within a chapter.
+            for pair in pairs:
+                pair["zh_parts"] = [pair["zh"]]
+            chosen, nearby = context.partial_context(
+                self.work_dir, number, "\n".join(zh[i - 1] for i in sorted(rows)),
+                self.args, pairs, rows,
+            )
+            book = chosen.block
+            if chosen.protected:
+                future = research = ""
         hints = [item for item in review.checks_for_model(source, draft["translated_content"], cards)
                  if item.get("row") in rows]
         if hints:
@@ -565,7 +577,7 @@ class Translator:
         system, user = nkprompt.build_partial_messages(
             self.system_prompt, [{"row": i, "text": zh[i - 1]} for i in rows], relevant,
             anchor=anchor, prev_context=previous, future_context=future, research=research,
-            style=style, book=book, neighbors=context.neighbors(pairs, rows),
+            style=style, book=book, neighbors=nearby,
             draft="\n".join(f"[{i}] {en[i - 1]}" for i in rows),
             feedback=feedback, extra_instruction=self.instruction_text,
         )
@@ -711,6 +723,8 @@ class Translator:
             '{"decision":"revise","rows":[1],"feedback":"用简短中文逐条指出段号、问题和建议，不重写全文"}。'
             "rows 必须列出所有需要修改的段号，从 1 开始。未列出的段落不会被修改。"
         )
+        if '{"翻译规划":' in book:
+            system += nkprompt.PLAN_INSTRUCTION
         user = json.dumps({
             "local_checks": review.checks_for_model(origin, translated, cards),
             "passages": [{"row": i, "source": z, "draft": e} for i, (z, e) in enumerate(zip(zh, en), 1)],

@@ -1,0 +1,164 @@
+<script setup>
+import { computed, ref, watch } from 'vue'
+import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
+import { request, workPath } from '../api'
+import { cancelJob, job, running, startJob } from '../jobs'
+import { useStoryModels } from '../useStoryModels'
+import { matchesEstimate, planningConsent, planningNames, planningOptions } from '../planning'
+import TaskModel from './TaskModel.vue'
+
+const props = defineProps({ work: String, kind: String, version: String, disabled: Boolean })
+const emit = defineEmits(['started'])
+const { kind } = props
+const title = planningNames[kind]
+const models = useStoryModels(props.work, [kind])
+const { credentials, groups, busy, error, load, loadProfiles, locked, note, refreshing, refreshModels } =
+  models
+const task = models[kind]
+const targets = ref('')
+const force = ref(false)
+const audit = ref(false)
+const estimate = ref(null)
+const options = computed(() =>
+  planningOptions(
+    kind,
+    task.choice,
+    credentials.value?.version,
+    targets.value,
+    force.value,
+    audit.value,
+  ),
+)
+const active = computed(
+  () => running.value && job.current?.kind === 'plan-' + kind && job.current.work === props.work,
+)
+const blocked = computed(() => props.disabled || locked.value)
+const invalid = computed(() => !credentials.value || !!task.error || options.value.targets.length > 100)
+watch([options, refreshing, running, () => props.version], () => {
+  estimate.value = null
+})
+loadProfiles()
+
+function preview() {
+  if (invalid.value || blocked.value) return
+  estimate.value = null
+  const params = options.value
+  const version = props.version
+  load(
+    (signal) =>
+      request(workPath(props.work, '/planning'), {
+        method: 'POST',
+        body: { ...params, action: 'estimate' },
+        signal,
+      }),
+    ({ estimate: plan }) => {
+      if (params !== options.value || version !== props.version || running.value) return
+      if (!matchesEstimate(params, plan)) {
+        error.value = '未能核对规划模型和请求上限，请重新估算。'
+        return
+      }
+      estimate.value = plan
+    },
+  )
+}
+async function start() {
+  const plan = estimate.value
+  if (!plan?.calls || blocked.value || invalid.value || !matchesEstimate(options.value, plan)) return
+  if (!confirm(planningConsent(props.work, plan, task.group, audit.value) + '\n现在开始吗？')) return
+  error.value = ''
+  try {
+    if (
+      await startJob(props.work, 'planning', {
+        ...options.value,
+        action: 'start',
+        consent: true,
+        version: plan.version,
+      })
+    )
+      emit('started')
+  } catch (e) {
+    error.value = e.message
+    estimate.value = null
+  }
+}
+</script>
+
+<template>
+  <div class="stack">
+    <div class="stack tight">
+      <strong>{{ title }}</strong>
+      <p class="tip">
+        结合人物卡、剧情记忆和全书原文，发现本书特有的属性。翻译时只提供当前适用的指令。规划页包含后文信息。
+      </p>
+    </div>
+    <TaskModel
+      v-if="credentials"
+      :groups="groups"
+      :kind="kind"
+      :model-value="task.choice"
+      :disabled="blocked"
+      :refreshing-id="refreshing"
+      @update:model-value="task.select"
+      @refresh="refreshModels"
+    />
+    <small v-if="busy" class="row tight"
+      ><LoaderCircle class="spin" />{{ credentials ? '正在估算…' : '正在读取配置…' }}</small
+    >
+    <small v-if="note" role="status">{{ note }}</small>
+    <fieldset v-if="groups.length" class="stack tight" :disabled="blocked">
+      <label>指定人物<input v-model="targets" placeholder="留空自动查找，多人用顿号分隔" /></label>
+      <small v-if="options.targets.length > 100" class="warn">一次最多指定 100 个对象。</small>
+      <label class="check"><input type="checkbox" v-model="force" />重新分析资料未变的对象</label>
+      <label class="check"><input type="checkbox" v-model="audit" />AI 复核新建议</label>
+      <small v-if="audit">由同一模型复核，可自动确认依据充分、无冲突的建议。疑难项保留待审核。</small>
+      <small v-else>默认增量更新。新规划经你确认后才参与翻译。</small>
+    </fieldset>
+    <div v-if="running" role="status" class="info stack tight">
+      <div class="row wrap between">
+        <span class="row tight"
+          ><LoaderCircle class="spin" />{{
+            active ? '正在' + title + '，离开后继续运行' : '请等待当前任务完成'
+          }}</span
+        >
+        <button v-if="active" class="small" @click="cancelJob"><Square />停止</button>
+      </div>
+      <small v-if="active">{{ job.log.trim().split('\n').at(-1) }}</small>
+    </div>
+    <p v-if="error" class="alert" role="alert">
+      {{ error }} <button class="small" :disabled="blocked" @click="loadProfiles">重新载入配置</button>
+    </p>
+    <div v-if="estimate" class="entry stack">
+      <strong>待处理 {{ estimate.total - estimate.skipped }} / {{ estimate.total }} 个对象</strong>
+      <small>全书 {{ estimate.chapters }} 章 · 跳过 {{ estimate.skipped }} 个对象</small>
+      <p v-if="estimate.targets?.length">
+        {{ estimate.targets.join('、')
+        }}{{ estimate.total - estimate.skipped > estimate.targets.length ? ' 等' : '' }}
+      </p>
+      <small class="warn" v-if="estimate.unmatched?.length"
+        >原文未找到 {{ estimate.unmatched.join('、') }}</small
+      >
+      <template v-if="estimate.calls">
+        <small
+          >{{ estimate.model }} · 基础请求 {{ estimate.calls }} 次，含查证、复核及重试最多
+          {{ estimate.max_calls }} 次。</small
+        >
+        <button class="primary" :disabled="blocked || invalid" @click="start">
+          <Sparkles />开始{{ title }}
+        </button>
+      </template>
+      <p v-else class="tip">
+        {{
+          estimate.total
+            ? '已处理所有对象，资料有变动后可重新估算。'
+            : '请指定原文中出现的名称，或先运行逐章分析。'
+        }}
+      </p>
+    </div>
+    <div class="row wrap tight" v-if="!running && groups.length && !estimate?.calls">
+      <button :class="{ primary: !estimate }" :disabled="blocked || invalid" @click="preview">
+        <Calculator />{{ estimate ? '重新估算' : '估算用量' }}
+      </button>
+      <small>本地计算，不调用模型</small>
+    </div>
+  </div>
+</template>

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import html
 import json
+from copy import copy
 from pathlib import Path
 
-from . import memory, rag, styles, text, ui
+from . import memory, planned_context, rag, styles, text, ui
 
 
 def anchor(work: Path, target: int, strength: int, previous: str = "") -> str:
@@ -57,13 +58,15 @@ def adjacent(work: Path, target: int, amount: int, *, future=False, unit="auto")
     return "\n\n".join(parts if future else reversed(parts))
 
 
-def neighbors(rows, selected, *, distance=2, omit_english=False, limit=2400) -> str:
+def neighbors(rows, selected, *, distance=2, omit_english=False, limit=2400, past_only=False) -> str:
     """Nearby aligned dialogue is evidence only. Never mark these rows as targets."""
     focus = set(selected)
     nearby = set()
     for offset in range(1, min(5, distance) + 1):
         for number in sorted(focus):
             for other in (number - offset, number + offset):
+                if past_only and other >= min(focus):
+                    continue
                 if 0 < other <= len(rows) and other not in focus:
                     nearby.add(other)
                     if len(nearby) >= 12:
@@ -88,10 +91,36 @@ def neighbors(rows, selected, *, distance=2, omit_english=False, limit=2400) -> 
     return "\n".join(examples)
 
 
-def continuity(work, number, source, args, nearby=""):
+def partial_context(work, number, source, args, rows, selected, *, omit_english=False):
+    """Use original paragraph coordinates even for gapped, merged or sparse rows."""
+    selected = tuple(selected)
+    positions = planned_context.positions(rows, selected)
+    distance = getattr(args, "neighbors", 2)
+    nearby = neighbors(rows, selected, distance=distance, omit_english=omit_english)
+    chosen = continuity(work, number, source, args, nearby, positions=positions)
+    if chosen.protected and nearby:
+        # A paragraph after the selection may contain the reveal itself.
+        earlier = neighbors(
+            rows, selected, distance=distance, omit_english=omit_english, past_only=True
+        )
+        if earlier != nearby:
+            nearby = earlier
+            chosen = memory.select(work, number, source, nearby, positions=positions)
+    return chosen, nearby
+
+
+def continuity(work, number, source, args, nearby="", *, positions=None):
     if getattr(args, "no_memory", False):
         return memory.Selection()
-    chosen = memory.select(work, number, source, nearby)
+    chosen = memory.select(work, number, source, nearby, positions=positions)
+    if chosen.protected:
+        ui.info("翻译规划保护揭露顺序，本次不引用后文")
+    if chosen.omitted_rules:
+        ui.warn(
+            f"记忆额度不足，有 {chosen.omitted_rules} 条翻译指令未纳入，建议分段处理"
+        )
+    if chosen.planning:
+        ui.info(f"翻译规划 · {len(chosen.planning)} 条适用指令")
     if chosen.tone_conflict:
         ui.info("相同台词的语气线索有差异，本次跳过冲突译例")
     if chosen.block:
@@ -158,9 +187,16 @@ def researcher(work, args):
     )
 
 
-def research(engine, args, chapter, source, relevant, complete=None, *, cards=()):
+def research(engine, args, chapter, source, relevant, complete=None, *, cards=(), past_only=False):
     if args.rag_budget <= 0 or args.rag_terms <= 0:
         return ""
+    if past_only and engine.scope != "past":
+        if engine.scope == "future":
+            return ""
+        # The engine is shared across chapters. Restrict before retrieval,
+        # including semantic matches and candidate discovery, never afterwards.
+        engine = copy(engine)
+        engine.scope = "past"
     proposals = []
     if args.rag_ask and not args.dry_run and complete is not None:
         try:

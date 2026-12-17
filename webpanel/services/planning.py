@@ -1,0 +1,94 @@
+"""Bind each planner to its own saved text model and explicit cost estimate."""
+
+from __future__ import annotations
+
+import json
+import sys
+from contextlib import closing
+
+from novelkit import config, llm, planning, planning_agent, storage
+
+from . import jobs, observer
+
+_LABELS = {"character": "人物全局分析"}
+
+
+def request(work, body):
+    action = body.get("action")
+    if action not in ("estimate", "start"):
+        return planning.update(work, body)
+    if set(body) - {
+        "action",
+        "version",
+        "consent",
+        "kind",
+        "profile_id",
+        "profile_version",
+        "model",
+        "targets",
+        "audit",
+        "force",
+    }:
+        raise planning.Error("请使用已保存的模型配置")
+    kind = body.get("kind")
+    if kind not in planning.KINDS:
+        raise planning.Error("请选择翻译规划类型")
+    if action == "start" and body.get("consent") is not True:
+        raise planning.Error("请确认规划范围、材料和模型用量")
+    options = {
+        "kind": kind,
+        "targets": body.get("targets", []),
+        "force": body.get("force", False),
+        "audit": body.get("audit", False),
+    }
+    with storage.locked():
+        profile = observer._profile(body, _LABELS[kind])
+        task = planning_agent.plan(work, selection=profile["selection"], **options)
+        if action == "estimate":
+            return {"ok": True, "estimate": task.estimate}
+        if body.get("version") != task.estimate["version"]:
+            raise storage.Conflict("作品、规划范围、进度或模型已变化，请重新估算")
+        if not task.pending:
+            raise planning.Error("当前没有待规划的对象")
+        packet = {
+            "work": work.name,
+            "profile": profile,
+            "options": options,
+            "version": task.estimate["version"],
+        }
+        return jobs.start(
+            "plan-" + kind,
+            [sys.executable, "-u", "-m", "webpanel.services.planning"],
+            work=work.name,
+            label=f"{_LABELS[kind]} · {work.name} · {len(task.pending)} 项",
+            private_input=json.dumps(packet, ensure_ascii=False).encode(),
+        )
+
+
+def run(packet):
+    work = config.resolve_work_dir(packet["work"])
+    profile = packet["profile"]
+    task = planning_agent.plan(
+        work, selection=profile["selection"], **packet["options"]
+    )
+    if task.estimate["version"] != packet["version"]:
+        raise storage.Conflict("规划输入已变化，请重新估算")
+    with closing(llm.create_client(**profile["client"])) as client:
+        added = planning_agent.run(task, client)
+    print(f"{_LABELS[task.kind]}完成，新增 {added} 条规划，请查看结果和待审建议。")
+
+
+def main():
+    try:
+        run(json.load(sys.stdin.buffer))
+        return 0
+    except (planning.Error, storage.Conflict) as exc:
+        print(f"规划中止，{exc}")
+    except Exception as exc:  # noqa: BLE001 - provider errors may contain credentials
+        print(f"规划中止（{type(exc).__name__}），请检查模型配置和原文")
+    print("已完成的批次保留，可重新估算后继续。")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
