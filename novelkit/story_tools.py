@@ -430,7 +430,9 @@ def _messages(system, initial, user, rounds, native, final, guide):
     if final:
         system += "\n本轮必须提交最终 JSON，不可再查询。"
     elif not native:
-        system += "\n" + guide
+        from .subscriptions import LookupPrompt
+
+        system = LookupPrompt(system + "\n" + guide)
     messages = [{"role": "system", "content": system}]
     if initial != "[]":
         messages.extend(

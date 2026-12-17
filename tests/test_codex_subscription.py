@@ -17,7 +17,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from novelkit import codex_subscription as codex
-from novelkit import llm
+from novelkit import llm, story_tools
 from novelkit.subscriptions import Error
 
 MODEL = "gpt-5.4"
@@ -259,6 +259,32 @@ class CodexSubscription(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         for turn in turns:
             self.assertIn(PROMPT, turn["params"]["input"][0]["text"])
+
+    def test_only_internal_lookup_turns_allow_queries_as_text(self):
+        self.mode = "profile"
+        client = llm.create_client(protocol="codex", timeout=5)
+        guide = story_tools._JSON_GUIDE
+        lookup = story_tools._messages("审核", "[]", PROMPT, [], False, False, guide)
+        # Identical ordinary strings cannot opt a task into lookup mode.
+        ordinary = json.loads(json.dumps(lookup))
+        final = story_tools._messages("审核", "[]", guide, [], False, True, guide)
+        for messages in (lookup, ordinary, final):
+            llm.call_chat(client, model=MODEL, messages=messages)
+        threads = [
+            r["params"] for r in self.messages() if r.get("method") == "thread/start"
+        ]
+        turns = [
+            r["params"] for r in self.messages() if r.get("method") == "turn/start"
+        ]
+        self.assertEqual((len(threads), len(turns)), (3, 3))
+        for index, (thread, turn) in enumerate(zip(threads, turns)):
+            instructions = thread["baseInstructions"]
+            header = turn["input"][0]["text"].splitlines()[0]
+            self.assertIn("Do not use tools", instructions)
+            self.assertIn("禁止使用工具", header)
+            self.assertEqual("queries" in instructions, index == 0)
+            self.assertEqual("queries" in header, index == 0)
+            self.assertEqual("只返回最终答案" in header, index != 0)
 
     def test_catalog_keeps_supported_modalities_only_and_paginates(self):
         self.assertEqual(
