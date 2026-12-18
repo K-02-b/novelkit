@@ -5,6 +5,7 @@ export const taskLabels = {
   summary: '总结',
   analysis: '分析',
   review: '审核',
+  organize: '整理',
   character: '人物分析',
   term: '术语审定',
 }

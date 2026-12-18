@@ -18,6 +18,7 @@ const props = defineProps({
   chapter: Object,
   memoryEnabled: Boolean,
   openReviews: Boolean,
+  openOrganize: Boolean,
   openPlan: String,
 })
 const emit = defineEmits(['saved', 'jump', 'top', 'analyze', 'plan'])
@@ -27,7 +28,9 @@ const writing = ref(false)
 const busy = computed(() => reading.value || writing.value)
 const result = shallowRef(null)
 const message = ref('')
-const view = ref(props.openPlan ? 'plan' : props.openReviews ? 'queue' : 'analysis')
+const view = ref(
+  props.openPlan ? 'plan' : props.openOrganize ? 'organize' : props.openReviews ? 'queue' : 'analysis',
+)
 const planning = ref(null)
 const query = ref('')
 const kind = ref('')
@@ -55,6 +58,13 @@ const sections = computed(() => ({
   timeline: '时间线与关系图',
   audit: '整理记忆 · ' + issues.value.length,
   preferences: '校稿偏好',
+}))
+const bookSections = computed(() => ({
+  analysis: ['逐章分析', '分析'],
+  plan: ['翻译规划', '规划'],
+  queue: [sections.value.queue, '待审 ' + (pending.value > 99 ? '99+' : pending.value)],
+  tree: ['记忆树', '记忆树'],
+  organize: ['整理记忆', '整理'],
 }))
 const effective = computed(() => visibleAt(result.value.items, at.value, result.value.viewpoint))
 const items = computed(() => {
@@ -127,7 +137,7 @@ const following = computed(
   () =>
     job.current?.state === 'running' &&
     job.current.work === props.work &&
-    ['observe', 'story-review'].includes(job.current.kind),
+    ['observe', 'story-review', 'story-organize'].includes(job.current.kind),
 )
 watch([following, () => job.log], () => {
   if (following.value) needsRefresh.value = true
@@ -153,7 +163,11 @@ watch([needsRefresh, busy, editing, live.busy], ([needed, blocked, form, fetchin
   cleanup(() => clearTimeout(timer))
 })
 watch(finished, (meta) => {
-  if (meta.work !== props.work || !['observe', 'translate', 'story-review'].includes(meta.kind)) return
+  if (
+    meta.work !== props.work ||
+    !['observe', 'translate', 'story-review', 'story-organize'].includes(meta.kind)
+  )
+    return
   needsRefresh.value = true
   if (writing.value || editing.value) return
   if (meta.kind === 'observe')
@@ -161,6 +175,12 @@ watch(finished, (meta) => {
       done: view.value === 'queue' ? '' : '分析完成，请到「待审核」核对草稿。',
       failed: '分析未完成，请点顶栏铃铛查看详情。',
       cancelled: '已停止分析，已完成的章节保留。',
+    }[meta.state]
+  if (meta.kind === 'story-organize')
+    message.value = {
+      done: '整理完成。已合并的出处可在「整理记忆」的整理记录中查看或撤销。',
+      failed: '整理未完成，请点顶栏铃铛查看详情。',
+      cancelled: '已停止整理，可重新估算。',
     }[meta.state]
   if (meta.kind === 'story-review')
     message.value = {
@@ -174,7 +194,8 @@ function change(key) {
     if (view.value === key) return
     if (!props.openPlan) return emit('plan', 'character')
   }
-  if ((props.openReviews || props.openPlan) && key === 'analysis') return emit('analyze')
+  if ((props.openReviews || props.openOrganize || props.openPlan) && key === 'analysis')
+    return emit('analyze')
   if (!canLeave()) return
   view.value = key
   kind.value = ''
@@ -265,13 +286,15 @@ function clearHistory() {
     <div v-if="!editing" class="row tight story-nav">
       <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
         <button
-          v-for="key in ['analysis', 'plan', 'queue', 'tree']"
+          v-for="([label, compact], key) in bookSections"
           :key="key"
+          :aria-label="label"
           :aria-pressed="view === key"
           :disabled="writing"
           @click="change(key)"
         >
-          {{ { analysis: '逐章分析', plan: '翻译规划' }[key] || sections[key] }}
+          <span class="full-label">{{ label }}</span>
+          <span class="compact-label">{{ compact }}</span>
         </button>
       </div>
       <label v-else class="row flex"
@@ -337,6 +360,17 @@ function clearHistory() {
           :work="work"
           :chapter="chapter?.num"
           @started="message = ''"
+        />
+        <StoryReview
+          v-else-if="view === 'organize'"
+          organize
+          :open-reviews="openOrganize"
+          :work="work"
+          :story="result"
+          :selected="[]"
+          :disabled="busy"
+          @started="message = ''"
+          @undo="save({ action: 'undo_review', batch_id: $event }, '已撤销本批整理，恢复原记忆。')"
         />
         <StoryTree
           v-else-if="view === 'tree'"
@@ -581,6 +615,17 @@ function clearHistory() {
 }
 .story-nav label {
   white-space: nowrap;
+}
+.story-nav .compact-label {
+  display: none;
+}
+@media (max-width: 560px) {
+  .story-nav .full-label {
+    display: none;
+  }
+  .story-nav .compact-label {
+    display: inline;
+  }
 }
 .story-memory summary {
   font-size: 13px;

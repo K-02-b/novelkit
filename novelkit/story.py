@@ -592,10 +592,27 @@ def _edit(work, db, body):
 
 
 def revise_draft(
-    work, db, key, operation, *, target_id="", value="", actor="ai", citations=None
+    work,
+    db,
+    key,
+    operation,
+    *,
+    target_id="",
+    value="",
+    actor="ai",
+    citations=None,
+    topic="",
 ):
     """Revise the proposed wording, link or proof before an atomic approval."""
-    if operation not in ("correct", "update", "append", "archive", "merge", "approve"):
+    if operation not in (
+        "correct",
+        "update",
+        "append",
+        "archive",
+        "merge",
+        "approve",
+        "separate",
+    ):
         raise memory.MemoryInputError("请选择有效的审核操作")
     if not isinstance(key, str) or not isinstance(target_id, str):
         raise memory.MemoryInputError("请选择有效的剧情记忆")
@@ -621,6 +638,24 @@ def revise_draft(
     elif operation == "correct":
         if target_id or raw.get("target_id") or value == "":
             raise memory.MemoryInputError("仅能修正独立草稿的事实说明")
+    elif operation == "separate":
+        topic = _string(topic, "独立主题", 32)
+        if (
+            target_id
+            or raw.get("target_id")
+            or value
+            or topic == raw.get("topic")
+            or not story_history.public_state(raw)
+        ):
+            raise memory.MemoryInputError("独立保留只允许调整新草稿的主题")
+        if db.execute(
+            """SELECT 1 FROM facts WHERE status!='rejected' AND id!=?
+               AND json_extract(payload,'$.kind')=? AND json_extract(payload,'$.subject')=?
+               AND json_extract(payload,'$.object')=? AND json_extract(payload,'$.topic')=? LIMIT 1""",
+            (key, raw["kind"], raw["subject"], raw["object"], topic),
+        ).fetchone():
+            raise storage.Conflict("新主题已有记录，请核对是否重复")
+        proposal["topic"] = topic
     else:
         if raw.get("target_id") and (
             raw["target_id"] != target_id or raw["operation"] != operation
@@ -646,7 +681,11 @@ def revise_draft(
         item["citations"] = _citations(work, item, citations, cache)
     elif raw.get("citations"):
         item["citations"] = raw["citations"]
-    if actor == "ai" and item.get("topic", "") != raw.get("topic", ""):
+    if (
+        actor == "ai"
+        and operation != "separate"
+        and item.get("topic", "") != raw.get("topic", "")
+    ):
         raise storage.Conflict("不能自动跨主题关联记忆")
     if raw.get("target_id") and item["target_digest"] != raw.get("target_digest"):
         raise storage.Conflict("原版本已修改，请重新核实")
@@ -673,10 +712,13 @@ def undo_revision(db, key, payload, fingerprint, *, actor="ai"):
     # A citation-only approval retains its extraction fingerprint, as did
     # merged rows before revision_sources was introduced.
     original = row[2]
-    if original is None and (merged or current.get("citations")):
+    if original is None and (
+        merged or current.get("citations") or row[1] == fingerprint
+    ):
         original = row[1]
     before = db.execute(
         """SELECT before FROM fact_history WHERE fact_id=?
+           AND actor!='organize'
            AND action NOT IN ('approve','reject','restore') ORDER BY seq DESC LIMIT 1""",
         (key,),
     ).fetchone()

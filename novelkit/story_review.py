@@ -19,6 +19,8 @@ from itertools import groupby
 from . import (
     memory,
     observer,
+    review_arbitration,
+    review_nodes,
     review_proof,
     review_trace,
     review_window,
@@ -48,13 +50,18 @@ approve 采纳事实，reject 忽略明确错误、无长期价值或同一出�
 格式 [{"chapter":4,"paragraph":12,"quote":"【阵营：北港】"}]。只引用本次查到的本章或前章原句，每处不超240字，不能重复主段或跨到后文。
 window.passages 可含同一面板分行的姓名、等级、职业等字段。核准同一主体，不要串用下一个面板。
 等级、职业不等于已完成转职。若主段只有名称或编号，确认其他字段时必须引用对应段落。
-关联操作必须填 target_id，仅可选本条 related 中的 ID。已有目标的草稿不能换绑。
+关联操作必须填 target_id，优先选本条 related 中的 ID。已有目标的草稿不能换绑。
 earlier_clues 是尚未证实的前文线索。仅当本章原文独立证实其中一条的完整事实时，在本条 approve 结论加
 confirms_id（该线索的 ID），填写本章 evidence 并在 reason 解释。不得仅因同名、猜测重复或状态后来变化而关联。
 没有确证则省略 confirms_id，照常独立审核本章。绝不能用线索本身证明本章事实。"""
-_SMART = """智能审核。允许 approve、reject、merge、pending。明确的原文释义可以通过。
+_SMART = """智能审核。允许 approve、reject、merge、pending。只能关联本条 related 中的 ID。明确的原文释义可以通过。
 复杂对白、别名、推断、冲突、状态变化、需要改写或调整生效时间的内容留给人工。仅自动采纳 direct。"""
 _FULL = """全自动审核。你有权决定草稿去留和版本关系。尽量在查证后直接做出决定，无法解决的矛盾和证据不足才交给人工。
+按 nodes 逐组审核。draft_ids 为同一记忆节点内按原文顺序排列的本批草稿，history 为截至本章的近期已确认版本，
+active 表示当前生效。先核对各段原文和生效时间，再比较组内事实。历史仅供核对，禁止输出其决定或改写历史。
+同一事实有多个出处时，优先沿用已确认主记录。否则选本组有直接证据的草稿作为主记录，给它 approve 或 correct，
+其余同义出处用 merge，target_id 填主记录的草稿 ID。不得把不同状态或新细节当作重复。标注 merge_only 的目标只能合并出处。
+本批也可关联同节点内更早段落刚确认的版本。禁止关联未采纳的草稿，禁止循环或跨组关联。
 可以查证别名、对白、条件、隐含事实、身份与状态变化；优先查本章上下文和已有记录。区分角色知道的内容与读者知道的内容。
 除了 approve、reject、merge、pending，还可用 correct 修正独立草稿的事实说明（value 必填），
 update 更新状态、append 补充细节、archive 从本章起使原版本失效（这三种均需 target_id，可用 value 修订说明）。
@@ -66,7 +73,7 @@ _SECOND = """本次只复核 drafts 中列出的疑难项。上次暂未解决�
 核实 window.passages 中同一主体的连续段落。additional 和 shared_passages 仅是检索线索，可能无关。
 仍有疑问可继续按章段查阅。根据当时原文和历史重新判断。确实无法解决时，指出缺少的证据或冲突，给出具体的 pending 理由。"""
 _LINKS = ("merge", "update", "append", "archive")
-_WRITES = (*_LINKS, "correct")
+_WRITES = (*_LINKS, "correct", "separate")
 _ACTIONS = ("approve", "reject", "pending", *_WRITES)
 
 _BAD_REPLY = "审核模型未返回有效的逐条结论，本批未修改。请检查模型后继续审核。"
@@ -84,6 +91,7 @@ def policy_version(mode):
             [
                 _instructions(mode),
                 _SECOND if mode == "full" else "",
+                review_arbitration.GUIDE if mode == "full" else "",
                 MAX_CALLS,
                 REVIEW_CHARS,
                 story_tools._AUDIT_TOOLS,
@@ -103,6 +111,7 @@ class Verdict:
     evidence: str = ""
     confirms_id: str = ""
     citations: list[dict] | None = None
+    topic: str = ""
 
 
 def _pending(reason):
@@ -148,8 +157,20 @@ def snapshot(db, items):
     manual = story_history.manual_ids(db)
     for item in items:
         key = item["id"]
-        if key not in manual and key in latest:
-            item["review"] = latest[key]
+        if key not in latest:
+            continue
+        if latest[key]["mode"] == "organize":
+            changes = item.get("revisions", [])
+            if (
+                not changes
+                or changes[-1]["actor"] != "organize"
+                or changes[-1]["action"] != "merge"
+            ):
+                continue
+        elif key in manual:
+            continue
+        item["review"] = latest[key]
+    review_arbitration.attach(db, items)
     batches = []
     for batch, model, mode, at, undone in db.execute(
         "SELECT id,model,mode,at,undone FROM review_batches ORDER BY rowid DESC LIMIT 20"
@@ -183,6 +204,7 @@ def _summary(counts):
         "rejected": counts["reject"],
         "merged": counts["merge"],
         "corrected": counts["correct"],
+        "separated": counts["separate"],
         "updated": counts["update"],
         "appended": counts["append"],
         "archived": counts["archive"],
@@ -190,9 +212,12 @@ def _summary(counts):
     }
 
 
-def _batches(rows):
+def _batches(rows, mode):
     for _, group in groupby(rows, key=lambda row: row["chapter"]):
         chapter = list(group)
+        if mode == "full":
+            yield from review_nodes.arrange(chapter, BATCH_SIZE)
+            continue
         for index in range(0, len(chapter), BATCH_SIZE):
             yield chapter[index : index + BATCH_SIZE]
 
@@ -325,7 +350,7 @@ def _collect(work, *, mode, start, end, ids, force):
 def _prepare(work, **scope):
     book = observer._book_id(work)
     revision, rows, protected, skipped = _collect(work, **scope)
-    calls = sum(1 for _ in _batches(rows))
+    calls = sum(1 for _ in _batches(rows, scope["mode"]))
     instructions = _instructions(scope["mode"])
     version = story._digest(
         json.dumps(
@@ -362,7 +387,7 @@ def plan(work, *, mode, start=None, end=None, ids=None, force=False):
     return _prepare(work, mode=mode, start=start, end=end, ids=ids, force=force)[-1]
 
 
-def _related(work, db, batch, sources):
+def _related(work, db, batch, sources, mode):
     """Supply only current, verified same-subject candidates from earlier passages."""
     chapter = batch[0]["chapter"]
     subjects = sorted({item["subject"] for item in batch})
@@ -381,6 +406,11 @@ def _related(work, db, batch, sources):
     active = list(story._visible(approved, chapter, viewpoint))
     clues = story_clues.candidates(work, db, batch, sources=sources)
     cache = {}
+    history = (
+        review_nodes.timelines(work, batch, approved, active, sources, cache)
+        if mode == "full"
+        else {}
+    )
     contexts = {}
     for item in batch:
         if not story._fresh(work, item, cache):
@@ -391,8 +421,15 @@ def _related(work, db, batch, sources):
         matching = [
             other
             for other in active
-            if (other["chapter"], other["paragraph"])
-            < (item["chapter"], item["paragraph"])
+            if (
+                (other["chapter"], other["paragraph"])
+                < (item["chapter"], item["paragraph"])
+                or (
+                    mode == "full"
+                    and other["node_id"] == item["node_id"]
+                    and story_history.parallel_source(item, other)
+                )
+            )
             and all(other[k] == item[k] for k in ("kind", "subject", "object", "topic"))
             and not other["known_by"]
             and other["known_from"] is None
@@ -409,15 +446,12 @@ def _related(work, db, batch, sources):
         for other in matching:
             if story._fresh(work, other, cache):
                 sources[other["id"]] = other
-                related.append(
-                    {
-                        k: other[k]
-                        for k in ("id", "value", "topic", "chapter", "paragraph")
-                    }
-                )
+                related.append(review_nodes.candidate(other, item))
                 if len(related) == 3:
                     break
         contexts[item["id"]] = {"context": text, "related": related}
+        if item["node_id"] in history:
+            contexts[item["id"]]["history"] = history[item["node_id"]]
         if clues[item["id"]]:
             contexts[item["id"]]["earlier_clues"] = clues[item["id"]]
     return contexts
@@ -428,6 +462,11 @@ def _prompt(batch, contexts, mode):
         {
             "chapter": batch[0]["chapter"],
             "mode": mode,
+            **(
+                {"nodes": review_nodes.grouped(batch, contexts)}
+                if mode == "full"
+                else {}
+            ),
             "drafts": [
                 {
                     **{
@@ -449,7 +488,7 @@ def _prompt(batch, contexts, mode):
                             "known_from",
                         )
                     },
-                    **contexts[item["id"]],
+                    **{k: v for k, v in contexts[item["id"]].items() if k != "history"},
                 }
                 for item in batch
             ],
@@ -514,6 +553,17 @@ def _parse(reply, batch, ignored, session):
         ):
             raise Error(_BAD_REPLY)
         item = remaining.pop(key)
+        topic = raw.get("topic", "") if action == "separate" else ""
+        if action == "separate" and (
+            key not in getattr(session, "arbitrating", ())
+            or not isinstance(topic, str)
+            or not topic.strip()
+            or len(topic) > 32
+            or not topic.isprintable()
+            or re.search(r"https?://|sk-|Bearer\s|api[_ -]?key", topic, re.IGNORECASE)
+        ):
+            result[key] = _pending("请明确独立事实所属的新主题。")
+            continue
         citations = None
         if "citations" in raw and action not in ("reject", "pending"):
             try:
@@ -545,12 +595,13 @@ def _parse(reply, batch, ignored, session):
             evidence.strip(),
             confirms if isinstance(confirms, str) and len(confirms) <= 64 else "",
             citations,
+            topic.strip(),
         )
     return result
 
 
-def _guards(db, batch, mode):
-    """Approved facts need explicit links. Unselected drafts are not established facts."""
+def _smart_guards(db, batch):
+    """Conservative smart mode also counts unselected drafts."""
     subjects = sorted({item["subject"] for item in batch})
     rows = db.execute(
         """SELECT id, status, payload FROM facts WHERE status!='rejected' AND revealed<=?
@@ -561,8 +612,8 @@ def _guards(db, batch, mode):
     )
     keys = {row["id"] for row in batch}
     peers = Counter(row["node_id"] for row in batch if row["operation"] != "merge")
-    for key, status, payload in rows:
-        if key in keys or (status == "pending" and mode == "full"):
+    for key, _status, payload in rows:
+        if key in keys:
             continue
         item = {**json.loads(payload), "id": key}
         node = story_tree.node_id(item)
@@ -607,6 +658,14 @@ def _decision(item, context, verdict, mode, peers):
         return _pending("修订需要使用对应的操作并提供完整说明。")
     if action == "reject":
         return verdict
+    if action == "separate" and (
+        operation != "create"
+        or verdict.topic == item["topic"]
+        or not story_history.public_state(item)
+        or not verdict.basis
+        or not verdict.evidence
+    ):
+        return _pending("独立保留需要不同主题和明确原文依据。")
     # Verify the citation, not lexical overlap between the summary and citation.
     # A classified verdict may refer to the supplied quotation by draft ID.
     # Unclassified legacy replies can only attest to a complete quoted fact.
@@ -626,6 +685,8 @@ def _decision(item, context, verdict, mode, peers):
             and (operation != action or verdict.target != item["target_id"])
         ):
             return _pending("未找到本条记录有效的同主题前置版本。")
+        if base.get("merge_only") and action != "merge":
+            return _pending("后段只能佐证同章事实，不能作为状态变化的前置版本。")
         if (
             action == "merge"
             and not verdict.basis
@@ -633,7 +694,7 @@ def _decision(item, context, verdict, mode, peers):
             and base["value"] != item["value"]
         ):
             return _pending("请核实两个出处是否确实说明同一事实。")
-    elif peers[item["node_id"]] > 1:
+    elif peers and peers[item["node_id"]] > 1:
         # Smart mode counts pending peers. Only discount the specific clue
         # attested by this verdict when both belong to the same node.
         linked = (
@@ -664,6 +725,7 @@ def _apply(work, db, item, verdict):
                     target_id=verdict.target,
                     value=verdict.value,
                     citations=verdict.citations,
+                    topic=verdict.topic,
                     actor="ai",
                 )
             story._change_status(
@@ -686,7 +748,35 @@ def _apply(work, db, item, verdict):
 
 
 def _resolve(db, batch, contexts, verdicts, mode):
-    peers = _guards(db, batch, mode)
+    if mode == "full":
+        sequence = review_nodes.Sequence()
+        decisions = {}
+        for row in review_nodes.ordered(batch, verdicts):
+            key = row["id"]
+            context = sequence.context(row, contexts[key])
+            checked = _decision(row, context, verdicts[key], mode, None)
+            if checked.action in ("approve", "correct") and sequence.competing(
+                row, context
+            ):
+                base = sequence.duplicate(row, context, checked)
+                if base:
+                    checked = replace(
+                        checked,
+                        action="merge",
+                        target=base["id"],
+                        value="",
+                        reason="已核实同一事实，保留本段作为补充出处。",
+                    )
+                else:
+                    checked = _pending(
+                        "现有记录与草稿的关系尚未核实。请对照两处原文，判断是否发生变化。"
+                    )
+            sequence.accept(row, checked)
+            decisions[key] = checked
+        for key, reason in review_nodes.boundaries(db, batch, decisions):
+            decisions[key] = _pending(reason)
+        return decisions
+    peers = _smart_guards(db, batch)
     # A reviewer can resolve a conflict by dismissing a rival in the same
     # transaction. Never silently supersede an approved version via "approve".
     decisions = {}
@@ -715,6 +805,8 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
     ).fetchone() != (model, mode, 0):
         raise storage.Conflict("审核批次已变更或已撤销")
     decisions = _resolve(db, batch, contexts, verdicts, mode)
+    if mode == "full":
+        batch = review_nodes.ordered(batch, verdicts)
     before = story_dependencies.items(db, (row["id"] for row in batch))
     counts = Counter()
     for item in batch:
@@ -728,6 +820,13 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
         )
         if saved[0] == "approve":
             story_clues.confirm(work, db, batch_id, item, contexts[key], decisions[key])
+        elif mode == "full" and saved[0] == "pending":
+            review_arbitration.record(
+                db,
+                batch_id,
+                key,
+                review_arbitration.rivals(item, batch, contexts[key], decisions),
+            )
         counts[saved[0]] += 1
     story_dependencies.changed(work, db, before, story_dependencies.items(db, before))
     story._changed(db)
@@ -736,8 +835,11 @@ def _commit(work, db, batch_id, model, mode, batch, contexts, verdicts):
 
 def _request(work, client, model, mode, items, evidence, usage, session, followup):
     instructions = _instructions(mode)
+    session.arbitrating = {k for k, v in evidence.items() if "arbitration" in v}
     if followup:
         instructions += "\n" + _SECOND
+        if session.arbitrating:
+            instructions += "\n" + review_arbitration.GUIDE
     evidence = review_proof.supply(
         session, items, evidence, followup=followup, full=mode == "full"
     )
@@ -768,18 +870,18 @@ def _request(work, client, model, mode, items, evidence, usage, session, followu
 
 def _session(catalog, items, previous=None):
     session = story_tools.Session(catalog, evidence={row["id"]: row for row in items})
+    session.reserve = 0
     if previous is None:
         # Reserve one independent answer and enough source material for it.
         session.allow_future = True
         session.attempt_limit = MAX_CALLS - 1
-        session.remaining -= REVIEW_CHARS // 2
+        session.reserve = REVIEW_CHARS // 2
+        session.remaining -= session.reserve
     else:
         # Do not carry any dialogue, untrusted reasons or future citations over.
         session.attempts = previous.attempts
         session.round_limit = previous.round_limit - len(previous.rounds)
-        session.remaining = previous.remaining + (
-            REVIEW_CHARS // 2 if previous.allow_future else 0
-        )
+        session.remaining = previous.remaining + previous.reserve
         session.text_only = previous.text_only
         session.formatted = previous.formatted
         session.corpus = previous.corpus
@@ -847,6 +949,7 @@ def _followup(db, session, batch, contexts, results):
             **contexts[key],
             "question": checked[key].reason,
         }
+    review_arbitration.prepare(evidence, batch, checked)
     return items, evidence
 
 
@@ -921,7 +1024,7 @@ class _Review:
         cache = {}
         if any(not story._fresh(self.work, row, cache) for row in sources.values()):
             raise storage.Conflict(_STALE)
-        current = _related(self.work, db, batch, sources)
+        current = _related(self.work, db, batch, sources, self.mode)
         outdated = {r["id"] for r in batch if current[r["id"]] != contexts[r["id"]]}
         if outdated and not changed:
             raise storage.Conflict(_STALE)
@@ -943,7 +1046,7 @@ class _Review:
             batch, _ = self._active(db, batch)
             if not batch:
                 return Counter()
-            contexts = _related(work, db, batch, sources)
+            contexts = _related(work, db, batch, sources, mode)
             self.catalog.cache.clear()
             session = _session(self.catalog, batch)
             session.corpus = self.corpus
@@ -995,6 +1098,8 @@ class _Review:
                         session, evidence = _isolated_check(
                             self.catalog, batch, contexts, session
                         )
+                        if mode == "full":
+                            review_arbitration.prepare(evidence, batch, {})
                         followup = True
                         print("查证涉及后文，正在用当时已有的原文独立复核", flush=True)
                         continue
@@ -1021,10 +1126,20 @@ class _Review:
                 ):
                     session.index = self.catalog
                     session.allow_future = False
-                    session.remaining += REVIEW_CHARS // 2
+                    session.remaining += session.reserve
+                    session.reserve = 0
                     session.attempt_limit = MAX_CALLS
                     items, evidence = _followup(db, session, batch, contexts, results)
                     if items:
+                        if any("arbitration" in data for data in evidence.values()):
+                            # Restart with the relevant pairs and a fresh transcript.
+                            # Reserve a blind verification if the arbiter reads ahead.
+                            session = _session(self.catalog, items, session)
+                            if session.attempts + 1 < MAX_CALLS and session.round_limit:
+                                session.reserve = min(session.remaining // 2, 6000)
+                                session.remaining -= session.reserve
+                                session.allow_future = True
+                                session.attempt_limit = MAX_CALLS - 1
                         print(f"全自动审核正在复核 {len(items)} 条疑难记录", flush=True)
                         followup = True
                         continue
@@ -1077,7 +1192,7 @@ def run(
     counts = Counter()
     if rows:
         review = _Review(work, book, revision, batch_id, model, mode)
-        for index, batch in enumerate(_batches(rows), 1):
+        for index, batch in enumerate(_batches(rows, mode), 1):
             counts.update(review.run_batch(client, batch, index, estimate["calls"]))
     return {
         "batch_id": batch_id,
@@ -1090,6 +1205,12 @@ def undo(work, db, batch_id):
     """Roll back a whole review, in reverse dependency order or not at all."""
     if not isinstance(batch_id, str) or not _exists(db):
         raise Error("请选择审核批次")
+    if db.execute(
+        "SELECT 1 FROM review_batches WHERE id=? AND mode='organize'", (batch_id,)
+    ).fetchone():
+        from . import story_organize
+
+        return story_organize.undo(work, db, batch_id)
     rows = db.execute(
         """SELECT d.seq,d.fact_id,d.decision,d.fingerprint,d.old_payload,d.old_fingerprint
         FROM review_decisions d JOIN review_batches b ON b.id=d.batch_id

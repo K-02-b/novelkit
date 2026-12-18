@@ -57,6 +57,7 @@ def record(db, key, action, *, actor="human"):
         "merge",
         "unmerge",
         "correct",
+        "separate",
         "cite",
         "update",
         "append",
@@ -147,6 +148,26 @@ def protect_children(db, key):
         raise storage.Conflict("已有生效版本或合并出处依赖此记录，请先停用后续版本")
 
 
+def public_state(item):
+    return (
+        not item.get("known_by")
+        and item.get("known_from") is None
+        and item.get("until") is None
+        and item["chapter"] == item["revealed"]
+    )
+
+
+def parallel_source(item, base):
+    """A second citation within one public chapter never changes reveal order."""
+    return (
+        item["chapter"] == base["chapter"]
+        and item["paragraph"] != base["paragraph"]
+        and public_state(item)
+        and public_state(base)
+        and base.get("operation", "create") == "create"
+    )
+
+
 def link(db, item, raw, *, fresh, exclude=None, replay=None):
     """Resolve a proposed link against an approved, in-scope predecessor.
 
@@ -177,10 +198,13 @@ def link(db, item, raw, *, fresh, exclude=None, replay=None):
         raise memory.MemoryInputError("新版本的类别、主体和关联名称须与原记录一致")
     if item.get("topic") and item["topic"] != base["topic"]:
         raise memory.MemoryInputError("同一条记忆的主题不能变更")
-    if (item["chapter"], item["paragraph"]) <= (
+    earlier = (item["chapter"], item["paragraph"]) <= (
         base["chapter"],
         base["paragraph"],
-    ) or item["chapter"] < base["revealed"]:
+    )
+    if item["chapter"] < base["revealed"] or (
+        earlier and not (op == "merge" and parallel_source(item, base))
+    ):
         raise memory.MemoryInputError("请引用原版本揭露后、原出处之后的新段落")
     if base["known_by"] and (
         not item["known_by"] or not set(item["known_by"]) <= set(base["known_by"])

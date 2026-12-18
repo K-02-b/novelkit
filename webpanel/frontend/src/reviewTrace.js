@@ -16,6 +16,7 @@ const tools = {
   auto_search: '自动补查原文',
   auto_rag: '自动补查相近段落',
   followup: '疑难项复核',
+  arbitrate: '冲突仲裁',
 }
 const modes = {
   semantic: '语义匹配',

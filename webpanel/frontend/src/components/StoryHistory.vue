@@ -15,10 +15,12 @@ const actions = {
   reject: '忽略或停用',
   restore: '移回待审',
   correct: '修正',
+  separate: '独立保留',
   cite: '补充依据',
   undo_revision: '撤销变更',
   unmerge: '撤销合并',
 }
+const actors = { human: '人工', ai: 'AI', organize: 'AI 整理 · ' }
 const statuses = { pending: '待审核', approved: '已确认', rejected: '已忽略' }
 </script>
 
@@ -65,7 +67,7 @@ const statuses = { pending: '待审核', approved: '已确认', rejected: '已�
             :key="index"
           >
             <small
-              >{{ step.at }} UTC · {{ step.actor === 'human' ? '人工' : 'AI'
+              >{{ step.at }} UTC · {{ actors[step.actor] || 'AI'
               }}{{ actions[step.action] || step.action
               }}<span v-if="step.action !== 'create'">
                 · 原为{{ statuses[step.before.status] }}</span

@@ -69,7 +69,7 @@ for number, row in enumerate(chapter["rows"], 1):
 | POST | `/observer` | 以 `action: "estimate"` 在本地估算逐章分析用量，确认后以 `action: "start"` 启动任务 |
 | GET / POST | `/planning` | 读取、估算、启动、编辑与审核全书翻译规划 |
 | GET / POST | `/story` | 读取或审核本书的剧情记录。响应中 `tree[].branches[].nodes[].ids` 引用 `items` 的原有 ID，关系双方共享记录。写入时带上最新的 `version` |
-| POST | `/review` | 对已有待审剧情记忆估算或启动 AI 审核。与译稿复核的子路径独立 |
+| POST | `/review` | 估算或启动待审剧情记忆的 AI 审核，或单独整理全书已确认的剧情记忆 |
 | GET | `/review-trace?batch=<id>&before=<游标>` | 用审核批次的 `id` 和 `trace.before` 分页读取更早的查证记录。每页最多 10 组，返回 `entries` 和下一页的 `before`，为 `null` 时结束 |
 | GET | `/review/scan?after=-1` | 从最早章节开始，每次最多 12 章。以 `next` 作为下一页的 `after`，遇到 `null` 时结束。返回 `chapters`、`total` 和 `memory_version` |
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
@@ -97,6 +97,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 `/story` 的每条记录含 `revision`。确认、忽略、恢复及编辑可随 `version` 传 `expected: {"记录ID":"revision"}`，必须覆盖全部操作对象。其他条目变化不会挡住本次操作，任一目标变化则整批返回 409。省略时仍校验全书版本。
 
+全书记忆整理通过 `/review` 单独提交 `mode: "organize"`，沿用估算、选择模型和启动确认流程。该模式可处理已人工确认的记录，拒绝 `ids`、`start`、`end` 和 `force`，也不能作为逐章分析的联动审核。估算中的 `groups` 表示节点数，`count` 表示待比对的后续出处数。任务类型为 `story-organize`，成功合并的出处记入整理批次。
+
 `/story` 的 `review_batches` 提供最近 20 批汇总，各条目的 `review` 提供当前有效的判断及理由。向 `/story` 发送 `action: "undo_review"`、`batch_id`、最新剧情记忆 `version` 整批撤销。与后续决定冲突时返回 409，所有记录保持不变。
 
 新审核批次可含 `trace`，其中 `count` 是已保存的分组数，`attempts` 是实际模型请求数，`queries` 是查证项数。`entries` 默认含最新两组，每组的 `events` 记录 `tool`、`hits`、命中章段 `locations` 和可选的 `mode`。不保存查询词或正文。旧批次可无 `trace`。
@@ -106,6 +108,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 后章证实前文线索时，原记录保持 `pending` 并附带 `resolved_by`，显示待审列表时应排除这类记录。后章已确认记录的 `corroborates` 指向前文线索。两种引用都包含 `id`、`chapter`、`paragraph`、`value`、`quote`，仅用于核查出处。翻译检索按后章的生效时间处理。
 
 智能审核可以确认有依据的释义、忽略和合并出处。全自动审核还可以修正草稿和生成后续版本，疑难项会在预算内主动补查本章及前文。两种模式均可调用以下本地只读工具。模型查到后文时，系统丢弃该轮判断，仅用本章和前文独立复核。
+
+全自动审核按节点归组，可以在一批内先确认主记录，再合并其他段落。冲突仲裁共用本批调用上限。仍有分歧时，`item.review.conflicts` 可列出至多 3 条参与对照的记录，包含 `id`、`chapter`、`paragraph`、`value`、`quote` 和 `status`。查证记录中的 `arbitrate` 表示核对过冲突出处。
 
 - `get_context(id)` 按本批草稿 ID 查本章上下文，默认前后各 5 段，优先返回同一面板的连续字段。`offset` 相对主引文按段移动。`read_passage(chapter, paragraph)` 按章号和原文段号定位。两者均可指定 `radius`（0 至 20）。
 - `search_source(query)` 搜索关键词，`search_rag(query)` 用本地向量检索并辅以词语匹配，向量不可用时回退到词语匹配。可选 `scope`（`past`、`current`、`future`、`all`）和从零开始的结果偏移量 `offset`。
@@ -119,6 +123,7 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 | `approve` / `reject` / `pending` | `approved` / `rejected` / `pending` | 确认使用、忽略或留给人工 |
 | `merge` | `merged` | 关联同一事实的新依据 |
 | `correct` | `corrected` | 修正当前草稿的说明并确认 |
+| `separate` | `separated` | 仲裁确认是独立事实，为该草稿另设未使用的主题，保留原文及适用范围 |
 | `update` / `append` / `archive` | `updated` / `appended` / `archived` | 更新、补充或按新出处标记失效，保留历史 |
 
 创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。

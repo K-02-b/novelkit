@@ -24,6 +24,7 @@ _TOOLS = frozenset(
         "auto_context",
         "auto_search",
         "auto_rag",
+        "arbitrate",
         "followup",
     )
 )

@@ -38,7 +38,10 @@ def _confirmed(estimate, review):
             estimate["version"],
             review["mode"],
             review["selection"],
-            story_review.policy_version(review["mode"]),
+            # Organization binds its own policy in the candidate plan.
+            None
+            if review["mode"] == "organize"
+            else story_review.policy_version(review["mode"]),
         ],
         sort_keys=True,
     )
@@ -88,8 +91,11 @@ def _prepare(work, body, options):
 
 def _start(work, label, review, **kwargs):
     packet = {"work": work.name, "review": review, **kwargs}
+    kind = "observe" if "analysis" in packet else "story-review"
+    if review and review["mode"] == "organize":
+        kind = "story-organize"
     return jobs.start(
-        "observe" if "analysis" in packet else "story-review",
+        kind,
         [sys.executable, "-u", "-m", "webpanel.services.story_review_worker"],
         work=work.name,
         label=label,
@@ -149,17 +155,10 @@ def request(work, body):
 
 def review_request(work, body):
     action = body.get("action")
-    allowed = {
-        *_FIELDS,
-        "action",
-        "consent",
-        "version",
-        "mode",
-        "start",
-        "end",
-        "ids",
-        "force",
-    }
+    organize = body.get("mode") == "organize"
+    allowed = {*_FIELDS, "action", "consent", "version", "mode"}
+    if not organize:
+        allowed.update(("start", "end", "ids", "force"))
     if action not in ("estimate", "start") or set(body) - allowed:
         raise observer.Error("请选择审核范围、审核方式和已保存的模型")
     options = {
@@ -171,8 +170,17 @@ def review_request(work, body):
     if "ids" in body and not options["ids"]:
         raise observer.Error("请先选择待审核的记录")
     with storage.locked():
-        review = _review(body)
-        plan = story_review.plan(work, mode=review["mode"], **options)
+        if organize:
+            # Separate authorization. Neither linked analysis nor a draft
+            # review (even a forced one) can modify approved records.
+            from novelkit import story_organize
+
+            review = {**_profile(body, "整理"), "mode": "organize"}
+            options = {}
+            plan = story_organize.plan(work)
+        else:
+            review = _review(body)
+            plan = story_review.plan(work, mode=review["mode"], **options)
         estimate = _confirmed(plan, review)
         if action == "estimate":
             return {
@@ -184,14 +192,21 @@ def review_request(work, body):
                 },
             }
         if body.get("consent") is not True:
+            if organize:
+                raise observer.Error(
+                    "请确认发送已确认记忆和原文引句，并允许合并重复出处"
+                )
             raise observer.Error("请确认发送草稿、原文片段和相关记忆，并允许自动审核")
         if body.get("version") != estimate["version"]:
             raise storage.Conflict("记忆、审核范围或模型配置已变化，请重新估算")
         if not plan["count"]:
+            if organize:
+                raise observer.Error("没有需要整理的同主题记忆")
             raise observer.Error("所选范围内没有可自动审核的记录")
+        label = "全书记忆整理" if organize else "审核剧情记忆"
         return _start(
             work,
-            f"审核剧情记忆 · {work.name} · {plan['count']} 条",
+            f"{label} · {work.name} · {plan['count']} 条",
             review,
             options=options,
             version=plan["version"],

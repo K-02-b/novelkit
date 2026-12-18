@@ -34,6 +34,7 @@ function top() {
       <StoryMemory
         ref="memory"
         :open-reviews="!!$route.query.review"
+        :open-organize="!!$route.query.organize"
         :open-plan="['character', 'term'].includes($route.query.plan) ? $route.query.plan : ''"
         :work="work"
         :memory-enabled="enabled"
