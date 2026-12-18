@@ -7,6 +7,9 @@ import {
   editPlan,
   matchingPlans,
   matchesEstimate,
+  matchesPlanReview,
+  planReviewConsent,
+  planReviewOptions,
   names,
   newRule,
   nextRule,
@@ -24,7 +27,7 @@ test('planning saves only the group and model, independent of extraction and rev
     removeItem: (key) => data.delete(key),
   }
   t.after(() => delete globalThis.localStorage)
-  const stages = ['character', 'term', 'analysis', 'review']
+  const stages = ['character', 'term', 'analysis', 'review', 'plan-review-character', 'plan-review-term']
   for (const kind of stages)
     rememberAnalysis(
       '甲',
@@ -228,4 +231,62 @@ test('batch selection is limited to matching pending plans across pages and expi
     await nextTick()
     assert.equal(ids.value.length, 0)
   }
+})
+
+test('review of existing plans binds explicit IDs, model, mode and limits to consent', () => {
+  const options = planReviewOptions('term', 'smart', ['a', 'b'], 'rev', 'snapshot', {
+    profile_id: 'p',
+    model: 'reviewer',
+    api_key: 'secret',
+  })
+  assert.deepEqual(options, {
+    kind: 'term',
+    mode: 'smart',
+    ids: ['a', 'b'],
+    plan_version: 'rev',
+    profile_version: 'snapshot',
+    profile_id: 'p',
+    model: 'reviewer',
+  })
+  const estimate = {
+    kind: 'term',
+    mode: 'smart',
+    model: 'reviewer',
+    total: 2,
+    skipped: 1,
+    calls: 1,
+    max_calls: 1,
+    version: 'estimate',
+  }
+  assert.equal(matchesPlanReview(options, estimate), true)
+  assert.equal(matchesPlanReview(options, { ...estimate, skipped: 2, calls: 0, max_calls: 0 }), true)
+  for (const override of [
+    { model: 'other' },
+    { kind: 'character' },
+    { mode: 'full' },
+    { version: '' },
+    { total: 3 },
+    { skipped: -1 },
+    { skipped: 3 },
+    { calls: 0 },
+    { max_calls: 0 },
+  ]) {
+    assert.equal(matchesPlanReview(options, { ...estimate, ...override }), false)
+  }
+  const consent = planReviewConsent('甲', estimate, {
+    name: '组',
+    recipient: 'example.test',
+    protocol: 'codex',
+  })
+  for (const detail of [
+    '甲',
+    '术语审定',
+    '智能审核 1 条',
+    'reviewer',
+    'example.test',
+    '原文引句',
+    '最多 1 次',
+    'Codex',
+  ])
+    assert.ok(consent.includes(detail))
 })

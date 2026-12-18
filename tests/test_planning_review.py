@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import json
 import sys
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from test_continuity import Workspace
-from test_planning_agent import REVEAL, proposal
+import test_observer
+from test_continuity import Workspace, response
+from test_novelkit import FakeClient
+from test_planning_agent import REVEAL, SELECTION, proposal
 
-from novelkit import planning, storage
+from novelkit import llm, planning, storage
+from novelkit import planning_review as review
 from webpanel.services import planning as service
 
 
@@ -119,3 +124,176 @@ class ManualBatch(ReviewWorkspace):
         self.assertEqual(self.batch(ids)["batch"]["changed"], 0)
         self.assertEqual(self.book(), before)
         self.assertEqual(self.batch(ids, decision="reject")["batch"]["changed"], 1)
+
+
+def benign(**changes):
+    return proposal(
+        rules=[{"start": 120, "instruction": "区分三个意识的语气。"}], **changes
+    )
+
+
+def votes(n=1, decision="approve"):
+    return response(
+        reviews=[
+            {"index": i, "decision": decision, "reason": "已根据引文核实。"}
+            for i in range(n)
+        ]
+    )
+
+
+class IndependentReview(ReviewWorkspace):
+    def plan(self, ids, kind="character", mode="smart", **changes):
+        return review.plan(
+            self.work,
+            kind=kind,
+            ids=ids,
+            mode=mode,
+            selection=SELECTION,
+            plan_version=self.book()["version"],
+            **changes,
+        )
+
+    def test_old_drafts_independent_model_and_conservative_review(self):
+        old_vote = {"decision": "pending", "reason": "原复核结论"}
+        ids = self.seed(
+            "character", benign(), proposal(attribute="伪装"), reviews=[old_vote] * 2
+        )
+        task = self.plan(ids)
+        client = FakeClient([votes(2)])
+        self.assertEqual(review.run(task, client), {"approve": 1, "pending": 1})
+        (call,) = client.chat.completions.calls
+        self.assertEqual(call["model"], "reader")
+        for private in [
+            *ids,
+            "digest",
+            "原复核结论",
+            "原复核理由",
+            "original",
+            "他获得了不死。",
+        ]:
+            self.assertNotIn(private, call["messages"][1]["content"])
+        confirmed, uncertain = self.book()["items"]
+        self.assertEqual(confirmed["status"], "approved")
+        self.assertEqual(confirmed["history"][0]["review"], old_vote)
+        self.assertEqual(confirmed["review"]["model"], "reader")
+        self.assertEqual(confirmed["model"], "original")
+        self.assertEqual(uncertain["status"], "pending")
+        self.assertIn("提前", uncertain["review"]["reason"])
+        self.assertEqual(
+            planning.checkpoints(self.work, "character"), {"旧进度": "done"}
+        )
+
+    def test_evidence_required_locked_or_stale_plans_skip_and_do_not_cost_calls(self):
+        self.global_file.write_text(json.dumps({"fixed_terms": {"永生": "Eternity"}}))
+        ids = self.seed("term", term("永生"), term("新生"))
+        self.assertEqual(self.plan(ids, kind="term").estimate["skipped"], 1)
+        self.chapter(311, "数据已经更新。")
+        task = self.plan(ids, "term")
+        self.assertEqual((task.estimate["calls"], task.estimate["skipped"]), (0, 2))
+        planning.update(
+            self.work,
+            {
+                "action": "save",
+                "kind": "character",
+                "item": proposal(evidence=[]),
+                "version": self.book()["version"],
+            },
+        )
+        manual = self.book()["items"][-1]
+        self.assertEqual(self.plan([manual["id"]]).estimate["calls"], 0)
+
+    def test_original_changed_during_model_request_does_not_commit(self):
+        task = self.plan(self.seed("term", term()), "term")
+
+        def change(*args, **kwargs):
+            self.global_file.write_text(
+                json.dumps({"fixed_terms": {"不死": "Undying"}})
+            )
+            return votes()
+
+        with (
+            patch.object(llm, "call_chat", side_effect=change),
+            self.assertRaises(storage.Conflict),
+        ):
+            review.run(task, object())
+        (item,) = self.book()["items"]
+        self.assertEqual(item["status"], "pending")
+        self.assertFalse(item["history"])
+
+    def test_partial_response_stops_cleanly_and_keeps_previous_batches(self):
+        ids = self.seed("character", *[benign(attribute=f"属性{i}") for i in range(4)])
+        task = self.plan(ids)
+        self.assertEqual(task.estimate["calls"], 2)
+        with self.assertRaises(planning.Error):
+            review.run(task, FakeClient([votes(3), votes(2)]))
+        rows = self.book()["items"]
+        self.assertEqual([r["status"] for r in rows], ["approved"] * 3 + ["pending"])
+        self.assertFalse(rows[-1]["history"])
+
+    def test_pending_changed_after_estimate_blocks_privacy_sensitive_send(self):
+        ids = self.seed("character", benign())
+        task = self.plan(ids)
+        self.batch(ids)
+        client = FakeClient([])
+        with self.assertRaises(storage.Conflict):
+            review.run(task, client)
+        self.assertFalse(client.chat.completions.calls)
+
+
+class ReviewService(unittest.TestCase):
+    setUp = test_observer.ObserverTests.setUp
+    saved_selection = test_observer.ObserverTests.saved_selection
+
+    def test_binding_and_private_credential_delivery(self):
+        selection = self.saved_selection(api_key="secret-value")
+        raw = proposal(
+            entity="阿九",
+            evidence=[{"chapter": 2, "paragraph": 2, "quote": "阿九是林舟的妹妹。"}],
+        )
+        planning.publish(
+            self.work,
+            kind="character",
+            plans=[raw, {**raw, "attribute": "外观"}],
+            model="old",
+            completed={},
+        )
+        book = planning.book(self.work)
+        options = {
+            **selection,
+            "kind": "character",
+            "mode": "smart",
+            "ids": [i["id"] for i in book["items"]],
+            "plan_version": book["version"],
+        }
+        estimate = service.request(self.work, {**options, "action": "review-estimate"})[
+            "estimate"
+        ]
+        request = {
+            **options,
+            "action": "review-start",
+            "version": estimate["version"],
+            "consent": True,
+        }
+        for change in (
+            {"consent": 1},
+            {"ids": options["ids"][:1]},
+            {"mode": "wrong"},
+            {"api_key": "inline"},
+            {"model": "observer-test"},
+            {"plan_version": "old"},
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaises((planning.Error, storage.Conflict)),
+            ):
+                service.request(self.work, {**request, **change})
+        with patch.object(service.jobs, "start") as submit:
+            service.request(self.work, request)
+        args, kwargs = submit.call_args
+        self.assertEqual(args[0], "plan-review-character")
+        packet = json.loads(kwargs.pop("private_input"))
+        self.assertEqual(packet["profile"]["selection"], selection)
+        self.assertNotIn("secret-value", str((args, kwargs, estimate)))
+        self.source.write_text("已改写。")
+        with self.assertRaises(storage.Conflict):
+            service.run(packet)

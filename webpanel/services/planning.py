@@ -17,8 +17,12 @@ def request(work, body):
     action = body.get("action")
     if action == "batch":
         return planning_review.batch(work, body)
-    if action not in ("estimate", "start"):
+    review = action in ("review-estimate", "review-start")
+    if not review and action not in ("estimate", "start"):
         return planning.update(work, body)
+    fields = (
+        ("ids", "mode", "plan_version") if review else ("targets", "audit", "force")
+    )
     if set(body) - {
         "action",
         "version",
@@ -27,31 +31,37 @@ def request(work, body):
         "profile_id",
         "profile_version",
         "model",
-        "targets",
-        "audit",
-        "force",
+        *fields,
     }:
         raise planning.Error("请使用已保存的模型配置")
     kind = body.get("kind")
     if kind not in planning.KINDS:
         raise planning.Error("请选择翻译规划类型")
-    if action == "start" and body.get("consent") is not True:
+    if action in ("start", "review-start") and body.get("consent") is not True:
         raise planning.Error("请确认规划范围、材料和模型用量")
-    options = {
-        "kind": kind,
-        "targets": body.get("targets", []),
-        "force": body.get("force", False),
-        "audit": body.get("audit", False),
-    }
+    options = (
+        {key: body.get(key) for key in ("kind", *fields)}
+        if review
+        else {
+            "kind": kind,
+            "targets": body.get("targets", []),
+            "force": body.get("force", False),
+            "audit": body.get("audit", False),
+        }
+    )
+    label = _LABELS[kind] + (" · 规划审核" if review else "")
+    engine = planning_review if review else planning_agent
     with storage.locked():
-        profile = observer._profile(body, _LABELS[kind])
-        task = planning_agent.plan(work, selection=profile["selection"], **options)
-        if action == "estimate":
+        profile = observer._profile(body, label)
+        task = engine.plan(work, selection=profile["selection"], **options)
+        if action in ("estimate", "review-estimate"):
             return {"ok": True, "estimate": task.estimate}
         if body.get("version") != task.estimate["version"]:
             raise storage.Conflict("作品、规划范围、进度或模型已变化，请重新估算")
         if not task.pending:
-            raise planning.Error("当前没有待规划的对象")
+            raise planning.Error(
+                "当前没有可审核的规划" if review else "当前没有待规划的对象"
+            )
         packet = {
             "work": work.name,
             "profile": profile,
@@ -59,10 +69,10 @@ def request(work, body):
             "version": task.estimate["version"],
         }
         return jobs.start(
-            "plan-" + kind,
+            ("plan-review-" if review else "plan-") + kind,
             [sys.executable, "-u", "-m", "webpanel.services.planning"],
             work=work.name,
-            label=f"{_LABELS[kind]} · {work.name} · {len(task.pending)} 项",
+            label=f"{label} · {work.name} · {len(task.pending)} 项",
             private_input=json.dumps(packet, ensure_ascii=False).encode(),
         )
 
@@ -70,13 +80,15 @@ def request(work, body):
 def run(packet):
     work = config.resolve_work_dir(packet["work"])
     profile = packet["profile"]
-    task = planning_agent.plan(
-        work, selection=profile["selection"], **packet["options"]
-    )
+    engine = planning_review if "ids" in packet["options"] else planning_agent
+    task = engine.plan(work, selection=profile["selection"], **packet["options"])
     if task.estimate["version"] != packet["version"]:
         raise storage.Conflict("规划输入已变化，请重新估算")
     with closing(llm.create_client(**profile["client"])) as client:
-        added = planning_agent.run(task, client)
+        if engine is planning_review:
+            engine.run(task, client)
+            return
+        added = engine.run(task, client)
     print(f"{_LABELS[task.kind]}完成，新增 {added} 条规划，请查看结果和待审建议。")
 
 

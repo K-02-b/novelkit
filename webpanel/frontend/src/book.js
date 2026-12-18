@@ -61,7 +61,15 @@ export function draftPrefix(work) {
 }
 export function renameLocalBook(oldName, newName) {
   if (oldName === newName) return
-  for (const stage of ['analysis', 'review', 'organize', 'character', 'term']) {
+  for (const stage of [
+    'analysis',
+    'review',
+    'organize',
+    'character',
+    'term',
+    'plan-review-character',
+    'plan-review-term',
+  ]) {
     rememberAnalysis(newName, analysisChoice(oldName, stage), stage)
     rememberAnalysis(oldName, null, stage)
   }

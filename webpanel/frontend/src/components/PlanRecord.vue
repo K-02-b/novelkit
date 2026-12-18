@@ -38,7 +38,9 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
     <small v-if="item.reason">{{ item.reason }}</small>
     <small v-if="item.manual || item.model">{{ item.manual ? '人工维护' : item.model }}</small>
     <small v-if="item.review" :class="{ warn: item.review.decision === 'pending' }">
-      {{ item.review.decision === 'approve' ? 'AI 已确认' : '需人工核对' }} · {{ item.review.reason }}
+      {{ item.review.decision === 'approve' ? 'AI 已确认' : '需人工核对' }}
+      <template v-if="item.review.model"> · {{ item.review.model }}</template>
+      · {{ item.review.reason }}
     </small>
     <p v-if="item.stale" class="warn">依据有变，已暂停使用。请编辑核对。</p>
     <p v-if="item.blocked" class="warn">{{ item.blocked }}</p>

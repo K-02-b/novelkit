@@ -387,6 +387,30 @@ def checkpoints(work, kind):
         )
 
 
+def proposal(row):
+    """Fields a reviewer can inspect, excluding database keys and past decisions."""
+    data = {
+        k: row[k]
+        for k in (
+            "entity",
+            "aliases",
+            "attribute",
+            "truth",
+            "established_from",
+            "revealed_at",
+            "rules",
+            "reason",
+            "context",
+            "alternatives",
+        )
+        if k in row
+    }
+    data["evidence"] = [
+        {k: e[k] for k in ("chapter", "paragraph", "quote")} for e in row["evidence"]
+    ]
+    return data
+
+
 def _signature(kind, data):
     # Changes to a rationale do not turn a rejected proposal into a new one.
     return story._digest(

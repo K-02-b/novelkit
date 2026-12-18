@@ -30,8 +30,12 @@ const options = computed(() =>
     audit.value,
   ),
 )
+const reviewing = computed(() => job.current?.kind === 'plan-review-' + kind)
 const active = computed(
-  () => running.value && job.current?.kind === 'plan-' + kind && job.current.work === props.work,
+  () =>
+    running.value &&
+    (reviewing.value || job.current?.kind === 'plan-' + kind) &&
+    job.current.work === props.work,
 )
 const blocked = computed(() => props.disabled || locked.value)
 const invalid = computed(() => !credentials.value || !!task.error || options.value.targets.length > 100)
@@ -121,10 +125,14 @@ async function start() {
       <div class="row wrap between">
         <span class="row tight"
           ><LoaderCircle class="spin" />{{
-            active ? '正在' + title + '，离开后继续运行' : '请等待当前任务完成'
+            active
+              ? '正在' + (reviewing ? '审核已有规划' : title) + '，离开后继续运行'
+              : '请等待当前任务完成'
           }}</span
         >
-        <button v-if="active" class="small" @click="cancelJob"><Square />停止</button>
+        <button v-if="active" class="small" @click="cancelJob">
+          <Square />{{ reviewing ? '停止审核' : '停止' }}
+        </button>
       </div>
       <small v-if="active">{{ job.log.trim().split('\n').at(-1) }}</small>
     </div>

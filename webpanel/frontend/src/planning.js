@@ -27,10 +27,13 @@ export function planningOptions(kind, choice, revision, targets, force, audit) {
 }
 
 export function matchesEstimate(options, estimate) {
+  return matchesPlanningBudget(options, estimate) && estimate.audit === options.audit
+}
+
+function matchesPlanningBudget(options, estimate) {
   return (
     estimate?.kind === options.kind &&
     estimate.model === options.model &&
-    estimate.audit === options.audit &&
     !!estimate.version &&
     Number.isSafeInteger(estimate.calls) &&
     estimate.calls >= 0 &&
@@ -161,4 +164,37 @@ export function matchingPlans(rows, status, query) {
         .includes(text)
     )
   })
+}
+
+export function planReviewOptions(kind, mode, ids, version, profileVersion, choice) {
+  return {
+    kind,
+    mode,
+    ids,
+    plan_version: version,
+    profile_version: profileVersion,
+    profile_id: choice.profile_id,
+    model: choice.model,
+  }
+}
+
+export function matchesPlanReview(options, plan) {
+  return (
+    matchesPlanningBudget(options, plan) &&
+    plan.mode === options.mode &&
+    plan.total === options.ids.length &&
+    Number.isSafeInteger(plan.skipped) &&
+    plan.skipped >= 0 &&
+    plan.skipped <= plan.total &&
+    (plan.total > plan.skipped ? plan.calls > 0 : plan.calls === 0)
+  )
+}
+
+export function planReviewConsent(work, plan, group) {
+  return [
+    `《${work}》· ${planningNames[plan.kind]} · 智能审核 ${plan.total - plan.skipped} 条`,
+    `将待审规划和原文引句发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
+    '自动确认依据充分、无冲突的规划，疑难项保留待审。通过的规划会用于后续翻译，已译正文不变。',
+    `预计 ${plan.calls} 次请求，最多 ${plan.max_calls} 次。` + usageNotice(group),
+  ].join('\n')
 }

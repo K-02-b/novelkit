@@ -8,6 +8,8 @@ export const taskLabels = {
   organize: '整理',
   character: '人物分析',
   term: '术语审定',
+  'plan-review-character': '规划审核',
+  'plan-review-term': '规划审核',
 }
 
 export function taskGroups(credentials) {

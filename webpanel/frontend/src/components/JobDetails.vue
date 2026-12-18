@@ -21,6 +21,14 @@ const link = computed(() => {
       title: '查看翻译规划',
       to: { ...bookRoute(work, 'analysis'), query: { plan: kind.slice(5), task: props.item.id } },
     }
+  if (kind === 'plan-review-character' || kind === 'plan-review-term')
+    return {
+      title: '查看规划审核',
+      to: {
+        ...bookRoute(work, 'analysis'),
+        query: { plan: kind.slice('plan-review-'.length), task: props.item.id, planReview: '1' },
+      },
+    }
   if (kind === 'story-organize')
     return {
       title: '查看整理记录',

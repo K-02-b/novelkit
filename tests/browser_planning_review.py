@@ -6,7 +6,8 @@ import re
 import shutil
 import sys
 
-from browser_planning import Planner
+from browser_cover import TEXT_MODEL
+from browser_planning import Planner, PlanningModel
 from browser_webpanel import ROOT, fixture
 from playwright.sync_api import expect, sync_playwright
 
@@ -108,11 +109,102 @@ def manual(ui):
     )
 
 
+def backlog(work):
+    first = ["夏尔是领主。", "艾薇儿把不死和疾风都列为禁忌之力。"]
+    last = ["艾薇儿原来是精灵。", "不死能使亡灵在死亡后复活。"]
+    for chapter, lines in ((3, first), (4, last)):
+        (work / f"{chapter}_origin.txt").write_text("\n".join(lines), encoding="utf-8")
+    for pos, (kind, pair) in enumerate(
+        (("character", ("夏尔", "艾薇儿")), ("term", ("疾风", "不死"))), 1
+    ):
+        proposals = []
+        for i, name in enumerate(pair):
+            rule = {"start": 3, "instruction": "保留原文称谓。"}
+            if kind == "term":
+                rule["translation"] = ("Gale", "Immortality")[i]
+            quote = (first, last)[i][pos - 1]
+            proposals.append(
+                {
+                    "entity": name,
+                    "attribute": "身份",
+                    "truth": quote,
+                    "revealed_at": 3 + i,
+                    "rules": [rule],
+                    "evidence": [{"chapter": 3 + i, "paragraph": pos, "quote": quote}],
+                }
+            )
+        planning.publish(work, kind=kind, model="legacy", plans=proposals, completed={})
+
+
+class Reviewer(PlanningModel):
+    def proposal(self, body):
+        payload = json.loads(body["messages"][-1]["content"])
+        return {
+            "reviews": [
+                {"index": row["index"], "decision": "approve", "reason": "引文明确。"}
+                for row in payload["plans"]
+            ]
+        }
+
+
+def smart(ui):
+    backlog(ui.work)
+    ui.model.RequestHandlerClass = Reviewer
+    before = {r["entity"]: r for r in ui.records()}
+    page = ui.page
+    page.reload()
+    for kind, label, group, model, names in (
+        ("character", "人物分析", "text", TEXT_MODEL, ("夏尔", "艾薇儿")),
+        ("term", "术语审定", "art", "default-art", ("疾风", "不死")),
+    ):
+        ui.button("人物全局分析" if kind == "character" else "术语审定").click()
+        page.locator("summary").filter(has_text="批量审核").click()
+        ui.field("规划审核方式").select_option("smart")
+        if kind == "term":
+            for name in names:
+                page.get_by_role(
+                    "checkbox", name=re.compile("^选择规划 " + name)
+                ).check()
+        ui.choose("规划审核", group, model)
+        expect(ui.field(label + "配置组")).to_have_value(ui.groups["global"])
+        calls = len(ui.model.calls)
+        estimate = ui.post(ui.button("估算审核用量"))["estimate"]
+        assert estimate["calls"] == 1 and len(ui.model.calls) == calls
+        ui.layout("planning-smart-" + kind)
+        job = ui.post(ui.button("开始审核 2 条"))["job"]
+        assert job["kind"] == "plan-review-" + kind and model in ui.confirmations[-1]
+        (request,) = ui.model.calls[calls:]
+        assert request["model"] == model
+        payload = json.loads(request["messages"][-1]["content"])
+        assert {row["plan"]["entity"] for row in payload["plans"]} == set(names)
+        records = {r["entity"]: r for r in ui.records()}
+        assert records[LOCKED] == before[LOCKED]
+        for name, status in zip(names, ("approved", "pending")):
+            assert records[name]["status"] == status
+            assert records[name]["id"] == before[name]["id"]
+            assert records[name]["rules"] == before[name]["rules"]
+            assert records[name]["model"] == "legacy"
+            assert records[name]["review"]["model"] == model
+        expect(
+            page.locator("article.entry").filter(has_text=names[1] + " · ")
+        ).to_contain_text("需人工核对")
+
+    ui.button("逐章分析").click()
+    ui.button("任务通知").click()
+    page.get_by_role("link", name="查看规划审核").first.click()
+    expect(ui.field("规划审核方式")).to_be_visible()
+    expect(ui.button("术语审定")).to_have_attribute("aria-pressed", "true")
+    print(
+        "PASS smart review uses independent models, checks saved proposals and retains early rules for review"
+    )
+
+
 def run(page, root, base, model):
     ui = Planner(page, root, base, model)
     seed(ui.work)
     ui.open()
     manual(ui)
+    smart(ui)
     ui.check()
 
 
