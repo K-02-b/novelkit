@@ -13,6 +13,7 @@ const props = defineProps({
   mode: String,
   ids: Array,
   version: String,
+  resume: String,
   disabled: Boolean,
 })
 const emit = defineEmits(['started'])
@@ -40,6 +41,7 @@ const options = computed(() =>
     props.version,
     credentials.value?.version,
     review.choice,
+    props.resume,
   ),
 )
 watch([options, running, refreshing], () => {

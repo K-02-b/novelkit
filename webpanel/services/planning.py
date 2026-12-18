@@ -6,7 +6,15 @@ import json
 import sys
 from contextlib import closing
 
-from novelkit import config, llm, planning, planning_agent, planning_review, storage
+from novelkit import (
+    config,
+    llm,
+    planning,
+    planning_agent,
+    planning_history,
+    planning_review,
+    storage,
+)
 
 from . import jobs, observer
 
@@ -15,13 +23,19 @@ _LABELS = {"character": "人物全局分析", "term": "术语审定"}
 
 def request(work, body):
     action = body.get("action")
+    if action == "review-history":
+        return planning_history.history(work, body)
+    if action == "review-undo":
+        return planning_history.undo(work, body)
     if action == "batch":
         return planning_review.batch(work, body)
     review = action in ("review-estimate", "review-start")
     if not review and action not in ("estimate", "start"):
         return planning.update(work, body)
     fields = (
-        ("ids", "mode", "plan_version") if review else ("targets", "audit", "force")
+        ("ids", "mode", "plan_version", "resume")
+        if review
+        else ("targets", "audit", "force")
     )
     if set(body) - {
         "action",

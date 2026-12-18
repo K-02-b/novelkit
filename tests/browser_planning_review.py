@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 
+from browser_continuity import wait_for_job
 from browser_cover import TEXT_MODEL
 from browser_planning import Planner, PlanningModel
 from browser_webpanel import ROOT, fixture
@@ -258,9 +259,107 @@ def full(ui):
             expect(
                 record.get_by_text("保留原文称谓。", exact=False).first
             ).to_be_visible()
+            expect(
+                record.get_by_text("涉及提前用词", exact=False).first
+            ).to_be_visible()
             ui.layout("planning-revised")
     print(
         "PASS full review checks earlier text, confirms an early name and revises character rules with history"
+    )
+
+
+def review_request(ui, title):
+    # Opening the history or following progress can send concurrent POSTs.
+    with ui.page.expect_response(
+        lambda r: (
+            r.url == ui.api + "/planning"
+            and r.request.method == "POST"
+            and r.request.post_data_json["action"] != "review-history"
+        )
+    ) as event:
+        ui.button(title).click()
+    response = event.value
+    assert response.ok, response.text()
+    return response.json()
+
+
+def undo(ui):
+    page = ui.page
+    page.reload()
+    page.locator("summary").filter(has_text="批量审核").click()
+    page.locator("summary").filter(has_text="审核记录").click()
+    batches = ui.field("规划审核批次")
+    history = page.locator("details.review-history")
+    expect(history).to_contain_text("修正后确认 1 条")
+    ui.button("查看审核理由").click()
+    expect(history).to_contain_text("按揭露章节区分身份指令。")
+    ui.layout("planning-history")
+    restored = review_request(ui, "撤销整批")["items"]
+    person = next(r for r in restored if r["entity"] == "艾薇儿")
+    assert person["status"] == "pending" and person["review"]["mode"] == "smart"
+    assert "提前用词" in person["review"]["reason"]
+    assert person["rules"][0]["instruction"] == "保留原文称谓。"
+    expect(history.get_by_text("已撤销", exact=True)).to_be_visible()
+    old = batches.locator("option").filter(has_text="手动批量 · 21 条")
+    batches.select_option(old.get_attribute("value"))
+    restored = review_request(ui, "撤销整批")["items"]
+    guards = [r for r in restored if r["entity"].startswith("雾港守卫")]
+    assert len(guards) == 21 and all(r["status"] == "pending" for r in guards)
+    assert next(r for r in restored if r["entity"] == "不死")["status"] == "approved"
+    print(
+        "PASS history shows reasons; undo restores prior review and rules and rolls back only the selected manual batch"
+    )
+
+
+class Interrupted(Reviewer):
+    def proposal(self, body):
+        votes = super().proposal(body)
+        if len(votes["reviews"]) == 1:
+            return {"reviews": []}
+        votes["reviews"][0].update(decision="pending", reason="同名守卫，需核对。")
+        return votes
+
+
+def resume(ui):
+    page = ui.page
+    ui.model.RequestHandlerClass = Interrupted
+    ui.field("规划审核方式").select_option("smart")
+    for n in range(1, 5):
+        page.get_by_role(
+            "checkbox", name=re.compile(f"^选择规划 雾港守卫0{n} ")
+        ).check()
+    estimate = review_request(ui, "估算审核用量")["estimate"]
+    assert estimate["calls"] == 2
+    calls = len(ui.model.calls)
+    job = review_request(ui, "开始审核 4 条")["job"]
+    assert wait_for_job(page, ui.base, job)["state"] == "failed"
+    first, failed = ui.model.calls[calls:]
+    assert len(json.loads(first["messages"][-1]["content"])["plans"]) == 3
+    page.reload()
+    page.locator("summary").filter(has_text="批量审核").click()
+    page.locator("summary").filter(has_text="审核记录").click()
+    history = page.locator("details.review-history")
+    expect(history).to_contain_text("已处理 3 / 4 条")
+    expect(history).to_contain_text("需人工 1 条")
+    ui.button("继续审核").click()
+    ui.model.RequestHandlerClass = Reviewer
+    estimate = review_request(ui, "估算审核用量")["estimate"]
+    assert estimate["calls"] == estimate["total"] == 1
+    ui.layout("planning-resume")
+    ui.job(review_request(ui, "开始审核 1 条"))
+    (retry,) = ui.model.calls[calls + 2 :]
+    assert retry["messages"] == failed["messages"]
+    expect(history).to_contain_text("已处理 4 / 4 条")
+    rows = {r["entity"]: r for r in ui.records()}
+    assert rows["雾港守卫01"]["review"]["reason"] == "同名守卫，需核对。"
+    assert rows["雾港守卫04"]["status"] == "approved"
+    assert rows["雾港守卫05"]["status"] == "pending"
+    restored = review_request(ui, "撤销整批")["items"]
+    for row in restored:
+        if row["entity"].startswith("雾港守卫"):
+            assert row["status"] == "pending" and not row["review"]
+    print(
+        "PASS resume after reload retries only the failed item and original + resumed decisions undo together"
     )
 
 
@@ -271,6 +370,8 @@ def run(page, root, base, model):
     manual(ui)
     smart(ui)
     full(ui)
+    undo(ui)
+    resume(ui)
     ui.check()
 
 

@@ -13,6 +13,7 @@ from . import (
     planning_agent,
     planning_audit,
     planning_full_review,
+    planning_history,
     storage,
     term_planning,
 )
@@ -84,6 +85,7 @@ def batch(work, body):
             approved = planning._approved(work, db, kind, catalog)
             reasons = _blocked(work, rows, approved, catalog)
             reasons.update(_competing(r for r in rows if r["id"] not in reasons))
+        run_id = planning_history.begin(db, kind, "manual", "", rows, reasons)
         for row in rows:
             key = row["id"]
             if key in reasons:
@@ -97,6 +99,13 @@ def batch(work, body):
                 model=model,
                 manual=True,
                 status="approved" if decision == "approve" else "rejected",
+            )
+            planning_history.record(
+                db,
+                run_id,
+                key,
+                decision,
+                "手动批量确认" if decision == "approve" else "手动批量忽略",
             )
         changed = len(rows) - len(reasons)
         if changed:
@@ -125,6 +134,9 @@ class Review:
     catalog: dict
     reserved: dict
     estimate: dict
+    rows: list[dict]
+    skipped: dict
+    run_id: str | None
 
     def verify(self, db):
         if self.version != planning._version(db):
@@ -139,11 +151,13 @@ class Review:
 
 
 @storage.locked()
-def plan(work, *, kind, ids, mode, plan_version, selection):
+def plan(work, *, kind, ids, mode, plan_version, selection, resume=None):
     if mode not in ("smart", "full"):
         raise planning.Error("请选择有效的审核模式")
     with planning._database(work) as db:
         rows = _selected(db, kind, ids, plan_version)
+        if resume is not None:
+            planning_history.check_resume(db, kind, mode, resume, ids)
         full = mode == "full"
         stamp = planning_agent._stamp(work, kind, include_glossary=full)
         catalog = term_planning.catalog(work) if kind == "term" else {}
@@ -172,6 +186,7 @@ def plan(work, *, kind, ids, mode, plan_version, selection):
             "model": selection["model"],
             "mode": mode,
             "total": len(rows),
+            "resume": resume,
             "skipped": len(skipped),
             "skip_reasons": [
                 {"reason": reason, "count": count}
@@ -205,6 +220,9 @@ def plan(work, *, kind, ids, mode, plan_version, selection):
             catalog,
             reserved,
             estimate,
+            rows,
+            skipped,
+            resume,
         )
 
 
@@ -278,6 +296,9 @@ def _commit(task, rows, verdicts):
                 status=status,
                 review=review,
             )
+            planning_history.record(
+                db, task.run_id, key, decision, review["reason"], task.model
+            )
         planning._touch(db)
         task.version = planning._version(db)
     return counts
@@ -286,6 +307,15 @@ def _commit(task, rows, verdicts):
 def run(task, client):
     counts = Counter()
     total = len(task.pending)
+    if not total:
+        return counts
+    with storage.locked(), planning._database(task.work, write=True) as db:
+        task.verify(db)
+        task.run_id = planning_history.begin(
+            db, task.kind, task.mode, task.model, task.rows, task.skipped, task.run_id
+        )
+        planning._touch(db)
+        task.version = planning._version(db)
     # Build the book index once, in the worker. Estimates never run searches.
     index = None
     if task.mode == "full" and total:

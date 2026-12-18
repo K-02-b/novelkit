@@ -10,6 +10,8 @@ import {
   matchesPlanReview,
   planReviewConsent,
   planReviewOptions,
+  planReviewStats,
+  resumableReview,
   names,
   newRule,
   nextRule,
@@ -321,4 +323,48 @@ test('fully automated review discloses lookup scope, changes, protections and re
     const smart = planReviewConsent('甲', { ...estimate, mode: 'smart' }, group)
     assert.doesNotMatch(smart, /任意章节|修正规则|忽略/)
   }
+})
+
+test('review history separates revised rules, pending decisions, skips and unfinished plans', () => {
+  const run = {
+    id: 'old-run',
+    mode: 'full',
+    total: 18,
+    processed: 15,
+    remaining: ['p1', 'p2', 'p3'],
+    counts: { approve: 1, revise: 2, reject: 3, pending: 4, skipped: 5 },
+  }
+  assert.equal(planReviewStats(run), '确认 1 条 · 修正后确认 2 条 · 忽略 3 条 · 需人工 4 条 · 跳过 5 条')
+  assert.equal(resumableReview(run), true)
+  for (const change of [{ mode: 'manual' }, { undone: true }, { remaining: [] }, { processed: 18 }])
+    assert.equal(resumableReview({ ...run, ...change }), false)
+  const review = planReviewOptions(
+    'character',
+    run.mode,
+    run.remaining,
+    'current',
+    'new-profile-version',
+    { profile_id: 'new', model: 'another' },
+    run.id,
+  )
+  assert.deepEqual(review.ids, ['p1', 'p2', 'p3'])
+  assert.equal(review.resume, 'old-run')
+  const estimate = {
+    kind: 'character',
+    mode: 'full',
+    resume: run.id,
+    total: 3,
+    skipped: 0,
+    calls: 1,
+    max_calls: 7,
+    model: 'another',
+    version: 'estimated',
+  }
+  assert.equal(matchesPlanReview(review, estimate), true)
+  for (const resume of [undefined, null, 'other'])
+    assert.equal(matchesPlanReview(review, { ...estimate, resume }), false)
+  assert.match(
+    planReviewConsent('甲', estimate, { name: '新组', recipient: 'example.test' }),
+    /仅继续本批未处理/,
+  )
 })

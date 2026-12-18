@@ -95,6 +95,11 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
         <div v-for="(old, i) of item.history" :key="i" class="stack tight pair">
           <small>{{ old.at }} · {{ statusLabels[old.status] }}</small>
           <span>{{ old.attribute }} · {{ old.truth }}</span>
+          <small v-if="old.review?.reason">
+            {{ planReviewDecisions[old.review.decision] || '审核理由' }}
+            <template v-if="old.review.model"> · {{ old.review.model }}</template>
+            · {{ old.review.reason }}
+          </small>
           <small v-for="(rule, k) of old.rules" :key="k">{{
             [ruleRange(rule), rule.translation, rule.viewpoint, rule.scene, rule.instruction]
               .filter(Boolean)

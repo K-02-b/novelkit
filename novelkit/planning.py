@@ -419,7 +419,16 @@ def _signature(kind, data):
 
 
 def _write(
-    db, key, kind, data, *, model="", manual=False, review=None, status="pending"
+    db,
+    key,
+    kind,
+    data,
+    *,
+    model="",
+    manual=False,
+    review=None,
+    status="pending",
+    at=None,
 ):
     db.execute(
         """INSERT INTO plans VALUES (?,?,?,?,?,?,?,?,?)
@@ -435,7 +444,7 @@ def _write(
             model,
             int(manual),
             _json(review) if review else None,
-            datetime.now().isoformat(timespec="seconds"),
+            at or datetime.now().isoformat(timespec="seconds"),
         ),
     )
 

@@ -48,6 +48,7 @@ export function planningConsent(work, plan, group, audit) {
     '相关人物卡、已确认记忆、待审线索、原文片段' + (term ? '及相关术语库译名和冲突记录' : '')
   return [
     `《${work}》· ${planningNames[plan.kind]}`,
+    ...(plan.resume ? ['仅继续本批未处理的规划，已审核或留给人工的条目不再发送。'] : []),
     `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。允许模型按需查阅本书任意章节和相关记忆。`,
     `基础请求 ${plan.calls} 次，含查证、复核及重试最多 ${plan.max_calls} 次。` + usageNotice(group),
     audit
@@ -166,12 +167,13 @@ export function matchingPlans(rows, status, query) {
   })
 }
 
-export function planReviewOptions(kind, mode, ids, version, profileVersion, choice) {
+export function planReviewOptions(kind, mode, ids, version, profileVersion, choice, resume) {
   return {
     kind,
     mode,
     ids,
     plan_version: version,
+    ...(resume && { resume }),
     profile_version: profileVersion,
     profile_id: choice.profile_id,
     model: choice.model,
@@ -182,6 +184,7 @@ export function matchesPlanReview(options, plan) {
   return (
     matchesPlanningBudget(options, plan) &&
     plan.mode === options.mode &&
+    (plan.resume ?? null) === (options.resume ?? null) &&
     plan.total === options.ids.length &&
     Number.isSafeInteger(plan.skipped) &&
     plan.skipped >= 0 &&
@@ -204,6 +207,7 @@ export function planReviewConsent(work, plan, group) {
     : '待审规划和原文引句'
   return [
     `《${work}》· ${planningNames[plan.kind]} · ${full ? '全自动' : '智能'}审核 ${plan.total - plan.skipped} 条`,
+    ...(plan.resume ? ['仅继续本批未处理的规划，已审核或留给人工的条目不再发送。'] : []),
     `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
     full
       ? '允许模型按需检索本书任意章节及记忆树，自行判断提前用词和剧透风险。可自动确认、修正规则后确认或忽略。保留人工锁和原文校验，误判风险较高。'
@@ -211,4 +215,31 @@ export function planReviewConsent(work, plan, group) {
     '通过的规划会用于后续翻译，已译正文不变。',
     `预计 ${plan.calls} 次请求，最多 ${plan.max_calls} 次。` + usageNotice(group),
   ].join('\n')
+}
+
+export const planModes = { manual: '手动批量', smart: '智能审核', full: '全自动审核' }
+export const planDecisions = {
+  approve: '确认',
+  revise: '修正后确认',
+  reject: '忽略',
+  pending: '需人工',
+  skipped: '跳过',
+}
+
+export function planReviewStats(run) {
+  return Object.entries(planDecisions)
+    .filter(([key]) => run.counts[key] > 0)
+    .map(([key, label]) => `${label} ${run.counts[key]} 条`)
+    .join(' · ')
+}
+
+export function resumableReview(run) {
+  return (
+    !!run &&
+    !run.undone &&
+    ['smart', 'full'].includes(run.mode) &&
+    Array.isArray(run.remaining) &&
+    run.remaining.length > 0 &&
+    run.processed < run.total
+  )
 }
