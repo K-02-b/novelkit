@@ -1,10 +1,17 @@
 import { test } from 'node:test'
+import { nextTick, ref } from 'vue'
+import { usePlanSelection } from '../src/usePlanSelection.js'
 import assert from 'node:assert/strict'
 import { analysisChoice, rememberAnalysis, renameLocalBook } from '../src/book.js'
 import {
   editPlan,
   matchingPlans,
   matchesEstimate,
+  matchesPlanReview,
+  planReviewConsent,
+  planReviewOptions,
+  planReviewStats,
+  resumableReview,
   names,
   newRule,
   nextRule,
@@ -22,7 +29,7 @@ test('planning saves only the group and model, independent of extraction and rev
     removeItem: (key) => data.delete(key),
   }
   t.after(() => delete globalThis.localStorage)
-  const stages = ['character', 'term', 'analysis', 'review']
+  const stages = ['character', 'term', 'analysis', 'review', 'plan-review-character', 'plan-review-term']
   for (const kind of stages)
     rememberAnalysis(
       '甲',
@@ -166,4 +173,198 @@ test('open attributes and instructions survive editing without server-owned meta
   assert.deepEqual(matchingPlans([item], '', '双数'), [item])
   assert.equal(ruleRange(rule), '简介 至 第 8 章第 2 段')
   assert.equal(ruleRange(nextRule({ ...rule, end_paragraph: null })), '第 9 章起')
+})
+
+test('batch selection is limited to matching pending plans across pages and expires with its input', async () => {
+  const records = ref(
+    Array.from({ length: 43 }, (_, index) => ({
+      id: String(index),
+      entity: index < 41 ? '夏尔' : '艾薇儿',
+      status: index === 0 ? 'approved' : index === 1 ? 'rejected' : 'pending',
+      rules: [],
+    })),
+  )
+  const {
+    status,
+    query,
+    offset,
+    pageSize,
+    open,
+    pending,
+    selected,
+    ids,
+    checked,
+    togglePage,
+    toggleAll,
+  } = usePlanSelection(records)
+  open.value = true
+  status.value = ''
+  await nextTick()
+  togglePage(true)
+  assert.equal(ids.value.length, 18)
+  assert.equal(checked.value, 18)
+  offset.value = pageSize
+  togglePage(true)
+  assert.equal(ids.value.length, 38)
+  offset.value = 0
+  togglePage(false)
+  assert.equal(ids.value.length, 20)
+  toggleAll()
+  assert.deepEqual(
+    ids.value,
+    records.value.slice(2).map((r) => r.id),
+  )
+  query.value = '夏'
+  await nextTick()
+  assert.equal(selected.value.size, 0)
+  assert.equal(pending.value.length, 39)
+  toggleAll()
+  assert.equal(ids.value.length, 39)
+  toggleAll()
+  assert.equal(ids.value.length, 0)
+  for (const change of [
+    () => (status.value = 'pending'),
+    () => (records.value = records.value.slice(2)),
+    () => (open.value = false),
+  ]) {
+    togglePage(true)
+    assert.ok(ids.value.length)
+    change()
+    await nextTick()
+    assert.equal(ids.value.length, 0)
+  }
+})
+
+test('review of existing plans binds explicit IDs, model, mode and limits to consent', () => {
+  const options = planReviewOptions('term', 'smart', ['a', 'b'], 'rev', 'snapshot', {
+    profile_id: 'p',
+    model: 'reviewer',
+    api_key: 'secret',
+  })
+  assert.deepEqual(options, {
+    kind: 'term',
+    mode: 'smart',
+    ids: ['a', 'b'],
+    plan_version: 'rev',
+    profile_version: 'snapshot',
+    profile_id: 'p',
+    model: 'reviewer',
+  })
+  const estimate = {
+    kind: 'term',
+    mode: 'smart',
+    model: 'reviewer',
+    total: 2,
+    skipped: 1,
+    calls: 1,
+    max_calls: 1,
+    version: 'estimate',
+  }
+  assert.equal(matchesPlanReview(options, estimate), true)
+  assert.equal(matchesPlanReview(options, { ...estimate, skipped: 2, calls: 0, max_calls: 0 }), true)
+  for (const override of [
+    { model: 'other' },
+    { kind: 'character' },
+    { mode: 'full' },
+    { version: '' },
+    { total: 3 },
+    { skipped: -1 },
+    { skipped: 3 },
+    { calls: 0 },
+    { max_calls: 0 },
+  ]) {
+    assert.equal(matchesPlanReview(options, { ...estimate, ...override }), false)
+  }
+  const consent = planReviewConsent('甲', estimate, {
+    name: '组',
+    recipient: 'example.test',
+    protocol: 'codex',
+  })
+  for (const detail of [
+    '甲',
+    '术语审定',
+    '智能审核 1 条',
+    'reviewer',
+    'example.test',
+    '原文引句',
+    '最多 1 次',
+    'Codex',
+  ])
+    assert.ok(consent.includes(detail))
+})
+
+test('fully automated review discloses lookup scope, changes, protections and request ceiling', () => {
+  for (const kind of ['character', 'term']) {
+    const estimate = {
+      kind,
+      mode: 'full',
+      model: 'agent',
+      total: 3,
+      skipped: 1,
+      version: 's',
+      calls: 1,
+      max_calls: 7,
+    }
+    const group = { name: '组', recipient: 'example.test' }
+    const consent = planReviewConsent('甲', estimate, group)
+    for (const detail of [
+      '全自动审核 2 条',
+      '术语库',
+      '任意章节',
+      '记忆树',
+      '修正规则',
+      '忽略',
+      '剧透',
+      '人工锁',
+      '原文校验',
+      '最多 7 次',
+    ])
+      assert.ok(consent.includes(detail))
+    const smart = planReviewConsent('甲', { ...estimate, mode: 'smart' }, group)
+    assert.doesNotMatch(smart, /任意章节|修正规则|忽略/)
+  }
+})
+
+test('review history separates revised rules, pending decisions, skips and unfinished plans', () => {
+  const run = {
+    id: 'old-run',
+    mode: 'full',
+    total: 18,
+    processed: 15,
+    remaining: ['p1', 'p2', 'p3'],
+    counts: { approve: 1, revise: 2, reject: 3, pending: 4, skipped: 5 },
+  }
+  assert.equal(planReviewStats(run), '确认 1 条 · 修正后确认 2 条 · 忽略 3 条 · 需人工 4 条 · 跳过 5 条')
+  assert.equal(resumableReview(run), true)
+  for (const change of [{ mode: 'manual' }, { undone: true }, { remaining: [] }, { processed: 18 }])
+    assert.equal(resumableReview({ ...run, ...change }), false)
+  const review = planReviewOptions(
+    'character',
+    run.mode,
+    run.remaining,
+    'current',
+    'new-profile-version',
+    { profile_id: 'new', model: 'another' },
+    run.id,
+  )
+  assert.deepEqual(review.ids, ['p1', 'p2', 'p3'])
+  assert.equal(review.resume, 'old-run')
+  const estimate = {
+    kind: 'character',
+    mode: 'full',
+    resume: run.id,
+    total: 3,
+    skipped: 0,
+    calls: 1,
+    max_calls: 7,
+    model: 'another',
+    version: 'estimated',
+  }
+  assert.equal(matchesPlanReview(review, estimate), true)
+  for (const resume of [undefined, null, 'other'])
+    assert.equal(matchesPlanReview(review, { ...estimate, resume }), false)
+  assert.match(
+    planReviewConsent('甲', estimate, { name: '新组', recipient: 'example.test' }),
+    /仅继续本批未处理/,
+  )
 })

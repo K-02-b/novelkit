@@ -1,9 +1,9 @@
 <script setup>
 import { chapterTitle } from '../book'
-import { ruleRange } from '../planning'
+import { planReviewDecisions, ruleRange } from '../planning'
 import PlanLexicon from './PlanLexicon.vue'
 
-defineProps({ item: Object, busy: Boolean })
+defineProps({ item: Object, busy: Boolean, batch: Boolean })
 defineEmits(['edit', 'change', 'jump'])
 const statusLabels = { pending: '待审核', approved: '已确认', rejected: '已忽略' }
 </script>
@@ -11,7 +11,9 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
 <template>
   <article class="entry stack">
     <div class="row wrap between tight">
-      <strong>{{ item.entity }} · {{ item.attribute }}</strong>
+      <div class="row tight">
+        <slot /><strong>{{ item.entity }} · {{ item.attribute }}</strong>
+      </div>
       <small v-if="item.status === 'approved' && (item.stale || item.blocked)" class="warn"
         >已暂停</small
       >
@@ -36,7 +38,9 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
     <small v-if="item.reason">{{ item.reason }}</small>
     <small v-if="item.manual || item.model">{{ item.manual ? '人工维护' : item.model }}</small>
     <small v-if="item.review" :class="{ warn: item.review.decision === 'pending' }">
-      {{ item.review.decision === 'approve' ? 'AI 已确认' : '需人工核对' }} · {{ item.review.reason }}
+      {{ planReviewDecisions[item.review.decision] || '需人工核对' }}
+      <template v-if="item.review.model"> · {{ item.review.model }}</template>
+      · {{ item.review.reason }}
     </small>
     <p v-if="item.stale" class="warn">依据有变，已暂停使用。请编辑核对。</p>
     <p v-if="item.blocked" class="warn">{{ item.blocked }}</p>
@@ -54,6 +58,7 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
       <summary>原文依据 · {{ item.evidence.length }} 处</summary>
       <div class="stack tight">
         <div class="pair" v-for="(ref, i) in item.evidence" :key="i">
+          <small v-if="item.review?.evidence?.includes(i)" class="accent">审核引用</small>
           <p>{{ ref.quote }}</p>
           <button
             class="inline"
@@ -90,6 +95,11 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
         <div v-for="(old, i) of item.history" :key="i" class="stack tight pair">
           <small>{{ old.at }} · {{ statusLabels[old.status] }}</small>
           <span>{{ old.attribute }} · {{ old.truth }}</span>
+          <small v-if="old.review?.reason">
+            {{ planReviewDecisions[old.review.decision] || '审核理由' }}
+            <template v-if="old.review.model"> · {{ old.review.model }}</template>
+            · {{ old.review.reason }}
+          </small>
           <small v-for="(rule, k) of old.rules" :key="k">{{
             [ruleRange(rule), rule.translation, rule.viewpoint, rule.scene, rule.instruction]
               .filter(Boolean)
@@ -98,7 +108,7 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
         </div>
       </div>
     </details>
-    <div class="row wrap tight">
+    <div v-if="!batch" class="row wrap tight">
       <button
         class="small primary"
         v-if="item.status === 'pending'"
