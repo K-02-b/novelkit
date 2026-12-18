@@ -361,7 +361,8 @@ def _model_catalog(client, api_key):
 def _subscription_catalog(protocol, model=None):
     """Discover or verify with the local CLI, outside the configuration lock."""
     try:
-        catalog = profiles.catalog_info(subscriptions.catalog(protocol), "")
+        options = {"model": model} if protocol == "agy" and model else {}
+        catalog = profiles.catalog_info(subscriptions.catalog(protocol, **options), "")
     except subscriptions.Error as exc:
         return {"ok": False, "error": str(exc)}
     except Exception:  # noqa: BLE001 — CLI diagnostics can contain private details

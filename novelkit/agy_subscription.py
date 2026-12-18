@@ -85,26 +85,48 @@ def _objects(output):
             yield value
 
 
-def _check(workspace):
+def _check(workspace, model):
     _command(workspace, "login", "--status", failure=_LOGIN)
+    if model is None:  # Discovery must still work when a different pool is exhausted.
+        return
+    family = validate_model(model).lower().partition("-")[0]
+    pool = {"gemini": "gemini", "claude": "3p", "gpt": "3p"}.get(family)
+    if not pool or "-" not in model:
+        raise Error("无法确认该模型对应的 agy 订阅额度，已停止。")
     raw = _command(workspace, "usage", "--json", failure=_USAGE)
     result = next(
         (item for item in _objects(raw) if item.get("status") == "SUCCESS"), None
     )
     try:
-        quotas = set()
+        # 1.5 exposes Gemini buckets. 1.6 adds a separate shared Claude/GPT
+        # pool. Never borrow a missing window from another group or pool.
+        expected = {f"{pool}-5h", f"{pool}-weekly"}
+        found = False
         for group in result["command"]["data"]["groups"]:
+            seen = set()
             for bucket in group.get("buckets", []):
                 name = bucket.get("id")
-                if name not in ("gemini-5h", "gemini-weekly"):
+                if name not in expected:
                     continue
+                if name in seen or found:
+                    raise Error(_USAGE)
+                seen.add(name)
+                disabled = bucket.get("disabled", False)
+                if disabled is True and name == f"{pool}-5h":
+                    continue
+                if disabled is not False:
+                    raise Error(_USAGE)
                 left = bucket["remaining_fraction"]
                 if type(left) not in (int, float) or not 0 <= left <= 1:
                     raise Error(_USAGE)
                 if not left:
-                    raise Error("agy 订阅额度已用完，请等待刷新。不会使用额外积分。")
-                quotas.add(name)
-        if len(quotas) != 2:
+                    label = "Gemini" if pool == "gemini" else "Claude/GPT"
+                    raise Error(f"agy {label} 订阅额度已用完，请等待刷新。不会使用额外积分。")
+            if seen:
+                if seen != expected:
+                    raise Error(_USAGE)
+                found = True
+        if not found:
             raise Error(_USAGE)
     except (AttributeError, KeyError, TypeError):
         raise Error(_USAGE) from None
@@ -147,15 +169,18 @@ def _models(raw):
     return [{"id": m, "text_input": True, "text_output": True} for m in seen]
 
 
-def catalog():
+def catalog(*, model=None):
     with tempfile.TemporaryDirectory(prefix="novelkit-agy-") as workspace:
-        _check(workspace)
-        return _models(_command(workspace, "models"))
+        _check(workspace, model)
+        rows = _models(_command(workspace, "models"))
+        if model is not None and not any(row["id"] == model for row in rows):
+            raise Error("当前模型不在 agy 模型列表中，请检查模型 ID。")
+        return rows
 
 
 def run_prompt(*, model, prompt, timeout, workspace, image):
     validate_model(model)
-    _check(workspace)
+    _check(workspace, model)
     payload = json.dumps(
         {"event": "user", "message": {"content": prompt}}, ensure_ascii=False
     )

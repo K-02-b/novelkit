@@ -29,6 +29,21 @@ _USAGE = {
     },
 }
 _DATA = {"event": "result", "result": {"status": "SUCCESS", "response": "答复"}}
+_CLAUDE = "claude-opus-5-5-high"
+
+
+def split_usage(weekly=1, short=1):
+    groups = [
+        {"name": "Gemini Models", "buckets": [
+            {"id": "gemini-weekly", "remaining_fraction": 0},
+            {"id": "gemini-5h", "remaining_fraction": 1, "disabled": True},
+        ]},
+        {"name": "Claude and GPT models", "buckets": [
+            {"id": "3p-weekly", "remaining_fraction": weekly},
+            {"id": "3p-5h", "remaining_fraction": short},
+        ]},
+    ]
+    return {"status": "SUCCESS", "command": {"data": {"groups": groups}}}
 
 
 class AgYCalls(unittest.TestCase):
@@ -171,10 +186,56 @@ class AgYCalls(unittest.TestCase):
                 ) as command,
             ):
                 with self.assertRaisesRegex(subscriptions.Error, "额度"):
-                    agy.complete(model="m", prompt="secret", timeout=1)
+                    agy.complete(model="gemini-test", prompt="secret", timeout=1)
                 self.assertEqual(command.call_count, 2)
         with patch.object(agy, "_command", side_effect=["", "{}"]):
-            self.assertRaises(subscriptions.Error, agy.catalog)
+            self.assertRaises(subscriptions.Error, agy.catalog, model=_CLAUDE)
+
+    def test_split_limits_checked_for_every_prompt_and_verification(self):
+        usage = json.dumps(split_usage())
+        for model in (_CLAUDE, "gpt-5.4"):
+            with patch.object(agy, "_command", side_effect=[
+                "", usage, json.dumps(_DATA), "", json.dumps(split_usage(short=0)),
+            ]) as command:
+                self.assertEqual(agy.complete(model=model, prompt="提名", timeout=1), "答复")
+                self.assertEqual(command.call_args.args[2], model)
+                with self.assertRaisesRegex(subscriptions.Error, "Claude/GPT.*用完"):
+                    agy.complete(model=model, prompt="翻译", timeout=1)
+                self.assertEqual(command.call_count, 5)
+        with patch.object(agy, "_command", side_effect=["", usage, _CLAUDE]):
+            self.assertEqual(subscriptions.catalog("agy", model=_CLAUDE)[0]["id"], _CLAUDE)
+        with patch.object(agy, "_command", side_effect=["", usage, "claude-other"]):
+            with self.assertRaisesRegex(subscriptions.Error, "不在"):
+                agy.catalog(model=_CLAUDE)
+        with patch.object(agy, "_command", side_effect=["", usage]):
+            with self.assertRaisesRegex(subscriptions.Error, "Gemini.*用完"):
+                agy.catalog(model="gemini-test")
+
+    def test_quota_groups_must_be_complete_and_unambiguous(self):
+        split = split_usage()
+        groups = split["command"]["data"]["groups"]
+        groups.append({"buckets": [groups[1]["buckets"].pop()]})
+        duplicate = split_usage()
+        duplicate["command"]["data"]["groups"].append(duplicate["command"]["data"]["groups"][1])
+        for usage in (_USAGE, split, duplicate, split_usage(weekly=0), split_usage(short=True)):
+            with patch.object(agy, "_command", side_effect=["", json.dumps(usage)]) as command:
+                with self.assertRaisesRegex(subscriptions.Error, "额度"):
+                    agy.complete(model=_CLAUDE, prompt="翻译", timeout=1)
+                self.assertEqual(command.call_count, 2)
+        with patch.object(agy, "_command", return_value="") as command:
+            with self.assertRaisesRegex(subscriptions.Error, "额度"):
+                agy.complete(model="unknown-family", prompt="test", timeout=1)
+            self.assertEqual(command.call_count, 1)
+
+    def test_explicitly_disabled_short_window_still_requires_weekly_quota(self):
+        usage = split_usage(weekly=0)
+        buckets = usage["command"]["data"]["groups"][0]["buckets"]
+        buckets[0]["remaining_fraction"] = 0.1
+        with patch.object(agy, "_command", side_effect=["", json.dumps(usage), json.dumps(_DATA)]):
+            self.assertEqual(agy.complete(model="gemini-test", prompt="test", timeout=1), "答复")
+        buckets[0]["disabled"] = True
+        with patch.object(agy, "_command", side_effect=["", json.dumps(usage)]):
+            self.assertRaises(subscriptions.Error, agy.catalog, model="gemini-test")
 
     def test_provider_override_corrupt_settings_and_relative_executable(self):
         settings = self.home / ".gemini/antigravity-cli/settings.json"
@@ -205,7 +266,6 @@ class AgYCalls(unittest.TestCase):
             "_command",
             side_effect=[
                 "",
-                json.dumps(_USAGE),
                 "Fetching available models...\n\x1b[92m✓ Gemini (gemini-4-hydrogen-low)\x1b[0m\ngemini-4-hydrogen-low\nclaude-test\n",
             ],
         ):
@@ -228,7 +288,7 @@ class AgYCalls(unittest.TestCase):
                 with self.assertRaises(subscriptions.Error) as error:
                     llm.call_chat(
                         llm.create_client(),
-                        model="test",
+                        model="gemini-test",
                         messages=[{"role": "user", "content": "private"}],
                     )
                 self.assertNotIn("private", str(error.exception))
@@ -240,6 +300,42 @@ class AgYCalls(unittest.TestCase):
             self.assertRaisesRegex(subscriptions.Error, "超时"),
         ):
             agy.catalog()
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_rag_proposal_and_translation_each_check_claude_quota(self):
+        self.exe.write_text(
+            f"#!{sys.executable}\n"
+            + f"usage = {json.dumps(split_usage())!r}\n"
+            + r'''
+import json, sys
+from pathlib import Path
+assert json.loads(sys.argv[2])["useG1Credits"] is False
+command = sys.argv[3]
+log = Path.home() / "calls"
+with log.open("a") as calls:
+    print(command, file=calls)
+if command == "usage":
+    print(usage)
+elif command == "--model":
+    assert sys.argv[4] == "claude-opus-5-5-high"
+    assert "风" in json.loads(sys.stdin.readline())["message"]["content"]
+    reply = {"terms": []} if log.read_text().count("--model") == 1 else {"translated_content": "The wind rose."}
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": json.dumps(reply)}}))
+''',
+            encoding="utf-8",
+        )
+        book = self.home / "book"
+        book.mkdir()
+        (book / "4_origin.txt").write_text("风起了。", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "scripts/translate.py", "--dir", str(book), "--chapter", "4",
+             "--rag", "--rag-scope", "all", "--zh", "--retries", "0"],
+            env={**os.environ, "API_MODEL": _CLAUDE},
+            cwd=Path(__file__).resolve().parents[1], timeout=20, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["login", "usage", "--model"] * 2)
+        self.assertIn("The wind rose.", (book / "4_translated.txt").read_text(encoding="utf-8"))
 
     @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
     def test_translation_cli_uses_subscription_only(self):

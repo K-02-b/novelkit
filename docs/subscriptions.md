@@ -45,7 +45,7 @@ CODEX_HOME=/home/novelkit/.codex
 
 **Codex 可能消耗额外 Credits。** 请先在 ChatGPT 账号中核对套餐、可用 Credits 和额外用量设置。每次生成前，NovelKit 会检查 CLI 返回的用量限制。如果明确报告常规用量不可用、已达到额度或支出上限，就会停止。若 CLI 不支持查询或未提供完整数据，任务仍可能继续。NovelKit 不主动申请用 Credits 重置额度，实际扣费取决于账号设置和服务规则，无法保证零额外费用。
 
-**agy 需要核实两项额度。** 获取模型列表和生成前都会检查 `agy usage --json` 中五小时（`gemini-5h`）与每周（`gemini-weekly`）的剩余额度。任一项缺失、无法识别或已耗尽都会停止。NovelKit 在调用 agy 时禁用额外积分。若提示检测到其他计费配置，请检查 `~/.gemini/antigravity-cli/settings.json` 的 `modelProvider` 和 `gcp` 设置，用官方 CLI 切回个人订阅。
+**agy 按模型检查订阅额度。** 获取模型列表只需登录。验证连接和每次生成前会检查 `agy usage --json`。Gemini 使用 `gemini-5h` 和 `gemini-weekly`，Claude 与 GPT 共用 `3p-5h` 和 `3p-weekly`。仅当 CLI 明确停用五小时限制时，才只检查周额度。模型分组不明、额度缺失、无法识别或已耗尽都会停止。旧版只报告 Gemini 额度时，仅能核实 Gemini 模型。NovelKit 在调用 agy 时禁用额外积分。若提示检测到其他计费配置，请检查 `~/.gemini/antigravity-cli/settings.json` 的 `modelProvider` 和 `gcp` 设置，用官方 CLI 切回个人订阅。
 
 ## 权限、数据和封面限制
 

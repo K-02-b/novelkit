@@ -222,7 +222,7 @@ class SubscriptionProfiles(unittest.TestCase):
             with self.assertRaises(storage.Conflict):
                 credentials.discover_models({"protocol": "agy", "version": version})
             get_key.assert_not_called()
-        self.assertEqual(self.catalog.call_args_list, [call("agy"), call("agy")])
+        self.assertEqual(self.catalog.call_args_list, [call("agy"), call("agy", model=DEFAULT)])
 
     def test_verification_errors_do_not_fall_back_to_http_or_leak_raw_output(self):
         self.save(name="订阅", protocol="agy", activate=True)

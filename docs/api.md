@@ -293,6 +293,6 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 [agy 和 Codex 订阅](subscriptions.md) 使用面板主机上的官方 CLI 登录。向 `/api/settings/credentials/models` 提交 `{"protocol":"agy"}` 或 `{"protocol":"codex"}` 即可发现模型。保存组时沿用对应的 `protocol`，省略 `base_url` 和 `api_key`。CLI 路径由部署环境指定。`configured` 和 `all_set` 仅反映配置状态。
 
-发现模型和验证连接时，两种订阅都会检查账号并读取模型列表。`agy` 还会检查五小时和每周额度。`codex` 要求 ChatGPT 登录，在实际生成前检查 CLI 报告的用量限制。验证成功无法确认生图权限、剩余额度或是否会消耗额外 Credits。
+发现模型和验证连接时，两种订阅都会检查账号并读取模型列表。`agy` 的模型发现不受单组额度耗尽影响。对已启用的 `agy` 配置组发送 `POST /api/settings/credentials/verify`，请求体为 `{}`，可核对当前模型是否在列表中及对应订阅额度，不生成内容或保存配置。每次生成前还会重新检查额度。`codex` 要求 ChatGPT 登录，在实际生成前检查 CLI 报告的用量限制。验证成功无法确认生图权限或保证后续请求成功。
 
 登录凭证属于面板。模型凭证保存在运行面板的机器上。不要在请求示例、工单或日志中公开它们。

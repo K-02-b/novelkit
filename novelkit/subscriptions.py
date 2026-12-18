@@ -118,7 +118,9 @@ def _provider(protocol):
     raise Error("不支持的订阅类型")
 
 
-def catalog(protocol):
+def catalog(protocol, *, model=None):
+    if protocol == "agy" and model is not None:
+        return _provider(protocol).catalog(model=model)
     return _provider(protocol).catalog()
 
 
