@@ -1,4 +1,6 @@
 import { test } from 'node:test'
+import { nextTick, ref } from 'vue'
+import { usePlanSelection } from '../src/usePlanSelection.js'
 import assert from 'node:assert/strict'
 import { analysisChoice, rememberAnalysis, renameLocalBook } from '../src/book.js'
 import {
@@ -166,4 +168,64 @@ test('open attributes and instructions survive editing without server-owned meta
   assert.deepEqual(matchingPlans([item], '', '双数'), [item])
   assert.equal(ruleRange(rule), '简介 至 第 8 章第 2 段')
   assert.equal(ruleRange(nextRule({ ...rule, end_paragraph: null })), '第 9 章起')
+})
+
+test('batch selection is limited to matching pending plans across pages and expires with its input', async () => {
+  const records = ref(
+    Array.from({ length: 43 }, (_, index) => ({
+      id: String(index),
+      entity: index < 41 ? '夏尔' : '艾薇儿',
+      status: index === 0 ? 'approved' : index === 1 ? 'rejected' : 'pending',
+      rules: [],
+    })),
+  )
+  const {
+    status,
+    query,
+    offset,
+    pageSize,
+    open,
+    pending,
+    selected,
+    ids,
+    checked,
+    togglePage,
+    toggleAll,
+  } = usePlanSelection(records)
+  open.value = true
+  status.value = ''
+  await nextTick()
+  togglePage(true)
+  assert.equal(ids.value.length, 18)
+  assert.equal(checked.value, 18)
+  offset.value = pageSize
+  togglePage(true)
+  assert.equal(ids.value.length, 38)
+  offset.value = 0
+  togglePage(false)
+  assert.equal(ids.value.length, 20)
+  toggleAll()
+  assert.deepEqual(
+    ids.value,
+    records.value.slice(2).map((r) => r.id),
+  )
+  query.value = '夏'
+  await nextTick()
+  assert.equal(selected.value.size, 0)
+  assert.equal(pending.value.length, 39)
+  toggleAll()
+  assert.equal(ids.value.length, 39)
+  toggleAll()
+  assert.equal(ids.value.length, 0)
+  for (const change of [
+    () => (status.value = 'pending'),
+    () => (records.value = records.value.slice(2)),
+    () => (open.value = false),
+  ]) {
+    togglePage(true)
+    assert.ok(ids.value.length)
+    change()
+    await nextTick()
+    assert.equal(ids.value.length, 0)
+  }
 })

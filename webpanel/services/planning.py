@@ -6,7 +6,7 @@ import json
 import sys
 from contextlib import closing
 
-from novelkit import config, llm, planning, planning_agent, storage
+from novelkit import config, llm, planning, planning_agent, planning_review, storage
 
 from . import jobs, observer
 
@@ -15,6 +15,8 @@ _LABELS = {"character": "人物全局分析", "term": "术语审定"}
 
 def request(work, body):
     action = body.get("action")
+    if action == "batch":
+        return planning_review.batch(work, body)
     if action not in ("estimate", "start"):
         return planning.update(work, body)
     if set(body) - {

@@ -3,7 +3,7 @@ import { chapterTitle } from '../book'
 import { ruleRange } from '../planning'
 import PlanLexicon from './PlanLexicon.vue'
 
-defineProps({ item: Object, busy: Boolean })
+defineProps({ item: Object, busy: Boolean, batch: Boolean })
 defineEmits(['edit', 'change', 'jump'])
 const statusLabels = { pending: '待审核', approved: '已确认', rejected: '已忽略' }
 </script>
@@ -11,7 +11,9 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
 <template>
   <article class="entry stack">
     <div class="row wrap between tight">
-      <strong>{{ item.entity }} · {{ item.attribute }}</strong>
+      <div class="row tight">
+        <slot /><strong>{{ item.entity }} · {{ item.attribute }}</strong>
+      </div>
       <small v-if="item.status === 'approved' && (item.stale || item.blocked)" class="warn"
         >已暂停</small
       >
@@ -98,7 +100,7 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
         </div>
       </div>
     </details>
-    <div class="row wrap tight">
+    <div v-if="!batch" class="row wrap tight">
       <button
         class="small primary"
         v-if="item.status === 'pending'"
