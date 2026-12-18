@@ -1,4 +1,5 @@
-import { onScopeDispose, reactive, ref, watch } from 'vue'
+import { onScopeDispose, reactive, ref } from 'vue'
+export { usePreference } from './preferences.js'
 
 export function workPath(work, suffix = '') {
   return `/api/works/${encodeURIComponent(work)}${suffix}`
@@ -91,34 +92,6 @@ export async function refreshWorks() {
   } finally {
     if (current === serial) workspace.loading = false
   }
-}
-
-export function usePreference(name, fallback) {
-  const key = 'novel.panel.' + name
-  let value = fallback
-  try {
-    const stored = localStorage.getItem(key)
-    if (stored !== null) {
-      if (typeof fallback === 'boolean') value = stored === '1'
-      else if (typeof fallback === 'number') value = Number(stored) || fallback
-      else value = stored
-    }
-  } catch {
-    /* storage may be unavailable */
-  }
-  const setting = ref(value)
-  watch(
-    setting,
-    (v) => {
-      try {
-        localStorage.setItem(key, typeof v === 'boolean' ? Number(v) : v)
-      } catch {
-        /* optional */
-      }
-    },
-    { flush: 'sync' },
-  )
-  return setting
 }
 
 export function fileData(file) {
