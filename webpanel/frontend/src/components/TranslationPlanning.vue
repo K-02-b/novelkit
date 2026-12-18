@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Plus, RefreshCw } from '@lucide/vue'
-import { post, request, useLoader, workPath } from '../api'
+import { post, request, useLoader, workPath, usePreference } from '../api'
 import { finished, running } from '../jobs'
 import { planningNames } from '../planning'
 import { usePlanSelection } from '../usePlanSelection'
@@ -24,11 +24,17 @@ const message = ref('')
 const filters = ref(null)
 const busy = computed(() => reading.value || writing.value)
 const records = computed(() => (data.value?.items || []).filter((row) => row.kind === props.kind))
+const scope = () => [props.work, props.kind]
+const preferredStatus = usePreference('planning.status', 'pending', {
+  scope,
+  choices: ['pending', 'approved', 'rejected', ''],
+})
+const pageSizes = [10, 20, 50]
+const pageSize = usePreference('planning.pageSize', 20, { scope, choices: pageSizes })
 const {
   status,
   query,
   offset,
-  pageSize,
   open,
   selected,
   filtered,
@@ -39,8 +45,10 @@ const {
   ids,
   togglePage,
   toggleAll,
-} = usePlanSelection(records)
-const historyFocus = !!useRoute().query.planReview
+} = usePlanSelection(records, pageSize)
+const route = useRoute()
+const historyFocus = !!route.query.planReview
+if (!historyFocus && !route.query.task) status.value = preferredStatus.value
 const resuming = ref(false)
 const reviewMode = ref('manual')
 const reviewIds = computed(() => (ids.value.length ? ids.value : pending.value.map((item) => item.id)))
@@ -66,12 +74,12 @@ watch(
   () => {
     open.value = false
     query.value = message.value = ''
-    status.value = 'pending'
+    status.value = preferredStatus.value
     offset.value = 0
   },
 )
 function move(step) {
-  offset.value += step * pageSize
+  offset.value += step * pageSize.value
   filters.value?.scrollIntoView({ block: 'start' })
 }
 async function batch(decision) {
@@ -273,7 +281,7 @@ async function save(action, item, values) {
           </div>
         </details>
         <div v-if="records.length" class="row tight">
-          <select :disabled="writing" v-model="status" aria-label="规划状态">
+          <select :disabled="writing" v-model="status" aria-label="规划状态" @change="preferredStatus = $event.target.value">
             <option value="pending">待审核</option>
             <option value="approved">已确认</option>
             <option value="rejected">已忽略</option>
@@ -395,7 +403,10 @@ async function save(action, item, values) {
             :disabled="busy || running"
           />
         </PlanRecord>
-        <div v-if="filtered.length > pageSize" class="row wrap tight between">
+        <div v-if="filtered.length > pageSizes[0]" class="row wrap tight between">
+          <select v-model.number="pageSize" aria-label="规划每页条数" :disabled="busy">
+            <option v-for="n in pageSizes" :key="n" :value="n">每页 {{ n }} 条</option>
+          </select>
           <button class="small" :disabled="!offset || busy" @click="move(-1)">上一页</button>
           <small>{{ offset + 1 }}–{{ offset + page.length }} / {{ filtered.length }}</small>
           <button

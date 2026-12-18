@@ -154,11 +154,9 @@ function toggleSearch() {
 }
 const current = ref(0)
 const hits = ref(0)
-const size = usePreference('size', 17)
-const mode = usePreference('mode', 'both')
+const size = usePreference('size', 17, { validate: (n) => Number.isInteger(n) && n >= 13 && n <= 26 })
+const mode = usePreference('mode', 'both', { choices: ['zh', 'en', 'both'] })
 const highlight = usePreference('terms', true)
-if (!['zh', 'en', 'both'].includes(mode.value)) mode.value = 'both'
-size.value = Math.max(13, Math.min(26, size.value))
 const matcher = computed(() =>
   chapter.value ? termMatcher(chapter.value.terms, chapter.value.rows) : null,
 )
@@ -411,7 +409,7 @@ function termSaved() {
         <button class="icon" :disabled="index <= 0" aria-label="上一章" @click="step(-1)">
           <ChevronLeft />
         </button>
-        <ChapterPicker :chapters="chapters" :current="chapter.num" @go="go" />
+        <ChapterPicker :work="work" :chapters="chapters" :current="chapter.num" @go="go" />
         <button
           class="icon"
           :disabled="index === chapters.length - 1"

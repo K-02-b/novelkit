@@ -203,7 +203,7 @@ test('batch selection is limited to matching pending plans across pages and expi
   togglePage(true)
   assert.equal(ids.value.length, 18)
   assert.equal(checked.value, 18)
-  offset.value = pageSize
+  offset.value = pageSize.value
   togglePage(true)
   assert.equal(ids.value.length, 38)
   offset.value = 0
@@ -223,6 +223,7 @@ test('batch selection is limited to matching pending plans across pages and expi
   toggleAll()
   assert.equal(ids.value.length, 0)
   for (const change of [
+    () => (pageSize.value = 10),
     () => (status.value = 'pending'),
     () => (records.value = records.value.slice(2)),
     () => (open.value = false),

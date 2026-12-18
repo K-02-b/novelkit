@@ -33,6 +33,7 @@ function top() {
     <section class="continuity card section">
       <StoryMemory
         ref="memory"
+        :open-analysis="!!$route.query.analysis"
         :open-reviews="!!$route.query.review"
         :open-organize="!!$route.query.organize"
         :open-plan="['character', 'term'].includes($route.query.plan) ? $route.query.plan : ''"

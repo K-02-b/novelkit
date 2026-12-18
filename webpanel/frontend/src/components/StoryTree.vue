@@ -2,12 +2,16 @@
 import { computed, ref, watch } from 'vue'
 import { ChevronRight, Search } from '@lucide/vue'
 import { filterTree, kindLabels } from '../story'
+import { usePreference } from '../api'
 import StoryRecord from './StoryRecord.vue'
 
-const props = defineProps({ tree: { type: Array, required: true }, byId: Map, busy: Boolean })
+const props = defineProps({ work: String, tree: { type: Array, required: true }, byId: Map, busy: Boolean })
 const emit = defineEmits(['change', 'edit', 'jump'])
 const query = ref('')
-const status = ref('')
+const status = usePreference('story.treeStatus', '', {
+  scope: () => props.work,
+  choices: ['', 'pending', 'approved'],
+})
 const name = ref('')
 const kind = ref('')
 const selected = ref('')

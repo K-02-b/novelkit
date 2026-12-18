@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, shallowRef, watch } from 'vue'
 import { Plus, Search, ArrowUpRight, ChevronRight } from '@lucide/vue'
-import { workPath, request, useLoader } from '../api'
+import { workPath, request, useLoader, usePreference } from '../api'
 import { chapterTitle, categories, scopes, glossaryRows, termRows } from '../book'
 import { finished } from '../jobs'
 import LoadingState from '../components/LoadingState.vue'
@@ -11,8 +11,14 @@ const endpoint = props.work ? workPath(props.work, '/glossary') : '/api/glossary
 const { busy, error, load } = useLoader()
 const data = shallowRef(null)
 const query = ref('')
-const tab = ref('tracker')
-const category = ref('')
+const tab = usePreference('glossary.tab', 'tracker', {
+  scope: () => props.work,
+  choices: ['tracker', 'chapters', 'conflicts'],
+})
+const category = usePreference('glossary.category', '', {
+  scope: () => (props.work ? ['work', props.work] : ['global']),
+  choices: ['', ...Object.keys(categories)],
+})
 const filterChapter = ref('')
 const dialog = ref(null)
 const limit = ref(100)

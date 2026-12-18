@@ -5,7 +5,7 @@ let lastScan = null
 <script setup>
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, FileCheck2, ScanSearch, LoaderCircle } from '@lucide/vue'
-import { workPath, request, post, notify } from '../api'
+import { workPath, request, post, notify, usePreference } from '../api'
 import { running } from '../jobs'
 const props = defineProps({ work: String, chapter: Object })
 const emit = defineEmits(['jump', 'saved', 'top'])
@@ -16,7 +16,11 @@ const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
 const draft = ref('')
-const show = ref('changes')
+const preferredView = usePreference('review.comparison', 'changes', {
+  scope: () => props.work,
+  choices: ['changes', 'source', 'before'],
+})
+const show = ref(preferredView.value)
 const report = shallowRef(null)
 const count = ref(0)
 const scanning = ref(false)
@@ -133,7 +137,7 @@ async function compare(item) {
     if (current.version !== props.chapter.version) throw new Error('章节已变动，请先刷新')
     candidate.value = current
     draft.value = current.after
-    show.value = current.before ? 'changes' : 'source'
+    show.value = current.before ? preferredView.value : 'source'
     emit('top')
   } catch (e) {
     error.value = e.message
@@ -195,7 +199,7 @@ const differences = computed(() => {
             :key="id"
             class="small"
             :aria-pressed="show === id"
-            @click="show = id"
+            @click="show = preferredView = id"
           >
             {{ label }}
           </button>

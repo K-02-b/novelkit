@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { BookOpen, NotebookPen, BookMarked, Library, Plus, Search, ArrowLeft } from '@lucide/vue'
-import { notify, request, useLoader } from '../api'
+import { notify, request, useLoader, usePreference } from '../api'
 import { bookRoute, chapterTitle } from '../book'
 import { sourceName, hasTag, uniqueTags } from '../styleRefs'
 import ImportStyle from '../components/ImportStyle.vue'
@@ -18,12 +18,14 @@ const origin =
 const collecting = route.query.collect === '1' && !!target && !!origin
 const addingFile = route.query.add === '1'
 const returnRoute = bookRoute(target, 'reader', origin)
-const tab = ref(target && !route.query.book && !collecting ? 'policy' : 'library')
+const preferredTab = usePreference('styles.tab', 'library', { choices: ['policy', 'library'] })
+const tab = ref(route.query.book || collecting || addingFile ? 'library' : target ? 'policy' : preferredTab.value)
 const books = ref([])
 const tags = computed(() => uniqueTags(books.value.flatMap((b) => b.tags)))
 const keyword = ref('')
 const tag = ref('')
-const filter = ref('')
+const source = usePreference('styles.source', '', { choices: ['', 'original', 'translation'] })
+const filter = ref(route.query.book ? '' : source.value)
 const activeId = ref(route.query.book || '')
 const active = computed(() => books.value.find((b) => b.id === activeId.value))
 const filtered = computed(() =>
@@ -72,6 +74,7 @@ function go(next, { pins = [], genres = [] } = {}) {
   initialPins.value = pins
   initialGenres.value = genres
   tab.value = next
+  if (!target && !route.query.book) preferredTab.value = next
   window.scrollTo({ top: 0 })
 }
 function choose(id) {
@@ -181,7 +184,7 @@ function dropped() {
                 aria-label="搜索参考书"
             /></label>
             <div class="row tight">
-              <select v-model="filter" class="flex" aria-label="按来源筛选">
+              <select v-model="filter" class="flex" aria-label="按来源筛选" @change="source = $event.target.value">
                 <option value="">全部来源</option>
                 <option value="original">英文原作</option>
                 <option value="translation">已有译文</option>

@@ -39,7 +39,7 @@ const actions = ref(null)
 const outside = ref(false)
 const scopeNames = { all: '前后文择优', past: '只查前文', future: '只查后文' }
 const rag = usePreference('rag', true)
-const ragScope = usePreference('ragScope', 'all')
+const ragScope = usePreference('ragScope', 'all', { choices: Object.keys(scopeNames) })
 const ragAsk = usePreference('ragAsk', true)
 const semantic = usePreference('semantic.' + props.work, false)
 const vectors = computed(() => props.chapter.insights?.semantic)

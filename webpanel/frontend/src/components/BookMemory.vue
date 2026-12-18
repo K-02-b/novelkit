@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Plus, Sparkles, ArrowLeft, LoaderCircle } from '@lucide/vue'
-import { request, post, workPath } from '../api'
+import { request, post, workPath, usePreference } from '../api'
 
 const props = defineProps({
   work: String,
@@ -19,7 +19,10 @@ const error = ref('')
 const success = ref('')
 const query = ref('')
 const limit = ref(12)
-const kind = ref('cards')
+const kind = usePreference('memory.collection', 'cards', {
+  scope: () => props.work,
+  choices: ['cards', 'examples'],
+})
 const filter = ref('all')
 const form = ref(null)
 const original = shallowRef(null)

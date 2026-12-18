@@ -1,16 +1,14 @@
 import { computed, ref, watch } from 'vue'
 import { matchingPlans } from './planning.js'
 
-const pageSize = 20
-
-export function usePlanSelection(records) {
+export function usePlanSelection(records, pageSize = ref(20)) {
   const status = ref('pending')
   const query = ref('')
   const offset = ref(0)
   const open = ref(false)
   const selected = ref(new Set())
   const filtered = computed(() => matchingPlans(records.value, status.value, query.value))
-  const page = computed(() => filtered.value.slice(offset.value, offset.value + pageSize))
+  const page = computed(() => filtered.value.slice(offset.value, offset.value + pageSize.value))
   const pending = computed(() => filtered.value.filter((row) => row.status === 'pending'))
   const onPage = computed(() => page.value.filter((row) => row.status === 'pending'))
   const checked = computed(() => onPage.value.filter((row) => selected.value.has(row.id)).length)
@@ -19,13 +17,13 @@ export function usePlanSelection(records) {
   )
 
   // Keep cross-page choices only while the filters and book snapshot are unchanged.
-  watch([records, status, query, open], () => {
+  watch([records, status, query, open, pageSize], () => {
     selected.value = new Set()
   })
-  watch([status, query], () => (offset.value = 0))
+  watch([status, query, pageSize], () => (offset.value = 0))
   watch(records, () => {
     if (offset.value >= filtered.value.length)
-      offset.value = Math.floor(Math.max(0, filtered.value.length - 1) / pageSize) * pageSize
+      offset.value = Math.floor(Math.max(0, filtered.value.length - 1) / pageSize.value) * pageSize.value
   })
 
   function togglePage(value) {

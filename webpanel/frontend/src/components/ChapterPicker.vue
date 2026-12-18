@@ -2,12 +2,16 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { List, Search, ChevronDown, Check, X } from '@lucide/vue'
 import { chapterMatches, chapterTitle, isPending } from '../book'
+import { usePreference } from '../api'
 
-const props = defineProps({ chapters: Array, current: Number })
+const props = defineProps({ work: String, chapters: Array, current: Number })
 const emit = defineEmits(['go'])
 const modal = ref(null)
 const query = ref('')
-const filter = ref('all')
+const filter = usePreference('chapters.filter', 'all', {
+  scope: () => props.work,
+  choices: ['all', 'pending', 'translated'],
+})
 const list = ref(null)
 const input = ref(null)
 const tabs = computed(() => [
@@ -32,7 +36,7 @@ function clear() {
   query.value = ''
 }
 function open() {
-  clear()
+  query.value = ''
   modal.value.showModal()
   input.value.focus()
   locate()

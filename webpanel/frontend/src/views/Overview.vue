@@ -16,7 +16,7 @@ import {
   FolderCog,
 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
-import { workspace, refreshWorks, post, notify, report } from '../api'
+import { workspace, refreshWorks, post, notify, report, usePreference } from '../api'
 import { bookRoute, chapterTitle, percent, lastChapter, recentWork } from '../book'
 import LoadingState from '../components/LoadingState.vue'
 import WorkManager from '../components/WorkManager.vue'
@@ -38,7 +38,7 @@ async function importSample() {
   }
 }
 const query = ref('')
-const filter = ref('all')
+const filter = usePreference('overview.filter', 'all', { choices: ['all', 'pending', 'review'] })
 const managed = ref(null)
 const works = computed(() => {
   const search = query.value.trim().toLowerCase()

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
-import { request, post, workPath, useLoader } from '../api'
+import { request, post, workPath, useLoader, usePreference } from '../api'
 import { finished, job } from '../jobs'
 import { expectedRevisions, keepSelection, kindLabels, versionDraft, visibleAt } from '../story'
 import StoryAnalysis from './StoryAnalysis.vue'
@@ -17,6 +17,7 @@ const props = defineProps({
   work: String,
   chapter: Object,
   memoryEnabled: Boolean,
+  openAnalysis: Boolean,
   openReviews: Boolean,
   openOrganize: Boolean,
   openPlan: String,
@@ -28,8 +29,19 @@ const writing = ref(false)
 const busy = computed(() => reading.value || writing.value)
 const result = shallowRef(null)
 const message = ref('')
+const panelScope = () => [props.work, props.chapter ? 'chapter' : 'book']
+const lastView = usePreference('story.view', 'analysis', {
+  scope: panelScope,
+  choices: props.chapter
+    ? ['analysis', 'queue', 'tree', 'timeline', 'audit', 'preferences']
+    : ['analysis', 'queue', 'tree', 'organize', 'plan'],
+})
+const planKind = usePreference('story.planKind', 'character', {
+  scope: () => props.work,
+  choices: ['character', 'term'],
+})
 const view = ref(
-  props.openPlan ? 'plan' : props.openOrganize ? 'organize' : props.openReviews ? 'queue' : 'analysis',
+  props.openPlan ? 'plan' : props.openOrganize ? 'organize' : props.openReviews ? 'queue' : props.openAnalysis ? 'analysis' : lastView.value,
 )
 const planning = ref(null)
 const query = ref('')
@@ -38,7 +50,7 @@ const queueStatus = ref('pending')
 const rejected = computed(() => queueStatus.value === 'rejected')
 const at = ref(props.chapter?.num)
 const viewpoint = ref('')
-const graph = ref(false)
+const graph = usePreference('story.graph', false, { scope: () => props.work })
 const all = ref(false)
 const selected = ref([])
 const savedId = ref('')
@@ -95,16 +107,17 @@ const items = computed(() => {
         a.paragraph - b.paragraph,
     )
 })
-const pageSize = 20
-const page = computed(() => items.value.slice(offset.value, offset.value + pageSize))
+const pageSizes = [10, 20, 50]
+const pageSize = usePreference('story.pageSize', 20, { scope: panelScope, choices: pageSizes })
+const page = computed(() => items.value.slice(offset.value, offset.value + pageSize.value))
 const valid = computed(() => page.value.filter((i) => !i.stale))
-watch([view, query, kind, queueStatus, at, all], () => {
+watch([view, query, kind, queueStatus, at, all, pageSize], () => {
   selected.value = []
   offset.value = 0
   limit.value = 20
 })
 function move(step) {
-  offset.value += step * pageSize
+  offset.value += step * pageSize.value
   selected.value = []
   emit('top')
 }
@@ -113,7 +126,7 @@ function apply(data, live = false) {
   if (!live || viewpoint.value === result.value?.viewpoint) viewpoint.value = data.viewpoint
   result.value = data
   if (offset.value && offset.value >= items.value.length)
-    offset.value = Math.floor(Math.max(0, items.value.length - 1) / pageSize) * pageSize
+    offset.value = Math.floor(Math.max(0, items.value.length - 1) / pageSize.value) * pageSize.value
   selected.value = previous ? keepSelection(selected.value, page.value, previous) : []
 }
 function canLeave() {
@@ -189,19 +202,25 @@ watch(finished, (meta) => {
       cancelled: '已停止审核，已保存的结果保留。',
     }[meta.state]
 })
+function selectPlan(kind) {
+  if (!canLeave()) return
+  planKind.value = kind
+  lastView.value = 'plan'
+  emit('plan', kind)
+}
 function change(key) {
   if (key === 'plan') {
     if (view.value === key) return
-    if (!props.openPlan) return emit('plan', 'character')
+    if (!props.openPlan) return selectPlan(planKind.value)
   }
+  if (!canLeave()) return
+  lastView.value = key
   if ((props.openReviews || props.openOrganize || props.openPlan) && key === 'analysis')
     return emit('analyze')
-  if (!canLeave()) return
   view.value = key
   kind.value = ''
   query.value = ''
   queueStatus.value = 'pending'
-  graph.value = false
   all.value = false
   selected.value = []
   editing.value = null
@@ -323,9 +342,9 @@ function clearHistory() {
       v-if="view === 'plan'"
       ref="planning"
       :work="work"
-      :kind="openPlan"
+      :kind="openPlan || planKind"
       :memory-enabled="memoryEnabled"
-      @plan="$emit('plan', $event)"
+      @plan="selectPlan"
       @top="$emit('top')"
       @jump="$emit('jump', $event)"
     />
@@ -374,6 +393,7 @@ function clearHistory() {
         />
         <StoryTree
           v-else-if="view === 'tree'"
+          :work="work"
           :tree="result.tree"
           :by-id="byId"
           :busy="busy"
@@ -585,7 +605,10 @@ function clearHistory() {
                 :disabled="busy || item.stale"
               />
             </StoryRecord>
-            <div v-if="items.length > pageSize" class="row between wrap tight">
+            <div v-if="items.length > pageSizes[0]" class="row between wrap tight">
+              <select v-model.number="pageSize" aria-label="剧情记忆每页条数" :disabled="busy">
+                <option v-for="n in pageSizes" :key="n" :value="n">每页 {{ n }} 条</option>
+              </select>
               <button class="small" :disabled="busy || !offset" @click="move(-1)">上一页</button>
               <small>{{ offset + 1 }}–{{ offset + page.length }} / {{ items.length }}</small>
               <button

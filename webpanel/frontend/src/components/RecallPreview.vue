@@ -25,13 +25,16 @@ const sourceNames = {
   definition: '定义',
   discovered: '自动发现',
 }
-const preference = usePreference('ragScope', 'all')
+const preference = usePreference('ragScope', 'all', { choices: Object.keys(labels) })
 const enabled = usePreference('rag', true)
 const vectors = computed(() => props.chapter.insights?.semantic)
-const embed = ref(usePreference('semantic.' + props.work, false).value)
-const scope = ref(
-  props.term ? 'past' : Object.hasOwn(labels, preference.value) ? preference.value : 'all',
-)
+const embed = usePreference('recall.semantic', usePreference('semantic.' + props.work, false).value, {
+  scope: () => props.work,
+})
+const scope = usePreference('recall.scope', props.term ? 'past' : preference.value, {
+  scope: () => [props.work, props.term ? 'term' : 'chapter'],
+  choices: Object.keys(labels),
+})
 const entered = ref(props.term || '')
 const keyword = ref(entered.value)
 const useSelection = ref(!!props.selected.length)
