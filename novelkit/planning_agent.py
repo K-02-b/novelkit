@@ -113,7 +113,7 @@ def _hash(value):
     return story._digest(json.dumps(value, sort_keys=True, ensure_ascii=False))
 
 
-def _stamp(work, kind):
+def _stamp(work, kind, *, include_glossary=False):
     """Detect edits and replacements, including new chapters, between requests."""
     identity = observer._book_id(work)
     files = {}
@@ -134,7 +134,7 @@ def _stamp(work, kind):
             identity,
             observer._database_id(work),
             story._settings(db)["version"],
-            term_planning.stamp(work) if kind == "term" else None,
+            term_planning.stamp(work) if kind == "term" or include_glossary else None,
             files,
         )
 
@@ -172,11 +172,12 @@ def _glossary(entry):
 
 
 class Index:
-    def __init__(self, work, kind):
+    def __init__(self, work, kind, *, include_glossary=False):
         self.work = work
         self.kind = kind
         self.system = term_planning.SYSTEM if kind == "term" else _CHARACTER
-        self.stamp = _stamp(work, kind)
+        self.include_glossary = include_glossary or kind == "term"
+        self.stamp = _stamp(work, kind, include_glossary=self.include_glossary)
         self.chapters, self.digests, self.lines = {}, {}, {}
         for n in sorted(
             int(m[1]) for name in self.stamp[-1] if (m := _CHAPTER.fullmatch(name))
@@ -190,7 +191,7 @@ class Index:
         self.facts = defaultdict(list)
         self.aliases = defaultdict(set)
         self.catalog = (
-            term_planning.catalog(work, self.chapters) if kind == "term" else {}
+            term_planning.catalog(work, self.chapters) if self.include_glossary else {}
         )
         characters, terms = set(), set(self.catalog)
         excluded = set()
@@ -259,7 +260,10 @@ class Index:
         self.verify()
 
     def verify(self):
-        if _stamp(self.work, self.kind) != self.stamp:
+        if (
+            _stamp(self.work, self.kind, include_glossary=self.include_glossary)
+            != self.stamp
+        ):
             raise storage.Conflict(_CHANGED)
 
     def names(self, name):
@@ -283,7 +287,7 @@ class Index:
                 [(n, self.digests[n]) for n in self.mentions(name)],
                 [(self.cards.get(x), self.facts.get(x)) for x in names],
             ]
-            if self.kind == "term":
+            if self.include_glossary:
                 inputs.append(self.catalog.get(name))
             self.signatures[name] = _hash(inputs)
         return self.signatures[name]
@@ -346,7 +350,7 @@ class Index:
             "occurrences": len(hits),
             "passages": [hits[i] for i in list(dict.fromkeys(ranked))[:7]],
         }
-        if self.kind == "term":
+        if self.include_glossary:
             target["glossary"] = _glossary(self.catalog.get(name, {}))
         return target
 

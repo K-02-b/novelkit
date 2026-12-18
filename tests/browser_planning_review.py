@@ -199,12 +199,78 @@ def smart(ui):
     )
 
 
+class FullReviewer(PlanningModel):
+    def proposal(self, body):
+        if body["messages"][-1]["role"] == "user":
+            return self.query(body, "read_passage", {"chapter": 3, "paragraph": 2})
+        vote = {
+            "index": 0,
+            "decision": "approve",
+            "reason": "前文已出现名称，译名未透露复活机制。",
+            "evidence": [0],
+        }
+        if self.path.startswith("/text/"):
+            vote.update(
+                decision="revise",
+                reason="按揭露章节区分身份指令。",
+                rules=[
+                    {"start": 3, "end": 3, "instruction": "只用姓名。"},
+                    {"start": 4, "instruction": "可明确精灵身份。"},
+                ],
+            )
+        return {"reviews": [vote]}
+
+
+def full(ui):
+    """Resolve the two formerly flagged suggestions using evidence across chapters."""
+    ui.model.RequestHandlerClass = FullReviewer
+    page = ui.page
+    for name, model, result in (
+        ("不死", "default-art", "AI 已确认"),
+        ("艾薇儿", TEXT_MODEL, "AI 已修正并确认"),
+    ):
+        if name == "艾薇儿":
+            ui.button("人物全局分析").click()
+            page.locator("summary").filter(has_text="批量审核").click()
+        ui.field("规划审核方式").select_option("full")
+        expect(ui.field("规划审核模型")).to_have_value(model)
+        calls = len(ui.model.calls)
+        estimate = ui.post(ui.button("估算审核用量"))["estimate"]
+        assert estimate["calls"] == 1 and estimate["max_calls"] >= 2
+        ui.post(ui.button("开始审核 1 条"))
+        assert "全自动审核" in ui.confirmations[-1]
+        first, followup = ui.model.calls[calls:]
+        assert first["model"] == followup["model"] == model
+        assert "禁忌之力" in followup["messages"][-1]["content"]
+        ui.field("规划状态").select_option("approved")
+        ui.field("搜索规划").fill(name)
+        record = page.locator("article.entry").filter(has_text=name + " · ")
+        expect(record).to_contain_text(result)
+        record.locator("summary").filter(has_text="原文依据").click()
+        expect(record.get_by_text("审核引用", exact=False).first).to_be_visible()
+        if name == "不死":
+            expect(record).to_contain_text("Immortality")
+            expect(record).to_contain_text("未透露复活机制")
+        else:
+            expect(record.get_by_text("只用姓名。")).to_be_visible()
+            expect(record.get_by_text("可明确精灵身份。")).to_be_visible()
+            record.locator("summary").filter(has_text="历史版本").click()
+            expect(
+                record.get_by_text("保留原文称谓。", exact=False).first
+            ).to_be_visible()
+            ui.layout("planning-revised")
+    print(
+        "PASS full review checks earlier text, confirms an early name and revises character rules with history"
+    )
+
+
 def run(page, root, base, model):
     ui = Planner(page, root, base, model)
     seed(ui.work)
     ui.open()
     manual(ui)
     smart(ui)
+    full(ui)
     ui.check()
 
 

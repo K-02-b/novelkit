@@ -93,7 +93,11 @@ async function start() {
 
 <template>
   <div class="stack tight">
-    <small>直接审核已有规划和引文。自动确认依据充分的建议，疑难项保留待审。</small>
+    <small v-if="mode === 'full'" class="warn"
+      >AI
+      可查阅前后章节、记忆树和术语库，判断是否提前泄露剧情，自动确认、修正规则或忽略。保留人工锁和原文校验。误判风险较高。</small
+    >
+    <small v-else>直接审核已有规划和引文。自动确认依据充分的建议，疑难项保留待审。</small>
     <TaskModel
       v-if="credentials"
       :kind="stage"

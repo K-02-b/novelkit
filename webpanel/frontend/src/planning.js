@@ -190,11 +190,25 @@ export function matchesPlanReview(options, plan) {
   )
 }
 
+export const planReviewDecisions = {
+  approve: 'AI 已确认',
+  revise: 'AI 已修正并确认',
+  reject: 'AI 已忽略',
+  pending: '需人工核对',
+}
+
 export function planReviewConsent(work, plan, group) {
+  const full = plan.mode === 'full'
+  const sources = full
+    ? '待审规划、引文、已确认规划、相关人物卡、记忆及术语库资料'
+    : '待审规划和原文引句'
   return [
-    `《${work}》· ${planningNames[plan.kind]} · 智能审核 ${plan.total - plan.skipped} 条`,
-    `将待审规划和原文引句发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
-    '自动确认依据充分、无冲突的规划，疑难项保留待审。通过的规划会用于后续翻译，已译正文不变。',
+    `《${work}》· ${planningNames[plan.kind]} · ${full ? '全自动' : '智能'}审核 ${plan.total - plan.skipped} 条`,
+    `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
+    full
+      ? '允许模型按需检索本书任意章节及记忆树，自行判断提前用词和剧透风险。可自动确认、修正规则后确认或忽略。保留人工锁和原文校验，误判风险较高。'
+      : '自动确认依据充分、无冲突的规划，疑难项保留待审。',
+    '通过的规划会用于后续翻译，已译正文不变。',
     `预计 ${plan.calls} 次请求，最多 ${plan.max_calls} 次。` + usageNotice(group),
   ].join('\n')
 }

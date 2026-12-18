@@ -8,7 +8,14 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import planning, planning_agent, planning_audit, storage, term_planning
+from . import (
+    planning,
+    planning_agent,
+    planning_audit,
+    planning_full_review,
+    storage,
+    term_planning,
+)
 
 
 def _selected(db, kind, ids, version):
@@ -33,12 +40,16 @@ def _selected(db, kind, ids, version):
     return selected
 
 
-def _blocked(work, rows, approved, catalog):
+def _blocked(work, rows, approved, catalog, *, allow_revision=False):
     cache = {}
     reasons = {}
     for item in rows:
         if not planning._fresh(work, item, cache):
             reason = "原文依据有变，请编辑核对"
+        elif allow_revision:
+            # A reviewer may narrow the range of a new suggestion to avoid
+            # an active plan, but never work around glossary protection.
+            reason = planning._authority(item, catalog)
         else:
             reason = planning._conflict(item, approved[planning._key(item)], catalog)
         if reason:
@@ -112,29 +123,49 @@ class Review:
     pending: list[dict]
     approved: dict
     catalog: dict
+    reserved: dict
     estimate: dict
 
     def verify(self, db):
         if self.version != planning._version(db):
             raise storage.Conflict("规划已变化，请重新估算剩余待审规划")
-        if planning_agent._stamp(self.work, self.kind) != self.stamp:
+        if (
+            planning_agent._stamp(
+                self.work, self.kind, include_glossary=self.mode == "full"
+            )
+            != self.stamp
+        ):
             raise storage.Conflict("原文、记忆或术语库已变化，请重新估算")
 
 
 @storage.locked()
 def plan(work, *, kind, ids, mode, plan_version, selection):
-    if mode != "smart":
+    if mode not in ("smart", "full"):
         raise planning.Error("请选择有效的审核模式")
     with planning._database(work) as db:
         rows = _selected(db, kind, ids, plan_version)
-        stamp = planning_agent._stamp(work, kind)
+        full = mode == "full"
+        stamp = planning_agent._stamp(work, kind, include_glossary=full)
         catalog = term_planning.catalog(work) if kind == "term" else {}
         approved = planning._approved(work, db, kind, catalog)
-        skipped = _blocked(work, rows, approved, catalog)
+        skipped = _blocked(work, rows, approved, catalog, allow_revision=full)
+        reserved = defaultdict(list)
+        for old in planning._records(db, kind):
+            if old["manual"] and old["status"] != "approved":
+                reserved[planning._key(old)].append(old)
         for item in rows:
             if not item["evidence"]:
                 skipped[item["id"]] = "缺少原文依据"
+            elif planning._conflict(item, reserved[planning._key(item)], {}):
+                skipped[item["id"]] = (
+                    "同一范围已有人工编辑或忽略的规划，请核对后自行确认"
+                )
+        if not full:
+            skipped.update(_competing(row for row in rows if row["id"] not in skipped))
         pending = [row for row in rows if row["id"] not in skipped]
+        if full:
+            # Show competing proposals for the same entity together when possible.
+            pending.sort(key=lambda row: (row["entity"], row["attribute"]))
         calls = math.ceil(len(pending) / _BATCH)
         estimate = {
             "kind": kind,
@@ -147,7 +178,7 @@ def plan(work, *, kind, ids, mode, plan_version, selection):
                 for reason, count in Counter(skipped.values()).items()
             ],
             "calls": calls,
-            "max_calls": calls,
+            "max_calls": calls * (planning_full_review.MAX_ATTEMPTS if full else 1),
         }
         estimate["version"] = planning_agent._hash(
             [
@@ -157,7 +188,9 @@ def plan(work, *, kind, ids, mode, plan_version, selection):
                 ids,
                 skipped,
                 estimate,
-                planning_audit.SYSTEM,
+                planning_full_review.policy_version(kind)
+                if full
+                else planning_audit.SYSTEM,
             ]
         )
         return Review(
@@ -170,12 +203,31 @@ def plan(work, *, kind, ids, mode, plan_version, selection):
             pending,
             approved,
             catalog,
+            reserved,
             estimate,
         )
 
 
 def _adjudicate(task, item, verdict):
     group = task.approved[planning._key(item)]
+    if task.mode == "full":
+        action = verdict["decision"]
+        if item["manual"] and action in ("revise", "reject"):
+            return {
+                "decision": "pending",
+                "reason": "保留人工编辑的规划，请核对后自行修改或忽略。",
+            }
+        if action in ("approve", "revise"):
+            candidate = {**item, "rules": verdict.get("rules", item["rules"])}
+            conflict = planning._conflict(candidate, group, task.catalog)
+            if conflict:
+                return {"decision": "pending", "reason": conflict}
+            if planning._conflict(candidate, task.reserved[planning._key(item)], {}):
+                return {
+                    "decision": "pending",
+                    "reason": "修正后与人工决定冲突，请核对。",
+                }
+        return dict(verdict)
     reason = planning._conflict(item, group, task.catalog)
     if task.kind == "term" and any(
         e["context"] in ("", item["context"])
@@ -191,17 +243,31 @@ def _commit(task, rows, verdicts):
     counts = Counter()
     with planning._database(task.work, write=True) as db:
         task.verify(db)
-        for item, verdict in zip(rows, verdicts, strict=True):
-            review = _adjudicate(task, item, verdict)
+        choices = [
+            (row, _adjudicate(task, row, verdict))
+            for row, verdict in zip(rows, verdicts, strict=True)
+        ]
+        conflicts = _competing(
+            {**row, "rules": vote.get("rules", row["rules"])}
+            for row, vote in choices
+            if vote["decision"] in ("approve", "revise")
+        )
+        for item, review in choices:
+            if item["id"] in conflicts:
+                review = {"decision": "pending", "reason": conflicts[item["id"]]}
             review.update(model=task.model, mode=task.mode)
             decision = review["decision"]
             counts[decision] += 1
-            status = "pending"
-            if decision == "approve":
-                status = "approved"
-                task.approved[planning._key(item)].append(item)
             key = item["id"]
             _, _, original, model = planning._previous(db, key)
+            if decision == "revise":
+                original["rules"] = review.pop("rules")
+            status = "rejected" if decision == "reject" else "pending"
+            if decision in ("approve", "revise"):
+                status = "approved"
+                task.approved[planning._key(item)].append(
+                    {**item, **original, "status": status}
+                )
             planning._write(
                 db,
                 key,
@@ -220,6 +286,12 @@ def _commit(task, rows, verdicts):
 def run(task, client):
     counts = Counter()
     total = len(task.pending)
+    # Build the book index once, in the worker. Estimates never run searches.
+    index = None
+    if task.mode == "full" and total:
+        index = planning_full_review.Index(task.work, task.kind)
+        if task.stamp != index.stamp:
+            raise storage.Conflict("原文、记忆或术语库已变化，请重新估算")
     for offset in range(0, total, _BATCH):
         rows = task.pending[offset : offset + _BATCH]
         with storage.locked(), planning._database(task.work) as db:
@@ -228,16 +300,21 @@ def run(task, client):
             f"正在审核规划（{offset // _BATCH + 1}/{task.estimate['calls']}），本批 {len(rows)} 条",
             flush=True,
         )
-        verdicts = planning_audit.review(
-            client,
-            task.model,
-            task.kind,
-            [planning.proposal(row) for row in rows],
-            strict=True,
-        )
+        if index is not None:
+            verdicts = planning_full_review.review(
+                client, task.model, index, rows, task.approved
+            )
+        else:
+            verdicts = planning_audit.review(
+                client,
+                task.model,
+                task.kind,
+                [planning.proposal(row) for row in rows],
+                strict=True,
+            )
         counts.update(_commit(task, rows, verdicts))
         print(
-            f"已审核 {offset + len(rows)}/{total} 条，确认 {counts['approve']} 条，待人工核对 {counts['pending']} 条。",
+            f"已审核 {offset + len(rows)}/{total} 条，确认 {counts['approve']} 条，修正后确认 {counts['revise']} 条，忽略 {counts['reject']} 条，待人工核对 {counts['pending']} 条。",
             flush=True,
         )
     return counts

@@ -1,6 +1,6 @@
 <script setup>
 import { chapterTitle } from '../book'
-import { ruleRange } from '../planning'
+import { planReviewDecisions, ruleRange } from '../planning'
 import PlanLexicon from './PlanLexicon.vue'
 
 defineProps({ item: Object, busy: Boolean, batch: Boolean })
@@ -38,7 +38,7 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
     <small v-if="item.reason">{{ item.reason }}</small>
     <small v-if="item.manual || item.model">{{ item.manual ? '人工维护' : item.model }}</small>
     <small v-if="item.review" :class="{ warn: item.review.decision === 'pending' }">
-      {{ item.review.decision === 'approve' ? 'AI 已确认' : '需人工核对' }}
+      {{ planReviewDecisions[item.review.decision] || '需人工核对' }}
       <template v-if="item.review.model"> · {{ item.review.model }}</template>
       · {{ item.review.reason }}
     </small>
@@ -58,6 +58,7 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
       <summary>原文依据 · {{ item.evidence.length }} 处</summary>
       <div class="stack tight">
         <div class="pair" v-for="(ref, i) in item.evidence" :key="i">
+          <small v-if="item.review?.evidence?.includes(i)" class="accent">审核引用</small>
           <p>{{ ref.quote }}</p>
           <button
             class="inline"

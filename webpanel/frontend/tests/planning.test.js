@@ -290,3 +290,35 @@ test('review of existing plans binds explicit IDs, model, mode and limits to con
   ])
     assert.ok(consent.includes(detail))
 })
+
+test('fully automated review discloses lookup scope, changes, protections and request ceiling', () => {
+  for (const kind of ['character', 'term']) {
+    const estimate = {
+      kind,
+      mode: 'full',
+      model: 'agent',
+      total: 3,
+      skipped: 1,
+      version: 's',
+      calls: 1,
+      max_calls: 7,
+    }
+    const group = { name: '组', recipient: 'example.test' }
+    const consent = planReviewConsent('甲', estimate, group)
+    for (const detail of [
+      '全自动审核 2 条',
+      '术语库',
+      '任意章节',
+      '记忆树',
+      '修正规则',
+      '忽略',
+      '剧透',
+      '人工锁',
+      '原文校验',
+      '最多 7 次',
+    ])
+      assert.ok(consent.includes(detail))
+    const smart = planReviewConsent('甲', { ...estimate, mode: 'smart' }, group)
+    assert.doesNotMatch(smart, /任意章节|修正规则|忽略/)
+  }
+})

@@ -297,3 +297,118 @@ class ReviewService(unittest.TestCase):
         self.source.write_text("已改写。")
         with self.assertRaises(storage.Conflict):
             service.run(packet)
+
+
+class AutomaticReview(ReviewWorkspace):
+    def plan(self, ids, kind="term", mode="full"):
+        return review.plan(
+            self.work,
+            kind=kind,
+            ids=ids,
+            mode=mode,
+            selection=SELECTION,
+            plan_version=self.book()["version"],
+        )
+
+    def apply(self, task, *votes):
+        client = FakeClient(
+            [
+                response(
+                    reviews=[
+                        {
+                            "index": i,
+                            "decision": "approve",
+                            "reason": "按原文使用，不提前揭露。",
+                            "evidence": [0],
+                            **vote,
+                        }
+                        for i, vote in enumerate(votes)
+                    ]
+                )
+            ]
+        )
+        return review.run(task, client)
+
+    def test_full_corrects_and_approves_early_term_but_keeps_existing_plan(self):
+        ids = self.seed("term", term(), term("永生"), term("新生"))
+        task = self.plan(ids)
+        changes = [{"start": 272, "translation": "Everlasting Life"}]
+        actions = {
+            "不死": {},
+            "永生": {"decision": "revise", "rules": changes},
+            "新生": {"decision": "reject"},
+        }
+        self.assertEqual(
+            self.apply(task, *(actions[p["entity"]] for p in task.pending)),
+            {"approve": 1, "revise": 1, "reject": 1},
+        )
+        early, revised, rejected = self.book()["items"]
+        self.assertEqual(early["status"], "approved")
+        self.assertEqual(early["review"]["evidence"], [0])
+        self.assertEqual(revised["rules"][0]["translation"], "Everlasting Life")
+        self.assertEqual(
+            revised["history"][0]["rules"][0]["translation"], "Immortality"
+        )
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(
+            {i["entity"] for i in planning.active(self.work, "term")}, {"不死", "永生"}
+        )
+
+    def test_cannot_revise_an_existing_human_rule_or_create_a_lock_conflict(self):
+        self.global_file.write_text(
+            json.dumps({"fixed_terms": {"不死": "Immortality"}})
+        )
+        ids = self.seed("term", term())
+        self.apply(
+            self.plan(ids),
+            {
+                "decision": "revise",
+                "rules": [{"start": 272, "translation": "Deathless"}],
+            },
+        )
+        record = self.book()["items"][0]
+        self.assertEqual(record["status"], "pending")
+        self.assertEqual(record["rules"][0]["translation"], "Immortality")
+        self.assertIn("人工指定", record["review"]["reason"])
+        manual = planning.update(
+            self.work,
+            {
+                "action": "save",
+                "kind": "character",
+                "item": proposal(),
+                "version": self.book()["version"],
+            },
+        )["items"][-1]
+        task = self.plan([manual["id"]], "character")
+        self.apply(
+            task, {"decision": "revise", "rules": [{"start": 1, "instruction": "改写"}]}
+        )
+        self.assertEqual(self.book()["items"][-1]["rules"], manual["rules"])
+        self.assertEqual(self.book()["items"][-1]["status"], "pending")
+
+    def test_overlapping_approvals_do_not_win_by_row_order_or_bypass_human_rejection(
+        self,
+    ):
+        ids = self.seed("character", benign(), benign(truth="另一个解释"))
+        self.assertFalse(self.plan(ids, "character", "smart").pending)
+        self.apply(self.plan(ids, "character"), {}, {})
+        self.assertFalse(planning.active(self.work))
+        self.batch(ids[:1], decision="reject")
+        for mode in ("full", "smart"):
+            self.assertFalse(self.plan(ids[1:], "character", mode).pending)
+
+    def test_revised_ranges_cannot_override_approved_rules(self):
+        ids = self.seed("character", benign(), proposal(truth="仅用于早期"))
+        self.batch(ids[:1])
+        original = self.book()["items"][0]
+        self.apply(
+            self.plan(ids[1:], "character"),
+            {
+                "decision": "revise",
+                "rules": [{"start": 111, "instruction": "叙述用语"}],
+            },
+        )
+        old, new = self.book()["items"]
+        self.assertEqual(old, original)
+        self.assertEqual(new["status"], "pending")
+        self.assertIn("已有生效规划", new["review"]["reason"])

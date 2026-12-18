@@ -271,6 +271,7 @@ async function save(action, item, values) {
               >
                 <option value="manual">手动批量</option>
                 <option value="smart">AI 智能审核</option>
+                <option value="full">AI 全自动审核</option>
               </select>
             </label>
             <div class="row wrap tight between">
