@@ -1,3 +1,5 @@
+import { transferBookPreferences } from './preferences.js'
+
 export function chapterTitle(n) {
   return Number(n) === 0 ? '简介' : `第 ${n} 章`
 }
@@ -7,10 +9,21 @@ export function bookRoute(work, name = 'reader', num) {
 export function lastChapterKey(work) {
   return 'novelkit:last-chapter:' + work
 }
-const analysisKey = (work, stage) => 'novelkit:' + stage + '-model:' + work
+export const translationKinds = ['translate', 'retranslate', 'refine']
+const modelStages = [
+  ...translationKinds,
+  'analysis',
+  'review',
+  'organize',
+  'character',
+  'term',
+  'plan-review-character',
+  'plan-review-term',
+]
+export const modelKey = (work, stage) => 'novelkit:' + stage + '-model:' + work
 export function analysisChoice(work, stage = 'analysis') {
   try {
-    const { profile_id, model } = JSON.parse(localStorage.getItem(analysisKey(work, stage)) || '{}')
+    const { profile_id, model } = JSON.parse(localStorage.getItem(modelKey(work, stage)) || '{}')
     if (typeof profile_id === 'string' && typeof model === 'string') return { profile_id, model }
   } catch {
     /* Ignore invalid or unavailable local preferences. */
@@ -20,8 +33,8 @@ export function rememberAnalysis(work, choice, stage = 'analysis') {
   try {
     if (choice) {
       const { profile_id, model } = choice
-      localStorage.setItem(analysisKey(work, stage), JSON.stringify({ profile_id, model }))
-    } else localStorage.removeItem(analysisKey(work, stage))
+      localStorage.setItem(modelKey(work, stage), JSON.stringify({ profile_id, model }))
+    } else localStorage.removeItem(modelKey(work, stage))
   } catch {
     /* The current selection still works without browser storage. */
   }
@@ -59,20 +72,20 @@ export function lastChapter(work) {
 export function draftPrefix(work) {
   return 'novelkit:draft:' + encodeURIComponent(work) + ':'
 }
-export function renameLocalBook(oldName, newName) {
-  if (oldName === newName) return
-  for (const stage of [
-    'analysis',
-    'review',
-    'organize',
-    'character',
-    'term',
-    'plan-review-character',
-    'plan-review-term',
-  ]) {
-    rememberAnalysis(newName, analysisChoice(oldName, stage), stage)
+function transferPreferences(oldName, newName) {
+  for (const stage of modelStages) {
+    if (newName) rememberAnalysis(newName, analysisChoice(oldName, stage), stage)
     rememberAnalysis(oldName, null, stage)
   }
+  transferBookPreferences(oldName, newName)
+}
+export function forgetLocalBook(work) {
+  remember(work, null)
+  transferPreferences(work)
+}
+export function renameLocalBook(oldName, newName) {
+  if (oldName === newName) return
+  transferPreferences(oldName, newName)
   try {
     const chapter = lastChapter(oldName)
     if (chapter != null) localStorage.setItem(lastChapterKey(newName), String(chapter))

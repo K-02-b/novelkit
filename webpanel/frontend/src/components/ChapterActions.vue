@@ -28,6 +28,7 @@ import StyleLink from './StyleLink.vue'
 import ModelDialog from './ModelDialog.vue'
 import TranslationAction from './TranslationAction.vue'
 import TranslationModelPicker from './TranslationModelPicker.vue'
+import { useTranslationModels } from '../useTranslationModels'
 import { taskGroups, translationTarget } from '../taskModels'
 const router = useRouter()
 const props = defineProps({ work: String, chapter: Object, disabled: Boolean })
@@ -39,10 +40,7 @@ const options = ref(null)
 const more = ref(null)
 const model = ref(null)
 const picker = ref(null)
-const choices = reactive({ translate: null, refine: null, retranslate: null })
-function selectModel(kind, choice) {
-  choices[kind] = choice
-}
+const { choices, selectModel } = useTranslationModels(props.work)
 function choose(kind) {
   picker.value.open(kind)
 }
@@ -52,7 +50,7 @@ const scopeNames = { all: '前后文择优', past: '只查前文', future: '只�
 const rag = usePreference('rag', true)
 const ragScope = usePreference('ragScope', 'all', { choices: Object.keys(scopeNames) })
 const ragAsk = usePreference('ragAsk', true)
-const semantic = usePreference('semantic.' + props.work, false)
+const semantic = usePreference('semantic.' + props.work, false, { syncTabs: true })
 const vectors = computed(() => props.chapter.insights?.semantic)
 let activateIndex = ''
 async function buildIndex() {
@@ -212,13 +210,16 @@ async function run(kind) {
   const rows = [...selected.value].sort((a, b) => a - b)
   const choice = choices[kind]
   const pickingAtClick = picking.value
-  const isCurrent = () =>
-    !disposed &&
-    choice === choices[kind] &&
-    props.chapter.version === version &&
-    picking.value === pickingAtClick &&
-    rows.length === selected.value.size &&
-    rows.every((row) => selected.value.has(row))
+  const isCurrent = () => {
+    if (disposed) return false
+    if (choice !== choices[kind]) throw new Error('本书的模型选择已更改，请核对后重新提交。')
+    return (
+      props.chapter.version === version &&
+      picking.value === pickingAtClick &&
+      rows.length === selected.value.size &&
+      rows.every((row) => selected.value.has(row))
+    )
+  }
   if (kind === 'retranslate' && !rows.length) return
   if (picking.value && (translating || !rows.length)) return
   if (more.value.open) more.value.close()
@@ -252,6 +253,8 @@ async function run(kind) {
       )
     )
       return
+    await savePrompt(kind)
+    if (!isCurrent()) return
     const body = {
       profile_version: status.version,
       ...choice,
@@ -271,8 +274,6 @@ async function run(kind) {
         observe: observe.value,
       })
     else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
-    await savePrompt(kind)
-    if (!isCurrent()) return
     await startJob(props.work, kind, body)
   } catch (e) {
     report(e)

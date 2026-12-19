@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { BookImage, BookOpen, BookOpenCheck, ChevronRight, Pencil, Trash2, X } from '@lucide/vue'
 import { notify, post, refreshWorks, remove, workPath } from '../api'
-import { bookRoute, remember, rememberAnalysis, renameLocalBook } from '../book'
+import { bookRoute, forgetLocalBook, renameLocalBook } from '../book'
 import { job, running } from '../jobs'
 
 const props = defineProps({ work: { type: Object, required: true } })
@@ -38,11 +38,7 @@ async function submit() {
       ? await post(workPath(old, '/rename'), { name: name.value.trim() })
       : await remove(workPath(old))
     if (rename) renameLocalBook(old, result.work)
-    else {
-      remember(old, null)
-      rememberAnalysis(old, null)
-      rememberAnalysis(old, null, 'review')
-    }
+    else forgetLocalBook(old)
     await refreshWorks()
     emit('changed', rename ? result.work : null)
     dialog.value?.close()

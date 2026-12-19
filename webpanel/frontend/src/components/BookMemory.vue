@@ -426,7 +426,7 @@ async function suggest() {
             :aria-pressed="filter === 'current'"
             @click="filter = filter === 'current' ? 'all' : 'current'"
           >
-            只看本章用到的
+            只看本章匹配的
           </button>
         </div>
         <p v-if="!memoryEnabled" class="warn">
@@ -513,7 +513,9 @@ async function suggest() {
               ></strong
             >
             <strong v-else>第 {{ item.chapter }} 章 · 第 {{ item.row }} 行</strong>
-            <small class="accent" v-if="selectedIds.has(item.id)">本章用到</small>
+            <small class="accent" v-if="selectedIds.has(item.id)">{{
+              memoryEnabled ? '本章匹配' : '本章匹配 · 已暂停'
+            }}</small>
             <small class="warn" v-else-if="item.stale"
               >{{ kind === 'cards' ? '原文依据失效' : '原文或译文变化' }} · 已停用</small
             >

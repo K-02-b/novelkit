@@ -8,7 +8,7 @@ import StoryMemory from '../components/StoryMemory.vue'
 const props = defineProps({ work: { type: String, required: true } })
 const router = useRouter()
 const memory = ref(null)
-const enabled = usePreference('memory.' + props.work, true)
+const enabled = usePreference('memory.' + props.work, true, { syncTabs: true })
 const canLeave = () => memory.value?.canLeave()
 onBeforeRouteLeave(canLeave)
 onBeforeRouteUpdate(canLeave)

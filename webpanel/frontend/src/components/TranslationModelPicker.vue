@@ -106,7 +106,9 @@ defineExpose({ open })
           <p v-if="!results.length" class="quiet">没有匹配的模型</p>
         </div>
         <p class="quiet">
-          仅用于{{ taskLabels[kind] }}，不会切换全局配置。<RouterLink class="text-link" to="/settings"
+          当前浏览器会记住本书的{{ taskLabels[kind] }}模型，不会切换全局配置。<RouterLink
+            class="text-link"
+            to="/settings"
             >管理配置组</RouterLink
           >
         </p>
