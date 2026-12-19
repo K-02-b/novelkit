@@ -10,7 +10,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_continuity import ORIGIN, SOURCE, Workspace, response
 
-from novelkit import context, memory, storage, story
+from novelkit import context, memory, storage, story, story_review
 from webpanel.services import continuity
 
 FIRST = {
@@ -92,6 +92,28 @@ class Timeline(Workspace):
         self.post("restore", ids=keys[:1])
         self.post("approve", ids=keys[:1])
         self.assertEqual(len(self.select(5)), 1)
+
+    def test_cross_page_review_uses_one_selection_and_checks_every_revision(self):
+        drafts = [{**FIRST, "kind": "event", "value": f"事件{n}"} for n in range(1002)]
+        story.add_drafts(self.work, drafts)
+        book = story.book(self.work)
+        rows = book["items"][:-1]
+        ids = [i["id"] for i in rows]
+        expected = {i["id"]: i["revision"] for i in rows}
+        for mode in ("smart", "full"):
+            estimate = story_review.plan(self.work, mode=mode, ids=ids)
+            self.assertEqual(estimate["count"], len(ids))
+
+        request = {"action": "approve", "version": book["version"], "ids": ids}
+        changed = {**expected, ids[-1]: "outdated"}
+        with self.assertRaises(storage.Conflict):
+            story.update(self.work, {**request, "expected": changed})
+        self.assertEqual(story.book(self.work)["version"], book["version"])
+
+        result = story.update(self.work, {**request, "expected": expected})
+        approved = {i["id"] for i in result["items"] if i["status"] == "approved"}
+        self.assertEqual(approved, set(ids))
+        self.assertEqual(result["items"][-1]["status"], "pending")
 
     def test_binding_checks_chapter_and_edits_return_to_review(self):
         old = storage.version(self.work, 1)

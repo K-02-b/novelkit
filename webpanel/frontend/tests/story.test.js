@@ -14,11 +14,16 @@ import {
   keepSelection,
 } from '../src/story.js'
 
-test('refresh preserves only unchanged, valid, on-page selections', () => {
+test('refresh preserves only unchanged, valid selections across matching pages', () => {
   const rows = ['same', 'edited', 'stale', 'moved'].map((id) => ({ id, revision: id + '1' }))
   const previous = new Map(rows.map((row) => [row.id, row]))
   const page = [rows[0], { ...rows[1], revision: 'edited2' }, { ...rows[2], stale: true }]
   assert.deepEqual(keepSelection([...previous.keys()], page, previous), ['same'])
+  const nextPage = [{ id: 'new', revision: 'new1' }, rows[3]]
+  assert.deepEqual(keepSelection([...previous.keys()], [...page, ...nextPage], previous), [
+    'same',
+    'moved',
+  ])
 })
 
 test('manual writes bind all selected revisions or the original editor revision', () => {
