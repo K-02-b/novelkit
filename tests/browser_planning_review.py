@@ -286,6 +286,8 @@ def review_request(ui, title):
 def undo(ui):
     page = ui.page
     page.reload()
+    expect(ui.field("规划状态")).to_have_value("approved")
+    ui.field("规划状态").select_option("pending")
     page.locator("summary").filter(has_text="批量审核").click()
     page.locator("summary").filter(has_text="审核记录").click()
     batches = ui.field("规划审核批次")

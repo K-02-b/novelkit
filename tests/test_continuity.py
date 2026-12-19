@@ -380,6 +380,104 @@ class BookMemory(Workspace):
 
 
 class ReviewAndWriteback(Workspace):
+    def test_english_hyphens_do_not_introduce_negative_numbers(self):
+        for zh, en in [
+            ("他们遇到了30级的首领。", "They met a level-30 boss."),
+            ("等级为２的技能。", "A Tier-2 skill."),
+            ("B52轰炸机。", "A B-52 bomber."),
+            ("距离为30到40米。", "The distance was 30-40 meters."),
+            ("日期为2025年8月14日。", "The date was 2025-08-14."),
+            ("生命值-30。", "HP-30."),
+            ("气温为负30度。", "It was negative-30 degrees."),
+            ("气温为零下30度。", "It was −30 degrees."),
+        ]:
+            with self.subTest(en=en):
+                self.assertFalse(quality.risk(zh, en, {}, {}))
+                self.assertFalse(review.inspect(zh, en))
+        for zh, en in [
+            ("他们遇到了30级的首领。", "They met a level -30 boss."),
+            ("气温为30度。", "It was −30 degrees."),
+            ("气温为30度。", "It was minus 30 degrees."),
+            ("数值是负30。", "It was level-30."),
+            ("生命值HP-30。", "HP +30."),
+            ("增益：ATK-20%。", "Buff: ATK +20%."),
+        ]:
+            with self.subTest(en=en):
+                self.assertIn("正负号", quality.risk(zh, en, {}, {}))
+                self.assertIn("正负号", str(review.inspect(zh, en)))
+        self.assertIn(
+            "计量单位", quality.risk("距离为30到40米。", "30 - 40 kilometers.", {}, {})
+        )
+
+    def test_level_hyphen_saves_initial_translation_without_pending(self):
+        self.chapter(6, "第6章 首领\n他们的装备都来自这些30级的首领。")
+        en = ["Chapter 06: The Boss", "All their gear came from these level-30 bosses."]
+        engine = self.engine([response(translated_content=en)], n=6)
+        self.assertEqual(engine.translate_chapter(6).status, "ok")
+        self.assertEqual((self.work / "6_translated.txt").read_text(), "\n".join(en))
+        self.assertFalse((self.root / ".pending").exists())
+        [record] = continuity.scan(self.work, "5")["chapters"]
+        self.assertEqual(record["issues"], [])
+        self.assertEqual(record["pending"], 0)
+        self.assertFalse(record["initial"])
+
+    def test_soft_hints_are_logged_and_reviewable_without_blocking_publication(self):
+        zh = "在经历了那么多漫长而艰难的岁月之后，他们终于又一次回到了故乡。"
+        en = "They finally came home again."
+        for n, source, lines, hint in [
+            (300, zh, [en], "较短"),
+            (
+                301,
+                "雨下了一整晚。\n他独自站在门口。",
+                ["As the rain fell all night,", "he stood alone by the door."],
+                "逗号",
+            ),
+        ]:
+            self.chapter(n, source)
+            engine = self.engine([response(translated_content=lines)], n=n)
+            with patch.object(quality.ui, "warn") as warn:
+                self.assertEqual(engine.translate_chapter(n).status, "ok")
+            self.assertIn(hint, str(warn.call_args_list))
+            self.assertEqual(
+                (self.work / f"{n}_translated.txt").read_text(), "\n".join(lines)
+            )
+            [record] = continuity.scan(self.work, str(n - 1))["chapters"]
+            self.assertEqual(record["pending"], 0)
+            self.assertIn(hint, str(record["issues"]))
+        self.assertIn(
+            "正负号",
+            quality.risk(zh + "\n零下30度。", en + "\nIt was 30 degrees.", {}, {}),
+        )
+        self.assertIn(
+            "固定译名",
+            quality.risk(
+                zh,
+                en,
+                {"fixed_terms": {"故乡": "Homeland"}},
+                {},
+                draft="Back in Homeland.",
+            ),
+        )
+
+    def test_blank_previous_file_is_still_a_first_translation(self):
+        self.chapter(300, "气温为零下30度。", " \n\t")
+        engine = self.engine(
+            [response(translated_content="It was 30 degrees.")], "--force"
+        )
+        with self.assertRaisesRegex(storage.Conflict, "正负号"):
+            engine.translate_chapter(300)
+        [record] = continuity.scan(self.work, "299")["chapters"]
+        self.assertTrue(record["initial"])
+        self.assertEqual(record["pending"], 1)
+        self.assertEqual(record["issues"], [])
+        info = continuity.insights(
+            self.work, 300, library.read_chapter(self.work, 300), record["version"]
+        )
+        self.assertFalse(info["issues"])
+        draft = continuity.candidate(self.work, 300, info["pending"][0]["id"])
+        self.assertFalse(draft["before"].strip())
+        self.assertEqual(draft["after"], "It was 30 degrees.")
+
     def test_unit_sign_numeric_substitutions_and_missing_actions(self):
         for zh, en, message in [
             ("气温降至-20度。", "The temperature fell to 20 degrees.", "正负号"),
@@ -390,7 +488,13 @@ class ReviewAndWriteback(Workspace):
             ("方舟已经漂流了42天。", "They lived.", "缺少数字"),
             (SOURCE, "Don't worry, I'm here.", "译文过短"),
             (SOURCE, "Don't panic, I'll take care of it.", "译文过短"),
+            (
+                "他下令关闭所有城门，派兵封锁了整座城市，又杀死了两个知道秘密的侍卫。",
+                "He closed the city gates.",
+                "译文过短",
+            ),
             ("“回去！”", "Go back,", "逗号"),
+            ("一切都结束了。\n他走了。", "It was all over,\nHe left.", "逗号"),
         ]:
             with self.subTest(zh=zh, en=en):
                 self.assertIn(message, quality.risk(zh, en, {}, {}))

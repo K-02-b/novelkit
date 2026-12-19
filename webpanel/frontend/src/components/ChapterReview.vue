@@ -20,7 +20,11 @@ const preferredView = usePreference('review.comparison', 'changes', {
   scope: () => props.work,
   choices: ['changes', 'source', 'before'],
 })
-const show = ref(preferredView.value)
+const initial = computed(() =>
+  candidate.value ? !candidate.value.before?.trim() : !props.chapter.en_paragraphs,
+)
+// The first translation has no comparison baseline. Leave the book's saved view intact.
+const show = computed(() => (initial.value ? 'source' : preferredView.value))
 const report = shallowRef(null)
 const count = ref(0)
 const scanning = ref(false)
@@ -46,6 +50,7 @@ function currentResults() {
     record.version = page.version
     record.issues = insights.value.issues
     record.pending = insights.value.pending.length
+    record.initial = !page.en_paragraphs
     report.value = { ...state }
   }
 }
@@ -55,7 +60,8 @@ const groups = computed(() => {
   const text = filter.value.trim().toLowerCase()
   return (report.value?.results || []).flatMap((r) => {
     const chapter = !text || String(r.chapter).includes(text)
-    const pending = chapter || '候选稿'.includes(text) ? r.pending : 0
+    const matches = '候选稿'.includes(text) || (r.initial && '初译待确认'.includes(text))
+    const pending = chapter || matches ? r.pending : 0
     const issues = chapter
       ? r.issues
       : r.issues.filter((i) => [i.zh, i.en, ...i.reasons].join(' ').toLowerCase().includes(text))
@@ -137,7 +143,6 @@ async function compare(item) {
     if (current.version !== props.chapter.version) throw new Error('章节已变动，请先刷新')
     candidate.value = current
     draft.value = current.after
-    show.value = current.before ? preferredView.value : 'source'
     emit('top')
   } catch (e) {
     error.value = e.message
@@ -149,9 +154,14 @@ async function compare(item) {
 async function finish(action) {
   const value = candidate.value
   const accept = action === 'accept'
-  const text = accept
-    ? '已核对完整译文？将保存编辑后的整章译文，已有译文会先备份。本次不会导入模型生成的术语。'
-    : '保留现有译文并从待核对列表移除候选稿？候选原文件会保留在 .pending 目录。'
+  const first = initial.value
+  const text = first
+    ? accept
+      ? '将编辑后的初译保存为本章正式译文？仅保存正文，不导入模型生成的术语。'
+      : '忽略这份初译？不会保存本章译文或刚才的编辑。初译原文件保留在 .pending 目录。'
+    : accept
+      ? '已核对完整译文？将保存编辑后的整章译文，已有译文会先备份。本次不会导入模型生成的术语。'
+      : '保留现有译文并从待核对列表移除候选稿？候选原文件会保留在 .pending 目录。'
   if (!confirm(text)) return
   writing.value = true
   error.value = ''
@@ -163,7 +173,8 @@ async function finish(action) {
     })
     writing.value = false
     candidate.value = null
-    notify(accept ? '已保存核对后的译文' : '已保留原稿')
+    if (first) notify(accept ? '已保存本章初译' : '已忽略初译，未保存译文')
+    else notify(accept ? '已保存核对后的译文' : '已保留原稿')
     emit('saved', data.changed)
   } catch (e) {
     error.value = e.message
@@ -190,16 +201,17 @@ const differences = computed(() => {
       <div class="stack tight">
         <div class="row wrap between">
           <button class="small ghost" @click="back"><ArrowLeft />返回校对</button>
-          <strong>核对候选稿</strong>
+          <strong>{{ initial ? '初译待确认' : '核对候选稿' }}</strong>
         </div>
         <p class="warn">{{ candidate.reason }}</p>
-        <div class="row tight wrap">
+        <small v-if="initial">中文原文</small>
+        <div v-else class="row tight wrap">
           <button
             v-for="(label, id) of { changes: '看改动', source: '中文原文', before: '原译文' }"
             :key="id"
             class="small"
             :aria-pressed="show === id"
-            @click="show = preferredView = id"
+            @click="preferredView = id"
           >
             {{ label }}
           </button>
@@ -221,36 +233,42 @@ const differences = computed(() => {
         <template v-else>
           <p v-if="show === 'changes'" class="tip">段数已变化，请对照下方原译文核对整章。</p>
           <p class="pair change-list">
-            {{ show === 'source' ? candidate.original : candidate.before || '此章暂无译文' }}
+            {{ show === 'source' ? candidate.original : candidate.before }}
           </p>
         </template>
         <label
-          >候选译文 · 可编辑整章
+          >{{ initial ? '初译' : '候选译文' }} · 可编辑整章
           <textarea v-model="draft" aria-label="候选译文" class="en" rows="8" :readonly="writing" />
         </label>
         <p class="tip">仅保存译文，不写入模型生成的术语。候选原文件保留在 .pending 目录。</p>
         <div class="row wrap between">
-          <button :disabled="writing" @click="finish('dismiss')">保留原稿</button>
+          <button :disabled="writing" @click="finish('dismiss')">
+            {{ initial ? '忽略初译' : '保留原稿' }}
+          </button>
           <button
             class="primary"
             :disabled="writing || !!running || !draft.trim()"
             @click="finish('accept')"
           >
-            采用核对稿
+            {{ initial ? '采用初译' : '采用核对稿' }}
           </button>
         </div>
       </div>
     </template>
     <template v-else>
       <div v-if="insights?.pending.length" class="stack tight">
-        <strong class="warn">有 {{ insights.pending.length }} 份候选稿未写回</strong>
+        <strong v-if="initial" class="warn">初译待确认 · {{ insights.pending.length }} 份</strong>
+        <strong v-else class="warn">有 {{ insights.pending.length }} 份候选稿未写回</strong>
+        <p v-if="initial" class="tip">
+          初译暂存在 .pending 目录。请对照中文原文，采用后才会保存为正式译文。
+        </p>
         <div class="entry row wrap" v-for="item in insights.pending" :key="item.id">
           <div class="flex">
             <p>{{ item.reason }}</p>
             <small>{{ item.file }}</small>
           </div>
           <button class="small" :disabled="loading || scanning" @click="compare(item)">
-            对比候选稿
+            {{ initial ? '核对初译' : '对比候选稿' }}
           </button>
         </div>
       </div>
@@ -276,7 +294,7 @@ const differences = computed(() => {
             type="search"
             v-model="filter"
             aria-label="筛选全书校对"
-            placeholder="查章号、译名、提示或候选稿"
+            placeholder="查章号、译名、提示、初译或候选稿"
           />
           <p v-if="!groups.length" class="tip">
             {{ filter ? '没有符合条件的提示' : '本次没有发现规则命中的问题' }}
@@ -289,7 +307,7 @@ const differences = computed(() => {
                 class="small"
                 @click="$emit('jump', { number: r.chapter, version: r.version })"
               >
-                核对 {{ r.pending }} 份候选稿
+                核对 {{ r.pending }} 份{{ r.initial ? '初译' : '候选稿' }}
               </button>
             </div>
             <button
@@ -312,7 +330,7 @@ const differences = computed(() => {
           <small>显示此标签页上次扫描的结果。编辑其他章节或术语后，请重新扫描。</small>
         </div>
       </div>
-      <div class="stack tight">
+      <div v-if="chapter.en_paragraphs || !insights?.pending.length" class="stack tight">
         <strong class="row tight"><FileCheck2 />本章 · {{ insights?.issues.length }} 行提示</strong>
         <p class="tip" v-if="insights?.warning">{{ insights.warning }}</p>
         <p class="pair" v-else-if="!chapter.en_paragraphs">翻译后可在这里核对本章。</p>

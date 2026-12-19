@@ -146,6 +146,8 @@ def run(page, root, base, model):
     page.locator(".chapter-nav .next-pending").click()
     in_chapter(2)
     page.locator(".chapter-picker").click()
+    expect(button("待翻译 8")).to_have_attribute("aria-pressed", "true")
+    page.locator(".chapter-filters").get_by_role("button", name="全部").click()
     search.fill("1")
     search.press("Enter")
     in_chapter(1)

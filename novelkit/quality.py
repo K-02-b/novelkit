@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections import Counter
 from contextlib import contextmanager
+from typing import NamedTuple
 
 from . import align, glossary, memory, storage, styles, text, ui
 
@@ -25,7 +26,8 @@ _MEASURES = {
     "percent": r"%|percent\b",
 }
 _QUANTITY = re.compile(
-    r"(?:(?P<sign>零下|负|minus\b|negative\b|[−-])\s*)?(?P<value>[0-9]+(?:\.[0-9]+)?)"
+    r"(?:(?P<sign>零下|负|\b(?:minus|negative)\b(?:\s*[-−])?|[−-])\s*)?"
+    r"(?P<value>[0-9]+(?:\.[0-9]+)?)"
     r"\s*(?:[- ]?(?:"
     + "|".join(f"(?P<{k}>{v})" for k, v in _MEASURES.items())
     + r"))?",
@@ -39,6 +41,10 @@ SPELLED_NUMBER = re.compile(
     re.IGNORECASE,
 )
 _HAN = re.compile(r"[\u3400-\u9fff]")
+# In stat readouts the sign often touches the label, e.g. "HP-30".
+_STAT = re.compile(
+    r"(?<![a-z])(?:hp|mp|sp|xp|exp|atk|def|str|dex|int|agi|vit)$", re.IGNORECASE
+)
 
 
 def _measures(value):
@@ -46,17 +52,31 @@ def _measures(value):
     normalized = unicodedata.normalize("NFKC", value)
     normalized = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", normalized)
     for m in _QUANTITY.finditer(normalized):
-        # A dash in a range or a date is not a minus sign.
-        if m["sign"] in ("-", "−") and re.search(r"\d\s*$", normalized[: m.start()]):
-            continue
+        negative = bool(m["sign"])
+        if m["sign"] in ("-", "−"):
+            prefix = normalized[: m.start()]
+            # A joined English compound such as level-30 is unsigned. A standalone
+            # -30, a mathematical minus, and Chinese text such as 气温-30 stay signed.
+            compound = (
+                m["sign"] == "-"
+                and m.start("value") == m.end("sign")
+                and re.search(r"[A-Za-z]$", prefix)
+                and not _STAT.search(prefix)
+            )
+            # Keep both endpoints (including their units) for dates and ranges.
+            negative = not (compound or re.search(r"\d\s*$", prefix))
         number = m["value"].lstrip("0") or "0"
         unit = m.lastgroup if m.lastgroup in _MEASURES else None
-        result.setdefault(number, []).append((bool(m["sign"]), unit))
+        result.setdefault(number, []).append((negative, unit))
     return result
 
 
-def detail_risk(zh, en):
-    """High-confidence, local warnings. Ambiguous wording belongs in the review panel."""
+class _Finding(NamedTuple):
+    message: str
+    blocking: bool = True
+
+
+def _detail(zh, en, following=""):
     han = len(_HAN.findall(zh))
     words = len(_WORDS.findall(en))
     if (
@@ -65,7 +85,7 @@ def detail_risk(zh, en):
         and not numbers(en)
         and not SPELLED_NUMBER.search(en)
     ):
-        return "译文过短且缺少数字，请核对是否漏译"
+        return _Finding("译文过短且缺少数字，请核对是否漏译")
     if re.search(r"\d", zh) and re.search(r"\d", en):
         before, after = _measures(zh), _measures(en)
         for key in before.keys() & after.keys():
@@ -73,11 +93,9 @@ def detail_risk(zh, en):
             if len(a) != len(b):
                 continue
             if sum(x[0] for x in a) != sum(x[0] for x in b):
-                return f"请核对 {key} 的正负号"
+                return _Finding(f"请核对 {key} 的正负号")
             if all(x[1] for x in a + b) and Counter(a) != Counter(b):
-                return f"请核对 {key} 的计量单位"
-    if re.search(r"[。！？!?][”」』\"]?$", zh) and re.search(r"[,，][\"'”]?$", en):
-        return "译文停在逗号处，疑似未译完"
+                return _Finding(f"请核对 {key} 的计量单位")
     if (
         (han >= 24 and words * 5 < han)
         or (han >= 15 and words <= 5 and re.search(r"[”」』].{5,}", zh))
@@ -87,8 +105,35 @@ def detail_risk(zh, en):
             and len(re.findall(r"[，。；]", zh.rsplit("”", 1)[-1])) >= 3
         )
     ):
-        return "译文过短，请核对漏译的动作或对白"
-    return ""
+        # Length alone is weak evidence for a complete, moderately condensed
+        # narrative sentence. Keep dialogue, missing numbers and severe cuts gated.
+        condensed = (
+            words >= 5
+            and words * 8 >= han
+            and not re.search(r'["“”「」『』]', zh)
+            and not re.search(r"[。！？!?；;]", zh[:-1])
+            and len(re.findall(r"[，,、]", zh)) <= 1
+            and re.search(r"[.!?]$", en)
+            and not (numbers(zh) - numbers(en))
+        )
+        if condensed:
+            return _Finding("译文较短，请核对是否漏译", blocking=False)
+        return _Finding("译文过短，请核对漏译的动作或对白")
+    if re.search(r"[。！？!?][”」』\"]?$", zh) and re.search(r"[,，][\"'”]?$", en):
+        if (
+            en.endswith(",")
+            and re.match(r"[a-z]", following)
+            and not (numbers(zh) - numbers(en))
+        ):
+            return _Finding("译文在逗号后跨段，请核对衔接", blocking=False)
+        return _Finding("译文停在逗号处，请核对是否译完")
+    return None
+
+
+def detail_risk(zh, en):
+    """Local review also shows advisory findings that do not prevent publication."""
+    finding = _detail(zh, en)
+    return finding.message if finding else ""
 
 
 def numbers(value):
@@ -103,7 +148,9 @@ def numbers(value):
     )
 
 
-def risk(source, candidate, terms, payload, *, draft="", allowed_terms=()):
+def risk(
+    source, candidate, terms, payload, *, draft="", allowed_terms=(), warnings=None
+):
     """Catch obvious substitutions. Omission of a digit alone can mean it was spelled out."""
     originals, revised = (
         align.split_paragraphs(source),
@@ -113,9 +160,16 @@ def risk(source, candidate, terms, payload, *, draft="", allowed_terms=()):
         return "译文段落大量合并，无法可靠对齐"
     if len(originals) == len(revised):
         for row, (zh, en) in enumerate(zip(originals, revised), 1):
-            issue = detail_risk(zh, en)
-            if issue:
-                return (f"第 {row} 段" if len(originals) > 1 else "") + issue
+            following = revised[row] if row < len(revised) else ""
+            finding = _detail(zh, en, following)
+            if finding:
+                message = (
+                    f"第 {row} 段" if len(originals) > 1 else ""
+                ) + finding.message
+                if finding.blocking:
+                    return message
+                if warnings is not None:
+                    warnings.append(message)
             before, after = numbers(zh), numbers(en)
             if before - after and after - before:
                 return f"第 {row} 段的数字不一致"
@@ -293,7 +347,9 @@ def commit(
                 translated,
                 "旧译文段落大量合并，选中的部分原文将替换全部英文，请先核对段落对齐",
             )
+        notices = []
         for row, original, candidate in checks:
+            warnings = []
             if row is None:
                 previous = text.read_text(str(work / f"{number}_translated.txt"), "")
             else:
@@ -305,14 +361,21 @@ def commit(
                 payload,
                 draft=previous or "",
                 allowed_terms=allowed,
+                warnings=warnings,
             )
+            where = f"第 {row} 行" if row else ""
             if problem:
-                where = f"第 {row} 行" if row else ""
                 storage.keep_pending(
                     work, number, translated, where + problem, expected=revision
                 )
+            notices.extend(where + message for message in warnings)
         with storage.translation_commit(work, number, revision, translated):
             yield
+        if notices:
+            ui.warn(
+                f"第 {number} 章已保存，有 {len(notices)} 处校对提示，"
+                + "、".join(notices[:3])
+            )
 
 
 def reject_regression(source, draft, candidate, relevant, payload):
