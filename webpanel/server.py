@@ -410,7 +410,7 @@ def api_continuity(handler, match, body, query) -> None:
     if work is None:
         return _error(handler, "作品不存在", 404)
     groups = match.groupdict()
-    number = int(groups.get("num") or 0)
+    number = int(groups["num"]) if groups.get("num") is not None else None
     if groups.get("token"):
         change = body if handler.command == "POST" else None
         result = continuity.candidate(work, number, groups["token"], change)
@@ -418,6 +418,8 @@ def api_continuity(handler, match, body, query) -> None:
         result = continuity.preview(work, number, body)
     elif groups.get("action") == "suggest":
         result = continuity.suggest(work, number, body)
+    elif groups.get("action") == "status":
+        result = {"semantic": semantic.status(work)}
     elif groups.get("scan"):
         result = continuity.scan(work, query.get("after", ["-1"])[0])
     elif handler.command == "POST":
@@ -1097,7 +1099,8 @@ ROUTES: List[Route] = [
     ("GET", _COVER_ASSET, api_cover_asset),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|planning|review-trace)$"), api_story),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/(?P<section>story|observer|review|planning)$"), api_story),
-    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})$"), api_continuity),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<action>status)$"), api_continuity),
+    ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/memory(?:/(?P<num>\d{1,9}))?$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory$"), api_continuity),
     ("POST", re.compile(r"^/api/works/(?P<work>[^/]+)/memory/(?P<num>\d{1,9})/(?P<action>preview|suggest)$"), api_continuity),
     ("GET", re.compile(r"^/api/works/(?P<work>[^/]+)/review/(?P<scan>scan)$"), api_continuity),

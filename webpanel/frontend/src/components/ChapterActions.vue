@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, watch, onScopeDispose, onMounted } from 'vue'
+import { ref, computed, watch, onScopeDispose, onMounted } from 'vue'
 import {
   NotebookPen,
   BookOpenCheck,
@@ -10,7 +10,6 @@ import {
   Trash2,
   Plus,
   PencilLine,
-  Save,
   X,
   SlidersHorizontal,
   Ellipsis,
@@ -21,10 +20,11 @@ import {
   Check,
 } from '@lucide/vue'
 import { useRouter } from 'vue-router'
-import { report, request, workPath, post, usePreference, useLoader } from '../api'
+import { report, request } from '../api'
 import { running, startJob, job, finished } from '../jobs'
 import { bookRoute, glossaryRows, chapterTitle } from '../book'
 import StyleLink from './StyleLink.vue'
+import TranslationSettings from './TranslationSettings.vue'
 import ModelDialog from './ModelDialog.vue'
 import TranslationAction from './TranslationAction.vue'
 import TranslationModelPicker from './TranslationModelPicker.vue'
@@ -46,23 +46,7 @@ function choose(kind) {
 }
 const actions = ref(null)
 const outside = ref(false)
-const scopeNames = { all: '前后文择优', past: '只查前文', future: '只查后文' }
-const rag = usePreference('rag', true)
-const ragScope = usePreference('ragScope', 'all', { choices: Object.keys(scopeNames) })
-const ragAsk = usePreference('ragAsk', true)
-const semantic = usePreference('semantic.' + props.work, false, { syncTabs: true })
-const vectors = computed(() => props.chapter.insights?.semantic)
-let activateIndex = ''
-async function buildIndex() {
-  if (disabled.value || !(await closeOptions())) return
-  try {
-    if (await startJob(props.work, 'index-book', {})) {
-      if (!vectors.value?.indexed) activateIndex = job.current?.id
-    }
-  } catch (e) {
-    report(e)
-  }
-}
+const settings = ref(null)
 const autoRefine = ref(false)
 const observe = ref(false)
 const hints = computed(() => props.chapter.insights?.issues.length || 0)
@@ -101,74 +85,10 @@ const canRefine = computed(() => props.chapter.en_paragraphs > 0 && props.chapte
 const disabled = computed(() => pending.value || running.value || props.disabled)
 const count = computed(() => selected.value.size)
 const termCount = computed(() => glossaryRows(props.chapter.glossary, props.chapter.num).length)
-const path = workPath(props.work, '/snippets')
-const { error, load } = useLoader()
-const kinds = ref([])
-const snippets = reactive({})
-const saved = reactive({})
-const snippetTab = ref('translate')
-const saving = ref(false)
-const promptFailure = ref('')
-const closing = ref(false)
-let queue = Promise.resolve()
-function fetchPrompts() {
-  load(
-    (signal) => request(path, { signal }),
-    (data) => {
-      kinds.value = data.kinds
-      Object.assign(saved, data.snippets)
-      Object.assign(snippets, data.snippets)
-    },
-  )
-}
-fetchPrompts()
-
-// A blur immediately before a job click must not let the CLI see an old instruction.
-function savePrompt(kind) {
-  const snapshot = snippets[kind]
-  queue = queue
-    .catch(() => {})
-    .then(async () => {
-      if (snapshot === undefined || snapshot === saved[kind]) return
-      saving.value = true
-      try {
-        await post(path, { kind, text: snapshot })
-        saved[kind] = snapshot
-        promptFailure.value = ''
-      } finally {
-        saving.value = false
-      }
-    })
-  return queue
-}
-function saveCurrent() {
-  savePrompt(snippetTab.value).catch((e) => {
-    promptFailure.value = e.message
-  })
-}
 async function closeOptions() {
-  if (closing.value) return false
-  closing.value = true
-  try {
-    for (const { id } of kinds.value) {
-      if (snippets[id] !== saved[id]) snippetTab.value = id
-      await savePrompt(id)
-    }
-    promptFailure.value = ''
-    options.value?.close()
-    return !disposed
-  } catch (e) {
-    promptFailure.value = e.message
-    return false
-  } finally {
-    closing.value = false
-  }
-}
-function discardPrompt() {
-  if (!confirm('放弃未能保存的补充提示词吗？')) return
-  Object.assign(snippets, saved)
-  promptFailure.value = ''
+  if (!(await settings.value.flush())) return false
   options.value.close()
+  return true
 }
 async function changeStyle() {
   if (await closeOptions())
@@ -176,7 +96,7 @@ async function changeStyle() {
 }
 function showOptions() {
   more.value.close()
-  snippetTab.value = canRefine.value ? 'refine' : 'translate'
+  settings.value.selectTab(canRefine.value ? 'refine' : 'translate')
   options.value.showModal()
 }
 function manage(action) {
@@ -193,10 +113,6 @@ function reset() {
 }
 watch(() => props.chapter.version, reset)
 watch(finished, (meta) => {
-  if (meta.kind === 'index-book' && meta.id === activateIndex && meta.work === props.work) {
-    if (meta.state === 'done') semantic.value = true
-    activateIndex = ''
-  }
   if (meta.work === props.work && meta.chapter === props.chapter.num && meta.state === 'done') reset()
 })
 watch(picking, (enabled) => {
@@ -253,18 +169,14 @@ async function run(kind) {
       )
     )
       return
-    await savePrompt(kind)
+    await settings.value.savePrompt(kind)
     if (!isCurrent()) return
     const body = {
       profile_version: status.version,
       ...choice,
       chapter: num,
       version,
-      rag: rag.value,
-      rag_scope: ragScope.value,
-      rag_ask: ragAsk.value,
-      no_memory: !memoryEnabled.value,
-      semantic: !!(rag.value && semantic.value && vectors.value?.ready && vectors.value?.indexed),
+      ...settings.value.retrieval,
     }
     if (translating)
       Object.assign(body, {
@@ -346,9 +258,7 @@ async function run(kind) {
         </button>
         <StyleLink :work="work" :chapter="chapter" />
         <button class="small ghost" aria-label="翻译选项" aria-haspopup="dialog" @click="showOptions">
-          <SlidersHorizontal />翻译选项<span class="option-hint">{{
-            rag ? scopeNames[ragScope] : '检索已关'
-          }}</span>
+          <SlidersHorizontal />翻译选项<span class="option-hint">{{ settings?.hint }}</span>
         </button>
         <button
           class="icon ghost"
@@ -419,112 +329,35 @@ async function run(kind) {
           <h2 class="row tight" id="options-title"><SlidersHorizontal />翻译选项</h2>
           <button class="ghost icon" aria-label="关闭翻译选项" @click="closeOptions"><X /></button>
         </div>
-        <div class="stack tight">
-          <div>
+        <TranslationSettings
+          ref="settings"
+          :work="work"
+          :vectors="chapter.insights?.semantic"
+          :disabled="disabled"
+          v-model:memory-enabled="memoryEnabled"
+          @close="options.close()"
+        >
+          <div class="stack tight">
+            <strong>仅本章</strong>
             <label class="check"
-              ><input type="checkbox" v-model="memoryEnabled" />使用本书记忆卡与已校译例</label
+              ><input type="checkbox" v-model="observe" />整章翻译后自动提取剧情记忆</label
             >
             <p class="quiet">
-              同时控制剧情记忆、翻译偏好和规划指令。按作品保存在当前浏览器。关闭后仍使用已审定的术语译名，并在本地按规划限制后文引用。
+              成功后另发本章中文原文给模型，可能产生额外费用。可到「作品管理 → 审核中心」审核草稿。
             </p>
+            <label class="check"><input type="checkbox" v-model="autoRefine" />整章翻译后自动审校</label>
+            <p class="quiet">请模型核对原文、人物口吻与初稿，按需重译。额外调用模型 1 至 2 次。</p>
+            <label v-if="canRefine" class="check"
+              ><input type="checkbox" v-model="ignoreDraft" />精修时忽略初稿</label
+            >
+            <label class="check"
+              ><input type="checkbox" v-model="rebuild" />重建本章术语<span v-if="termCount"
+                >（当前 {{ termCount }} 条）</span
+              ></label
+            >
+            <p class="quiet">重建仅在整章翻译时生效，会保留手工指定的词条。</p>
           </div>
-          <label class="check"><input type="checkbox" v-model="rag" />跨章检索 RAG</label>
-          <template v-if="rag">
-            <select aria-label="检索范围" v-model="ragScope">
-              <option v-for="(label, id) of scopeNames" :key="id" :value="id">{{ label }}</option>
-            </select>
-            <label class="check"><input type="checkbox" v-model="ragAsk" />模型提名关键词</label>
-            <p class="quiet">提名关键词会额外调用模型。检索偏好在此浏览器中保留。</p>
-            <div v-if="vectors?.ready" class="stack tight">
-              <label class="check" v-if="vectors.indexed"
-                ><input type="checkbox" v-model="semantic" />用本地向量补查近义段落</label
-              >
-              <div>
-                <button class="small" :disabled="disabled" @click="buildIndex">
-                  {{ vectors.indexed ? '更新本地向量索引' : '建立并启用本地向量索引' }}
-                </button>
-              </div>
-              <p class="quiet">
-                仅在本机处理中文原文。新增或改过的章节需更新索引。检索到的原文会随翻译请求发送。
-              </p>
-            </div>
-            <details v-else class="embedding-guide">
-              <summary>可选的本地语义检索</summary>
-              <p class="quiet">
-                需要补查近义表达时，在面板所在电脑进入项目目录，激活面板的 Python
-                环境，依次执行以下命令。常规检索无需安装。
-              </p>
-              <pre>
-python -m pip install -r requirements-semantic.txt
-python scripts/index_book.py --fetch-model</pre>
-              <p class="quiet">
-                第二条命令会从 Hugging Face 下载约 24 MB
-                的模型并校验，不发送书稿。重启面板并刷新后可建立索引。
-              </p>
-            </details>
-          </template>
-        </div>
-        <div class="stack tight">
-          <strong>仅本章</strong>
-          <label class="check"
-            ><input type="checkbox" v-model="observe" />整章翻译后自动提取剧情记忆</label
-          >
-          <p class="quiet">
-            成功后另发本章中文原文给模型，可能产生额外费用。请到「记忆与校对 → 剧情记忆」审核草稿。
-          </p>
-          <label class="check"><input type="checkbox" v-model="autoRefine" />整章翻译后自动审校</label>
-          <p class="quiet">请模型核对原文、人物口吻与初稿，按需重译。额外调用模型 1 至 2 次。</p>
-          <label v-if="canRefine" class="check"
-            ><input type="checkbox" v-model="ignoreDraft" />精修时忽略初稿</label
-          >
-          <label class="check"
-            ><input type="checkbox" v-model="rebuild" />重建本章术语<span v-if="termCount"
-              >（当前 {{ termCount }} 条）</span
-            ></label
-          >
-          <p class="quiet">重建仅在整章翻译时生效，会保留手工指定的词条。</p>
-        </div>
-        <details class="prompts">
-          <summary>补充提示词 <small>按作品保存</small></summary>
-          <p v-if="error" class="alert">{{ error }} <button @click="fetchPrompts">重试</button></p>
-          <div v-else-if="kinds.length" class="stack">
-            <div class="row wrap tight">
-              <button
-                class="small"
-                v-for="kind of kinds"
-                :key="kind.id"
-                :aria-pressed="snippetTab === kind.id"
-                @click="snippetTab = kind.id"
-              >
-                {{ kind.label }}
-              </button>
-            </div>
-            <textarea
-              rows="3"
-              v-model="snippets[snippetTab]"
-              :readonly="closing"
-              aria-label="补充提示词"
-              :placeholder="kinds.find((k) => k.id === snippetTab)?.placeholder"
-              @blur="saveCurrent"
-              @keydown.ctrl.s.prevent="saveCurrent"
-              @keydown.meta.s.prevent="saveCurrent"
-            />
-            <div class="row between">
-              <small>{{
-                saving
-                  ? '正在保存…'
-                  : snippets[snippetTab] === saved[snippetTab]
-                    ? '已同步'
-                    : '离开输入框时自动保存'
-              }}</small>
-              <button class="small" :disabled="saving" @click="saveCurrent"><Save />保存提示词</button>
-            </div>
-          </div>
-        </details>
-        <div class="alert" v-if="promptFailure" role="alert">
-          补充提示词未保存。{{ promptFailure }} 可重试或先复制内容。
-          <button class="small" :disabled="closing || saving" @click="discardPrompt">放弃修改</button>
-        </div>
+        </TranslationSettings>
         <div class="row wrap between">
           <button class="small ghost" @click="changeStyle"><NotebookPen />配置文风参考</button>
           <button class="primary" @click="closeOptions"><Check />完成</button>

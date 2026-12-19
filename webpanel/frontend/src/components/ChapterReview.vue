@@ -1,14 +1,11 @@
-<script>
-// Keep the local scan report and its manuscript excerpts in memory only.
-let lastScan = null
-</script>
 <script setup>
-import { computed, onScopeDispose, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, ref, shallowRef, watch, watchEffect } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { ArrowLeft, FileCheck2, ScanSearch, LoaderCircle } from '@lucide/vue'
+import { ArrowLeft, FileCheck2 } from '@lucide/vue'
 import { workPath, request, post, notify, usePreference } from '../api'
 import { draftPrefix } from '../book'
 import { running } from '../jobs'
+import BookProofread from './BookProofread.vue'
 const props = defineProps({ work: String, chapter: Object })
 const emit = defineEmits(['jump', 'saved', 'top'])
 const path = workPath(props.work, '/review')
@@ -80,101 +77,7 @@ const initial = computed(() =>
 )
 // The first translation has no comparison baseline. Leave the book's saved view intact.
 const show = computed(() => (initial.value ? 'source' : preferredView.value))
-const report = shallowRef(null)
-const count = ref(0)
 const scanning = ref(false)
-const index = ref(0)
-const filter = ref('')
-let controller
-if (lastScan?.work === props.work && lastScan?.memory === insights.value?.memory_version) {
-  report.value = lastScan
-  filter.value = lastScan.filter || ''
-  index.value = lastScan.index || 0
-}
-function currentResults() {
-  const state = report.value
-  if (!state) return
-  if (state.memory !== insights.value?.memory_version) {
-    report.value = null
-    lastScan = null
-    return
-  }
-  const page = props.chapter
-  const record = state.results.find((i) => i.chapter === page.num)
-  if (record) {
-    record.version = page.version
-    record.issues = insights.value.issues
-    record.pending = insights.value.pending.length
-    record.initial = !page.en_paragraphs
-    report.value = { ...state }
-  }
-}
-currentResults()
-watch(() => props.chapter, currentResults)
-const groups = computed(() => {
-  const text = filter.value.trim().toLowerCase()
-  return (report.value?.results || []).flatMap((r) => {
-    const chapter = !text || String(r.chapter).includes(text)
-    const matches = '候选稿'.includes(text) || (r.initial && '初译待确认'.includes(text))
-    const pending = chapter || matches ? r.pending : 0
-    const issues = chapter
-      ? r.issues
-      : r.issues.filter((i) => [i.zh, i.en, ...i.reasons].join(' ').toLowerCase().includes(text))
-    return pending || issues.length ? [{ ...r, pending, issues }] : []
-  })
-})
-const visible = computed(() => groups.value.slice(index.value, index.value + 12))
-watch(filter, () => {
-  index.value = 0
-})
-watch(
-  () => groups.value.length,
-  (size) => {
-    if (index.value >= size) index.value = Math.max(0, Math.floor((size - 1) / 12) * 12)
-  },
-  { immediate: true },
-)
-onScopeDispose(() => {
-  if (report.value && lastScan?.results === report.value.results) {
-    lastScan.filter = filter.value
-    lastScan.index = index.value
-  }
-})
-function move(step) {
-  index.value += step
-  emit('top')
-}
-function cancel() {
-  controller?.abort()
-}
-onScopeDispose(cancel)
-async function scan() {
-  if (scanning.value) return
-  scanning.value = true
-  error.value = ''
-  count.value = 0
-  filter.value = ''
-  index.value = 0
-  controller = new AbortController()
-  const state = { work: props.work, memory: insights.value.memory_version, results: [], total: 0 }
-  let after = -1
-  try {
-    do {
-      const data = await request(path + '/scan?after=' + after, { signal: controller.signal })
-      if (data.memory_version !== state.memory) throw new Error('扫描期间本书记忆有改动，请刷新后重试')
-      state.results.push(...data.chapters)
-      state.total = data.total
-      count.value = state.results.length
-      after = data.next
-    } while (after !== null)
-    lastScan = state
-    report.value = state
-  } catch (e) {
-    if (!controller.signal.aborted) error.value = e.message
-  } finally {
-    scanning.value = false
-  }
-}
 function canLeave() {
   if (writing.value) return false
   if (!changed.value) return true
@@ -361,64 +264,14 @@ const differences = computed(() => {
           </button>
         </div>
       </div>
-      <div class="stack tight">
-        <div class="row wrap between">
-          <strong>本地校对 · 不调用模型</strong>
-          <button v-if="!scanning" :disabled="loading" @click="scan">
-            <ScanSearch />{{ report ? '重新扫描全书' : '扫描全书' }}
-          </button>
-          <button v-else @click="cancel"><LoaderCircle class="spin" />已扫 {{ count }} 章 · 停止</button>
-        </div>
-        <p class="tip">
-          检查已译段的数字、单位、否定与推测、代词、译名和明显漏译。提示可能误报，请按上下文判断。
-        </p>
-        <div class="entry stack" v-if="report && !scanning">
-          <strong class="result-count"
-            >已扫描 {{ report.results.length }} 章 · {{ groups.length }} 章待核对{{
-              filter ? '（已筛选）' : ''
-            }}</strong
-          >
-          <input
-            v-if="report.results.length"
-            type="search"
-            v-model="filter"
-            aria-label="筛选全书校对"
-            placeholder="查章号、译名、提示、初译或候选稿"
-          />
-          <p v-if="!groups.length" class="tip">
-            {{ filter ? '没有符合条件的提示' : '本次没有发现规则命中的问题' }}
-          </p>
-          <div v-for="r in visible" :key="r.chapter" class="stack tight scan-result">
-            <div class="row wrap between">
-              <strong>第 {{ r.chapter }} 章 · {{ r.issues.length }} 行</strong>
-              <button
-                v-if="r.pending"
-                class="small"
-                @click="$emit('jump', { number: r.chapter, version: r.version })"
-              >
-                核对 {{ r.pending }} 份{{ r.initial ? '初译' : '候选稿' }}
-              </button>
-            </div>
-            <button
-              class="small row-result"
-              v-for="item in r.issues"
-              :key="item.row"
-              @click="$emit('jump', { number: r.chapter, row: item.row, version: r.version })"
-            >
-              <span>第 {{ item.row }} 行 · {{ item.reasons.join(' · ') }}</span
-              ><small class="truncate">{{ item.zh }}</small>
-            </button>
-          </div>
-          <div v-if="groups.length > 12" class="row between">
-            <button class="small" :disabled="index === 0" @click="move(-12)">上一页</button>
-            <small>{{ index + 1 }}–{{ index + visible.length }} / {{ groups.length }}</small>
-            <button class="small" :disabled="index + 12 >= groups.length" @click="move(+12)">
-              下一页
-            </button>
-          </div>
-          <small>显示此标签页上次扫描的结果。编辑其他章节或术语后，请重新扫描。</small>
-        </div>
-      </div>
+      <BookProofread
+        :work="work"
+        :chapter="chapter"
+        :loading="loading"
+        v-model:scanning="scanning"
+        @jump="$emit('jump', $event)"
+        @top="$emit('top')"
+      />
       <div v-if="chapter.en_paragraphs || !insights?.pending.length" class="stack tight">
         <strong class="row tight"><FileCheck2 />本章 · {{ insights?.issues.length }} 行提示</strong>
         <p class="tip" v-if="insights?.warning">{{ insights.warning }}</p>
@@ -452,20 +305,5 @@ const differences = computed(() => {
 .change-list ins {
   color: var(--accent);
   text-decoration: none;
-}
-.scan-result {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
-.row-result {
-  height: auto;
-  min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  white-space: normal;
-}
-.row-result small {
-  max-width: 100%;
 }
 </style>
