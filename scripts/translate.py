@@ -565,9 +565,9 @@ class Translator:
         if len(zh) != len(en):
             raise ValueError("初稿未逐段对齐，无法安全修订")
         pairs = [{"zh": z, "en": e} for z, e in zip(zh, en)]
-        nearby = context.neighbors(pairs, rows)
-        if '{"翻译规划":' in book:
+        if '{"翻译规划":' in book or self.args.no_memory:
             # The revision may target only one side of a reveal within a chapter.
+            # A disabled memory block can still have an active reveal boundary.
             for pair in pairs:
                 pair["zh_parts"] = [pair["zh"]]
             chosen, nearby = context.partial_context(
@@ -577,6 +577,8 @@ class Translator:
             book = chosen.block
             if chosen.protected:
                 future = research = ""
+        else:
+            nearby = context.neighbors(pairs, rows)
         hints = [item for item in review.checks_for_model(source, draft["translated_content"], cards)
                  if item.get("row") in rows]
         if hints:

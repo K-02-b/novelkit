@@ -95,11 +95,17 @@ def _scope(rule, number, locations, parts, source):
     return "第 " + _ranges(row for _, row, _ in matched) + " 行", text
 
 
-def select(work, number, source, nearby, locations, cards, facts, ambiguous):
-    from . import planning
+def requires_protection(item, number):
+    """A reveal can happen later in the book or within this chapter."""
+    return number < item["revealed_at"] or any(
+        (rule["start"] == number and rule.get("start_paragraph"))
+        or (rule.get("end") == number and rule.get("end_paragraph"))
+        for rule in item["rules"]
+    )
 
+
+def select(work, number, source, nearby, locations, cards, facts, ambiguous, records):
     result = Guidance()
-    records = planning.active(work)
     if not records:
         return result
     with story._database(work) as db:
@@ -139,11 +145,7 @@ def select(work, number, source, nearby, locations, cards, facts, ambiguous):
             matches = [name for name in names if name in nearby]
         if not matches:
             continue
-        if number < item["revealed_at"] or any(
-            (rule["start"] == number and rule.get("start_paragraph"))
-            or (rule.get("end") == number and rule.get("end_paragraph"))
-            for rule in item["rules"]
-        ):
+        if requires_protection(item, number):
             result.protected.update(names)
         for rule in item["rules"]:
             if (

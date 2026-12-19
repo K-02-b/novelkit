@@ -374,10 +374,18 @@ def select(
     term_plans=None,
 ):
     """Newest applicable character state and verified, past-only parallel examples."""
+    from . import planning
+
     vocabulary = planned_context.terms(work, number, source, term_plans)
-    if not enabled:
-        # --no-memory does not remove approved names from the glossary. Keep
-        # their embargo on future sources without sending any book memory.
+    characters = planning.active(work)
+    # With memory off, only consult cards and story aliases locally if a
+    # character plan could still change whether future context is allowed.
+    if not enabled and (
+        vocabulary.protected
+        or not any(
+            planned_context.requires_protection(item, number) for item in characters
+        )
+    ):
         return Selection(positions=positions, protected=bool(vocabulary.protected))
     if data is None:
         data = load(work)
@@ -392,15 +400,17 @@ def select(
         for card in matched(latest, source + "\n" + nearby)
         if card_valid(work, card, cache)
     ]
-    focus = matched(active, source)
-    others = [c for c in matched(active, nearby) if c not in focus] if nearby else []
     facts = story.select(work, number, source, nearby, active, ambiguous=ambiguous)
     plan = planned_context.select(
-        work, number, source, nearby, positions, active, facts, ambiguous
+        work, number, source, nearby, positions, active, facts, ambiguous, characters
     )
     plan.rules.extend(vocabulary.rules)
     plan.protected.update(vocabulary.protected)
     result.protected = bool(plan.protected)
+    if not enabled:
+        return result
+    focus = matched(active, source)
+    others = [c for c in matched(active, nearby) if c not in focus] if nearby else []
     if (
         not focus
         and not others
