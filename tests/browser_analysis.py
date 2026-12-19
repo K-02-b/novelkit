@@ -122,6 +122,8 @@ def run(page, root, base, model):
     )
 
     page.reload()
+    expect(button("待审核 · 3")).to_have_attribute("aria-pressed", "true")
+    button("逐章分析").click()
     expect(group).to_have_value(ids["text"])
     expect(choice).to_have_value(TEXT_MODEL)
     page.goto(base + "/#/work/" + quote("第二本") + "/analysis")
