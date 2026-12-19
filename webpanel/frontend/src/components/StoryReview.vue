@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Calculator, History, LoaderCircle, Sparkles } from '@lucide/vue'
 import { request, workPath } from '../api'
 import { chapterTitle } from '../book'
@@ -24,7 +24,7 @@ const props = defineProps({
   work: String,
   story: Object,
   selected: Array,
-  hadSelection: Boolean,
+  reviewMode: String,
   disabled: Boolean,
   openReviews: Boolean,
   organize: Boolean,
@@ -45,11 +45,16 @@ const {
   loadProfiles,
   refreshModels,
 } = useStoryModels(props.work, [stage])
-onMounted(() => {
-  if (props.organize) loadProfiles()
-})
-const mode = ref(props.organize ? 'organize' : 'smart')
-const scope = ref(props.selected.length || props.hadSelection ? 'selected' : 'all')
+const mode = computed(() => (props.organize ? 'organize' : props.reviewMode))
+const scope = ref(props.organize ? 'all' : 'selected')
+watch(
+  mode,
+  (value) => {
+    if (value !== 'manual' && !credentials.value && !busy.value) loadProfiles()
+    if (value === 'manual') scope.value = 'selected'
+  },
+  { immediate: true },
+)
 const start = ref(1)
 const end = ref(1)
 const force = ref(false)
@@ -81,7 +86,7 @@ watch(
   },
 )
 const settings = computed(() => ({
-  ...(!props.organize && { ...range.value, force: force.value }),
+  ...(!props.organize && { ...range.value, force: scope.value === 'selected' || force.value }),
   mode: mode.value,
   ...review.choice,
   profile_version: credentials.value?.version,
@@ -90,16 +95,12 @@ const settings = computed(() => ({
 watch(
   () => props.selected.length,
   (n, previous) => {
-    if (n && !previous) scope.value = 'selected'
+    if (!props.organize && n !== previous) scope.value = 'selected'
   },
 )
 watch([settings, refreshing, () => props.story.version, running], () => {
   estimate.value = null
 })
-function open(event) {
-  if (event.target.open && !credentials.value && !busy.value) loadProfiles()
-}
-
 function preview() {
   if (blocked.value || !range.value || review.error) return
   const options = settings.value
@@ -169,17 +170,11 @@ function undo(batch) {
 
 <template>
   <div class="stack tight">
-    <component
-      :is="organize ? 'section' : 'details'"
-      class="review-box"
-      :class="{ 'stack tight': organize }"
-      @toggle="open"
-    >
+    <section v-if="mode !== 'manual'" class="stack tight" :class="{ 'review-box': organize }">
       <template v-if="organize">
         <strong>全书记忆整理</strong>
         <small>{{ reviewPolicies.organize }}</small>
       </template>
-      <summary v-else><Sparkles :size="15" /> AI 审核 <small>使用已有草稿</small></summary>
       <div class="stack">
         <span v-if="!credentials && busy" class="quiet">正在读取配置…</span>
         <template v-if="credentials">
@@ -195,7 +190,7 @@ function undo(batch) {
           />
           <ReviewOptions
             v-else
-            v-model="mode"
+            :model-value="mode"
             standalone
             :review="review"
             :groups="groups"
@@ -205,10 +200,9 @@ function undo(batch) {
           />
           <small v-if="note" role="status">{{ note }}</small>
           <fieldset v-if="!organize" :disabled="blocked" class="stack tight">
-            <label class="row tight">
+            <label v-if="!selected.length" class="row tight">
               审核范围
               <select v-model="scope" class="flex" aria-label="审核范围">
-                <option value="all">全书待审草稿</option>
                 <option value="selected">当前勾选的 {{ selected.length }} 条</option>
                 <option value="range">指定范围</option>
               </select>
@@ -222,10 +216,15 @@ function undo(batch) {
               /></label>
             </div>
             <small v-if="!range" class="warn">{{
-              scope === 'selected' ? '请在下方勾选草稿。' : '章号须为非负整数，结束章不能早于起始章。'
+              scope === 'selected'
+                ? '请勾选要审核的草稿，或点击全选。'
+                : '章号须为非负整数，结束章不能早于起始章。'
             }}</small>
-            <small v-else-if="scope === 'all'">包含其他页的草稿，忽略列表搜索和筛选条件。</small>
-            <label class="check"
+            <small v-else-if="scope === 'range'">按原文章号处理全部待审草稿，不受列表筛选影响。</small>
+            <small v-if="scope === 'selected' && selected.length"
+              >勾选的草稿中，AI 此前留给人工的也会重新审核。</small
+            >
+            <label v-if="scope === 'range'" class="check"
               ><input type="checkbox" v-model="force" />重新审核 AI 留给人工的草稿</label
             >
           </fieldset>
@@ -278,7 +277,7 @@ function undo(batch) {
           <button class="small" :disabled="blocked" @click="loadProfiles">重新载入配置</button>
         </p>
       </div>
-    </component>
+    </section>
     <div class="row wrap between info" role="status" v-if="reviewing">
       <span class="row tight"><LoaderCircle class="spin" />正在{{ action }}本书，离开后会继续运行</span>
       <button class="small" @click="cancelJob">停止{{ action }}</button>

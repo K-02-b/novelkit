@@ -97,7 +97,7 @@ def run(page, root, base, model):
     _, groups = profiles(page, base + "/api/settings/credentials", model)
     card.get_by_role("button", name="作品管理").click()
     page.get_by_role("link", name="全书逐章分析").click()
-    button("待审核 · 1").click()
+    button("审核中心").click()
     (confirmed,) = submit(button("确认使用"), "story")["items"]
     assert confirmed["status"] == "approved"
     button("逐章分析").click()
@@ -124,7 +124,7 @@ def run(page, root, base, model):
 
     finished = estimate()
     assert finished["pending"] == 0 and len(model.calls) == 1
-    button("待审核 · 1").click()
+    button("审核中心").click()
     expect(page.locator("article.entry")).to_contain_text(PROPOSAL)
     items = page.request.get(api + "/story").json()["items"]
     original, proposed = sorted(items, key=lambda item: item["chapter"])

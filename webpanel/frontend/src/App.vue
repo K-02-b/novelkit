@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import {
   BookOpen,
+  FolderCog,
   BookA,
   Library,
   PanelLeft,
@@ -22,13 +23,14 @@ import {
 import { notices, dismiss, workspace, refreshWorks, request, report, usePreference } from './api'
 import { bookRoute } from './book'
 import { useRoute } from 'vue-router'
+import WorkManager from './components/WorkManager.vue'
 import JobLog from './components/JobLog.vue'
 
 const route = useRoute()
 const work = computed(() => route.params.work)
-const readerCover = computed(() =>
-  route.name === 'reader' ? workspace.works.find((item) => item.name === work.value)?.cover_url : null,
-)
+const managed = ref(null)
+const activeWork = computed(() => workspace.works.find((item) => item.name === work.value))
+const readerCover = computed(() => (route.name === 'reader' ? activeWork.value?.cover_url : null))
 const drawer = ref(false)
 const openNav = ref(null)
 const closeNav = ref(null)
@@ -170,6 +172,15 @@ const tabs = [
         >
           <component :is="icon" />{{ label }}
         </RouterLink>
+        <button
+          class="ghost"
+          aria-haspopup="dialog"
+          :disabled="!activeWork"
+          :class="{ 'router-link-active': ['analysis', 'options', 'cover'].includes(route.name) }"
+          @click="managed = activeWork"
+        >
+          <FolderCog />作品管理
+        </button>
       </nav>
       <div class="row tight">
         <JobLog />
@@ -187,6 +198,7 @@ const tabs = [
       /></RouterView>
     </main>
   </div>
+  <WorkManager v-if="managed" :work="managed" @close="managed = null" />
   <div class="notices" aria-live="polite" :inert="drawer">
     <button
       v-for="item in notices"

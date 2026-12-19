@@ -56,10 +56,7 @@ def translation_name(prompt):
     return glossary["fixed_terms"]["灵脉"]
 
 
-def run(page, root, base, model):
-    model.RequestHandlerClass = TermModel
-    ui = Planner(page, root, base, model)
-    work = ui.work
+def chapters(work):
     for n, text in [
         (1, "夏尔提到了灵脉。"),
         (2, "夏尔看到了灵脉。"),
@@ -67,6 +64,13 @@ def run(page, root, base, model):
         (120, CHARACTER_PROOF + "\n" + PROOF),
     ]:
         (work / f"{n}_origin.txt").write_text(text, encoding="utf-8")
+
+
+def run(page, root, base, model):
+    model.RequestHandlerClass = TermModel
+    ui = Planner(page, root, base, model)
+    work = ui.work
+    chapters(work)
     (work / "1_translated.txt").write_text(
         f"Charles mentioned the {OLD}.", encoding="utf-8"
     )
@@ -140,12 +144,113 @@ def run(page, root, base, model):
     print("PASS effective glossary respects later manual locks and preserves old files")
 
 
+class ChainModel(TermModel):
+    """The two planners use each other's standby group for their own reviews."""
+
+    def proposal(self, body):
+        message = body["messages"][-1]
+        if message["role"] == "user" and "plans" in json.loads(message["content"]):
+            if body.get("tools"):
+                return self.query(body, "read_passage", {"chapter": 1, "paragraph": 1})
+            return {
+                "reviews": [{"index": 0, "decision": "approve", "reason": "依据充分。"}]
+            }
+        if message.get("tool_call_id") == "call_read_passage":
+            return {
+                "reviews": [
+                    {
+                        "index": 0,
+                        "decision": "approve",
+                        "reason": "早期已使用灵脉一词。",
+                        "evidence": [0],
+                    }
+                ]
+            }
+        return super().proposal(body)
+
+
+def chained(page, root, base, model):
+    model.RequestHandlerClass = ChainModel
+    ui = Planner(page, root, base, model)
+    chapters(ui.work)
+    ui.open()
+    mode = ui.field("审核模式")
+    for kind, how, generator, reviewer in (
+        ("character", "smart", ("text", TEXT_MODEL), ("art", "default-art")),
+        ("term", "full", ("art", "default-art"), ("text", TEXT_MODEL)),
+    ):
+        term = kind == "term"
+        title = "术语审定" if term else "人物全局分析"
+        label = "术语审定" if term else "人物分析"
+        writer, judge = generator[1], reviewer[1]
+        if term:
+            ui.button("翻译规划").click()
+            ui.button(title).click()
+        expect(mode).to_have_value("manual")
+        ui.choose(label, *generator)
+        ui.field("指定术语" if term else "指定人物").fill("灵脉" if term else "夏尔")
+        calls = len(model.calls)
+        estimate = ui.button("估算用量")
+        start = ui.button("开始" + title)
+        assert not ui.post(estimate)["estimate"].get("review")
+        expect(start).to_be_visible()
+        mode.select_option(how)
+        expect(start).not_to_be_visible()
+        ui.post(estimate)
+        expect(start).to_be_visible()
+        ui.choose("规划审核", *reviewer)
+        expect(start).not_to_be_visible()
+        plan = ui.post(estimate)["estimate"]
+        assert plan["review"]["mode"] == how and plan["review"]["model"] == judge
+        assert plan["max_calls"] >= plan["review"]["max_calls"] + plan["calls"]
+        assert len(model.calls) == calls
+        ui.layout("planning-chain-" + kind)
+        ui.post(start)
+        confirm = ui.confirmations[-1]
+        assert writer in confirm and judge in confirm and "仅处理本次新增" in confirm
+        assert f"合计最多 {plan['max_calls']} 次" in confirm
+        assert [c["model"] for c in model.calls[calls:]] == [writer, writer, judge] + (
+            [judge] if term else []
+        )
+        item = next(row for row in ui.records() if row["kind"] == kind)
+        assert item["review"]["mode"] == how and item["review"]["model"] == judge
+        assert item["status"] == ("approved" if term else "pending")
+        if term:
+            assert "夏尔提到了灵脉" in model.calls[-1]["messages"][-1]["content"]
+        page.reload()
+        expect(mode).to_have_value("manual")
+        mode.select_option(how)
+        expect(ui.field("规划审核模型")).to_have_value(judge)
+        expect(ui.field(label + "模型")).to_have_value(writer)
+        ui.button("审核中心").click()
+        expect(ui.button("术语规划" if term else "人物规划")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        if not term:
+            expect(mode).to_have_value("manual")
+            mode.select_option(how)
+            expect(ui.field("规划审核模型")).to_have_value(judge)
+        page.locator("summary").filter(has_text="审核记录").click()
+        history = page.locator("details.review-history")
+        expect(history).to_contain_text("已处理 1 / 1 条")
+        expect(history).to_contain_text(judge)
+        expect(ui.button("撤销本批")).to_be_visible()
+    ui.check()
+    print(
+        "PASS independent character and term reviewers, explicit limits, tools and shared history"
+    )
+
+
 if __name__ == "__main__":
-    with fixture() as installation, sync_playwright() as pw:
+    with sync_playwright() as pw:
         browser = pw.chromium.launch(
             executable_path=os.getenv("CHROMIUM") or shutil.which("chromium")
         )
         try:
-            run(browser.new_page(viewport={"width": 390, "height": 844}), *installation)
+            for scenario in (run, chained):
+                with fixture() as installation:
+                    page = browser.new_page(viewport={"width": 390, "height": 844})
+                    scenario(page, *installation)
+                    page.close()
         finally:
             browser.close()

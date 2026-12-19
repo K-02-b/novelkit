@@ -61,7 +61,9 @@ for number, row in enumerate(chapter["rows"], 1):
 
 | 方法 | 路径 | 请求和响应 |
 | --- | --- | --- |
-| GET | `/memory/<n>` | 记忆的 `version`、`cards`、`examples` 以及本章实际匹配的 `selected`。失效译例含 `stale: true` |
+| GET | `/memory` | 全书记忆的 `version`、所有版本的记忆卡 `cards` 与译例 `examples`。无需已有章节，`selected.cards` 和 `selected.examples` 均为空数组 |
+| GET | `/memory/<n>` | 同上，另在 `selected` 中给出该章匹配的卡片与译例。读取简介的匹配结果时显式请求 `/memory/0` |
+| GET | `/memory/status` | 只读本书的本地向量检索状态 `semantic`，无需读取记忆卡或译例 |
 | POST | `/memory` | 必传最新记忆 `version` 和 `action`。成功后返回新版本 |
 | POST | `/memory/<n>/preview` | 传 `chapter_version`、可选 `rows`、`scope`（默认 `past`）、`semantic` 和 `no_memory`。返回记忆与译例、`matches`、`warnings`、字符数 `budget` 与裁剪后的 `rendered`。不会向模型提名。传入 `keyword` 时只查所选原文内的该词及已确认别名，最长 32 字符，不用向量检索 |
 | POST | `/memory/<n>/suggest` | 需 `consent: true`、`chapter_version`，可选 `rows`。向配置的模型发送所选中文原文的前 6000 字符，返回 `drafts` 和 `characters`，不会写入记忆 |
@@ -75,11 +77,36 @@ for number, row in enumerate(chapter["rows"], 1):
 | GET | `/review/<n>/<id>` | 用 `insights.pending` 中的标识获取 `original`、`before`、`after`、`reason` 和可用的章节 `version` |
 | POST | `/review/<n>/<id>` | 传 `version`。`action: "accept"` 另传完整英文 `text`，如存在旧稿先备份。`action: "dismiss"` 保留旧稿。两者只移除索引，保留 `.pending/` 文件 |
 
-向 `/planning` 发送 `action: "estimate"`、`kind`（`character` 或 `term`）、`profile_id`、`profile_version`、`model`。可选 `targets`（最多 100 个专名，默认自动发现）、`force`（重新分析）、`audit`（同一模型复核新建议）。确认后保留上述参数，改用 `action: "start"` 并发送 `consent: true` 和 `version: estimate.version`。估算给出基础请求 `calls` 和上限 `max_calls`，不接受原始密钥。
+### 全书翻译规划与审核
+
+向 `/planning` 发送 `action: "estimate"`、`kind`（人物 `character` 或术语 `term`）、`profile_id`、`profile_version`、`model`。可选 `targets`（最多 100 个专名，默认自动发现）和 `force`（重新分析资料未变的对象）。使用已保存的文本模型，`profile_version` 取自 `/api/settings/credentials` 的 `version`，不接受原始密钥。确认后保留上述参数，改用 `action: "start"` 并发送 `consent: true` 和 `version: estimate.version`。
+
+**生成后审核。** 默认将新建议保存为待审规划。要自动审核，在估算和启动时都传 `review: {"mode":"smart","profile_id":"…","model":"…"}`。审核可单独选配置组和模型，沿用顶层 `profile_version`。两种规划均支持以下模式。
+
+- `smart` 智能审核。模型核对规划和原文引句，依据充分、无冲突的建议可自动确认，疑难项保留待审。
+- `full` 全自动审核。模型还可查阅全书原文、人物卡、剧情记忆、术语库与已生效规划，可确认、修正规则后确认、忽略或留给人工。原文校验和人工锁定仍然生效。
+
+`estimate.calls` 是基础规划请求数，`estimate.max_calls` 是含查证、审核与重试的总请求上限。启用联动时，`estimate.review` 返回 `mode`、`model` 与已计入总数的审核上限 `max_calls`。修改模型、配置或模式后需重新估算。旧客户端仍可单独传 `audit: true`，由规划模型逐批复核，不生成独立审核批次。不能同时传 `audit: true` 和 `review`。
+
+启用 `review` 后，每批保存规划进度时，服务会把实际新增的记录加入同一份审核清单。生成结束后只审核清单中仍待审且未被修改的规划。旧草稿、重复建议和后续人工处理的记录不会被重新审核。没有可审项时不调用审核模型。生成或审核中断后，可从审核记录续审已生成的建议。尚未生成的对象可重新估算并启动规划。
 
 `GET /planning` 返回 `version` 和 `items`，含历史、证据、停用原因和可能受影响的译文章段。手动操作带该版本，`save` 提供 `kind`、`item`，编辑已有记录时附 `id`。人物项填写 `entity`、`attribute`、`truth`、`established_from`、`revealed_at` 和 `rules`，每条指令需有 `start` 和 `instruction`，其余范围字段可省略。可附 `evidence`，每项提供 `chapter`、`paragraph`、`quote`。保存后待审。`approve`、`reject`、`restore` 带 `id` 分别用于确认、忽略或停用、恢复待审。
 
 术语项使用 `kind: "term"`，以 `entity` 为原词、`truth` 为术语含义，`context` 为空时是固定译名，否则按语境区分义项。每条 `rules` 提供 `start`、`translation` 和可选的 `end`、`instruction`，按章限定。可附 `alternatives`，每项含英文译名 `translation` 和取舍理由 `reason`。只读的 `entries`、`conflicts` 来自现有术语库和冲突记录，`blocked` 说明无法确认或生效的原因。两个 Agent 独立估算，不能混用估算版本。
+
+**批量审核已有规划。** 以下操作均向 `/planning` 发送 POST 请求并指定 `kind`。批量操作的 `ids` 必须是同类待审规划的非空、不重复 ID 列表，可跨页选择。
+
+| `action` | 请求和响应 |
+| --- | --- |
+| `batch` | 手动批量处理。传 `ids`、最新规划 `version` 和 `decision`（`approve` 或 `reject`）。返回 `batch.changed` 和 `batch.skipped`，后者列出跳过的 ID 与原因 |
+| `review-estimate` | 传 `ids`、`mode`（`smart` 或 `full`）、`profile_id`、`profile_version`、`model`，将最新规划版本填入 `plan_version`。估算包含 `total`、`skipped`、`skip_reasons`、`calls`、`max_calls` 和 `version` |
+| `review-start` | 沿用审核估算参数，保留 `plan_version`，另传 `consent: true` 和 `version: estimate.version` |
+| `review-history` | 按 `offset`（默认 0）读取 `runs`，每页最多 10 批。加 `run_id` 改为读取该批已处理条目的 `entries`，每页最多 20 条 |
+| `review-undo` | 传 `run_id` 和最新规划 `version`。仅 `can_undo` 为真时可整批恢复审核前的规划，已译正文不变 |
+
+续审时取对应审核记录的 `id`、`mode` 和非空 `remaining`，分别作为 `resume`、`mode` 和 `ids`，重新执行 `review-estimate` 与 `review-start`。已处理的条目和留给人工的建议不会再次纳入审核范围。续审结果仍归入原批次。
+
+### 逐章分析与剧情记忆审核
 
 `/observer` 返回基础请求 `calls`、含查询的 `max_calls`、包括协议兼容重试的 `max_attempts`，以及每批的 `tool_rounds`、`memory_chars`。工具 `search_memory`、`get_entity`、`list_children`、`get_memory`、`get_history`、`get_relations`、`get_evidence` 由工作进程按章限制范围，只能在模型对话内使用。
 
@@ -94,6 +121,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 `resume_chapters`、`resume_drafts`、`resume_calls` 表示有联动审核断点的章数、草稿数和批数。即使 `calls` 为零也可单独恢复审核，其请求已计入 `review.max_calls`。`cached_calls` 是可复用的分析分段数，实际复用前会重新核验。
 
 `/observer` 的可选 `recheck_budget` 为 0（关闭，默认）或 1 至 100 的整数，启用时须选择已保存的分析模型。估算与启动需传入相同的范围、模型、配置版本、预算及审核选项。`estimate.recheck` 提供当前受影响的 `pending` 章数、前 10 个 `chapters`、`model`、`budget`、`max_calls`。重新提取的章节不重复计入待复核数。此上限独立于提取及审核请求，含运行期间新增的受影响章节，单次复核最多处理一章的 8 条前文变更。`/story` 的 `recheck_chapters` 列出全书已排队章号，复核新增的记录带 `recheck_draft: true`。发布新草稿与消费队列在同一事务中完成。
+
+向 `/story` 发送 `action` 为 `approve`、`reject` 或 `restore` 的请求，分别用于人工确认、忽略或恢复待审。传最新剧情记忆 `version` 和 `ids`，一次可跨页处理 1 至 50,000 个不同的记录 ID。确认时所有目标均须处于待审状态且依据有效，否则整批不写入。
 
 `/story` 的每条记录含 `revision`。确认、忽略、恢复及编辑可随 `version` 传 `expected: {"记录ID":"revision"}`，必须覆盖全部操作对象。其他条目变化不会挡住本次操作，任一目标变化则整批返回 409。省略时仍校验全书版本。
 
@@ -126,7 +155,13 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 | `separate` | `separated` | 仲裁确认是独立事实，为该草稿另设未使用的主题，保留原文及适用范围 |
 | `update` / `append` / `archive` | `updated` / `appended` / `archived` | 更新、补充或按新出处标记失效，保留历史 |
 
-创建一张记忆卡时，先读取 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
+### 记忆卡、译例与本地检索状态
+
+`GET /memory` 和 `GET /memory/<n>` 都会核验卡片出处和译例。失效项含 `stale: true`，失效译例的 `en` 为空字符串。修改章节可能改变核验结果，记忆文件未改动时 `version` 仍保持原值。
+
+`GET /memory/status` 返回的 `semantic.model` 表示本地模型文件是否齐全，`semantic.ready` 表示文件与运行依赖是否齐备，`semantic.indexed` 表示本书已有索引文件。该接口不检查索引是否覆盖所有最新章节，也不会启动索引任务。
+
+创建一张记忆卡时，先读取 `/memory` 或 `/memory/<n>`。将下例的 `version` 替换为实际值，向 `/memory` 提交。
 
 ```json
 {

@@ -11,10 +11,10 @@ export function analysisCost(estimate, input, output) {
   return (estimate.input_tokens * input + estimate.output_tokens * output) / 1e6
 }
 
-// A background review may have moved, corrected or resolved a selected draft.
-export function keepSelection(selected, page, previous) {
+// Retain unchanged drafts across the entire filtered queue, including other pages.
+export function keepSelection(selected, matches, previous) {
   const valid = new Set(
-    page
+    matches
       .filter(
         (item) => !item.stale && item.revision && previous.get(item.id)?.revision === item.revision,
       )

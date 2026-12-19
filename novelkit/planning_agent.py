@@ -560,7 +560,7 @@ def plan(work, *, kind, selection, targets, force=False, audit=False):
     return Plan(work, index, kind, model, policy, pending, estimate, audit)
 
 
-def run(task, client):
+def run(task, client, *, on_insert=None):
     added = 0
     for offset in range(0, len(task.pending), BATCH_SIZE):
         names = task.pending[offset : offset + BATCH_SIZE]
@@ -614,5 +614,6 @@ def run(task, client):
                 plans=proposals,
                 completed=completed,
                 reviews=reviews,
+                on_insert=on_insert,
             )
     return added

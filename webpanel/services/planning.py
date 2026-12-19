@@ -21,6 +21,20 @@ from . import jobs, observer
 _LABELS = {"character": "人物全局分析", "term": "术语审定"}
 
 
+def _prepare(work, profile, options, reviewer):
+    if "ids" in options:
+        return planning_review.plan(
+            work, selection=profile["selection"], **options
+        ), None
+    task = planning_agent.plan(work, selection=profile["selection"], **options)
+    follow_up = None
+    if reviewer:
+        follow_up = planning_review.link(
+            task, mode=reviewer["mode"], selection=reviewer["selection"]
+        )
+    return task, follow_up
+
+
 def request(work, body):
     action = body.get("action")
     if action == "review-history":
@@ -35,7 +49,7 @@ def request(work, body):
     fields = (
         ("ids", "mode", "plan_version", "resume")
         if review
-        else ("targets", "audit", "force")
+        else ("targets", "audit", "force", "review")
     )
     if set(body) - {
         "action",
@@ -64,10 +78,22 @@ def request(work, body):
         }
     )
     label = _LABELS[kind] + (" · 规划审核" if review else "")
-    engine = planning_review if review else planning_agent
     with storage.locked():
         profile = observer._profile(body, label)
-        task = engine.plan(work, selection=profile["selection"], **options)
+        reviewer = None
+        if "review" in body:
+            choice = body["review"]
+            if not isinstance(choice, dict) or set(choice) != {
+                "mode",
+                "profile_id",
+                "model",
+            }:
+                raise planning.Error("请分别选择规划和审核模型")
+            reviewer = observer._review(
+                {**choice, "profile_version": body["profile_version"]}
+            )
+            label += "并审核"
+        task, _ = _prepare(work, profile, options, reviewer)
         if action in ("estimate", "review-estimate"):
             return {"ok": True, "estimate": task.estimate}
         if body.get("version") != task.estimate["version"]:
@@ -79,6 +105,7 @@ def request(work, body):
         packet = {
             "work": work.name,
             "profile": profile,
+            "review": reviewer,
             "options": options,
             "version": task.estimate["version"],
         }
@@ -94,16 +121,32 @@ def request(work, body):
 def run(packet):
     work = config.resolve_work_dir(packet["work"])
     profile = packet["profile"]
-    engine = planning_review if "ids" in packet["options"] else planning_agent
-    task = engine.plan(work, selection=profile["selection"], **packet["options"])
+    reviewer = packet.get("review")
+    task, follow_up = _prepare(work, profile, packet["options"], reviewer)
     if task.estimate["version"] != packet["version"]:
         raise storage.Conflict("规划输入已变化，请重新估算")
     with closing(llm.create_client(**profile["client"])) as client:
-        if engine is planning_review:
-            engine.run(task, client)
+        if isinstance(task, planning_review.Review):
+            planning_review.run(task, client)
             return
-        added = engine.run(task, client)
-    print(f"{_LABELS[task.kind]}完成，新增 {added} 条规划，请查看结果和待审建议。")
+        added = planning_agent.run(
+            task, client, on_insert=follow_up.enqueue if follow_up else None
+        )
+    print(f"{_LABELS[task.kind]}完成，新增 {added} 条规划。", flush=True)
+    if not follow_up:
+        return
+    review = follow_up.prepare(task)
+    if not review:
+        print("没有需要审核的新增规划。")
+        return
+    if review.skipped:
+        print(f"有 {len(review.skipped)} 条规划需要人工核对，已跳过。", flush=True)
+    if not review.pending:
+        # Finalize skip reasons in the manifest without contacting the provider.
+        planning_review.run(review, None)
+        return
+    with closing(llm.create_client(**reviewer["client"])) as client:
+        planning_review.run(review, client)
 
 
 def main():
@@ -114,7 +157,7 @@ def main():
         print(f"规划中止，{exc}")
     except Exception as exc:  # noqa: BLE001 - provider errors may contain credentials
         print(f"规划中止（{type(exc).__name__}），请检查模型配置和原文")
-    print("已完成的批次保留，可重新估算后继续。")
+    print("已完成的批次保留，可重新估算后继续。未完成的审核可在审核记录中继续。")
     return 1
 
 

@@ -1,32 +1,42 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { Plus, Sparkles, ArrowLeft, LoaderCircle } from '@lucide/vue'
+import { Plus, Sparkles, ArrowLeft, LoaderCircle, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, usePreference } from '../api'
+import { chapterTitle } from '../book'
+import { restoreStoryAnchor, storyAnchor } from '../storyVisit'
 
 const props = defineProps({
   work: String,
   chapter: Object,
-  selected: Array,
+  selected: { type: Array, default: () => [] },
   term: String,
   memoryEnabled: Boolean,
+  restore: Object,
 })
 const emit = defineEmits(['saved', 'top', 'jump'])
 const path = workPath(props.work, '/memory')
-const endpoint = path + '/' + props.chapter.num
+const endpoint = props.chapter ? path + '/' + props.chapter.num : path
+const saved = props.restore?.view === 'cards' ? props.restore : null
+const panel = ref(null)
 const record = shallowRef(null)
 const busy = ref('')
 const error = ref('')
 const success = ref('')
-const query = ref('')
-const limit = ref(12)
+const query = ref(saved?.query ?? '')
+const limit = ref(saved?.limit ?? 12)
 const kind = usePreference('memory.collection', 'cards', {
   scope: () => props.work,
   choices: ['cards', 'examples'],
 })
-const filter = ref('all')
+if (saved) kind.value = saved.kind
+const filter = ref(saved?.filter ?? 'all')
 const form = ref(null)
 const original = shallowRef(null)
 const sourcePage = shallowRef(null)
+const sourceNumber = ref('')
+const exampleNumber = ref('')
+const examplePage = shallowRef(null)
+const row = ref(1)
 const suggestedCard = ref(false)
 const drafts = ref(null)
 const first = ref(null)
@@ -80,16 +90,34 @@ function canLeave() {
 }
 defineExpose({ canLeave })
 
+function jump(item) {
+  const point = item.source
+    ? { number: item.source.chapter, paragraph: item.source.paragraph }
+    : { number: item.chapter, row: item.row }
+  if (!props.chapter) {
+    point.storyState = {
+      view: 'cards',
+      kind: kind.value,
+      filter: filter.value,
+      query: query.value,
+      limit: limit.value,
+      anchor: storyAnchor(panel.value, item.id),
+    }
+  }
+  emit('jump', point)
+}
+
 function edit(item = {}, fromNow = false, suggested = false) {
   clear()
   original.value = fromNow ? null : item
   sourcePage.value = null
+  sourceNumber.value = ''
   suggestedCard.value = suggested
   form.value = {
     id: fromNow ? undefined : item.id,
     kind: item.kind || 'character',
     name: item.name || '',
-    chapter: fromNow ? props.chapter.num : (item.chapter ?? props.chapter.num),
+    chapter: (!fromNow ? item.chapter : undefined) ?? props.chapter?.num ?? '',
     aliases: (item.aliases || []).join('、'),
     pronouns: item.pronouns || '',
     facts: item.facts || '',
@@ -99,6 +127,10 @@ function edit(item = {}, fromNow = false, suggested = false) {
   initial = JSON.stringify(form.value)
   emit('top')
   nextTick(() => first.value?.focus({ preventScroll: true }))
+}
+const sourceAt = computed(() => (sourceNumber.value === '' ? form.value?.chapter : sourceNumber.value))
+function validNumber(n) {
+  return Number.isInteger(n) && n >= 0 && n <= 999999999
 }
 async function loadSource(number, link) {
   if (busy.value) return
@@ -111,7 +143,7 @@ async function loadSource(number, link) {
     if (!page.zh_paragraphs) throw new Error('找不到出处章节的原文')
     sourcePage.value = page
     const selected =
-      number === props.chapter.num && page.version === props.chapter.version
+      number === props.chapter?.num && page.version === props.chapter.version
         ? [...props.selected]
             .sort((a, b) => a - b)
             .map((i) => page.rows[i - 1]?.zh)
@@ -172,8 +204,11 @@ function choose(next) {
 async function reload(open = false) {
   busy.value = 'reading'
   error.value = ''
+  examplePage.value = null
   try {
     record.value = await request(endpoint)
+    if (filter.value === 'stale' && !record.value[kind.value].some((i) => i.stale)) filter.value = 'all'
+    if (open && saved) nextTick(() => restoreStoryAnchor(panel.value, saved.anchor))
     if (open && props.term) edit({ name: props.term })
   } catch (e) {
     error.value = e.message
@@ -190,7 +225,9 @@ async function write(change, message) {
     await post(path, { ...change, version: record.value.version })
     if (disposed) return
     form.value = null
-    if (change.card) {
+    if (change.action === 'remember') {
+      choose('examples')
+    } else if (change.card) {
       if (drafts.value) drafts.value = drafts.value.filter((d) => d.card.name !== change.card.name)
       choose('cards')
     }
@@ -213,7 +250,7 @@ function save() {
     .filter(Boolean)
   write(
     { action: 'save', card, id, rebind: !!sourcePage.value, chapter_version: sourcePage.value?.version },
-    '已保存「' + card.name + '」，从第 ' + card.chapter + ' 章开始生效',
+    '已保存「' + card.name + '」，从' + chapterTitle(card.chapter) + '开始生效',
   )
 }
 function drop(item) {
@@ -221,12 +258,57 @@ function drop(item) {
   if (
     !confirm(
       card
-        ? '删除「' + item.name + '」第 ' + item.chapter + ' 章的记录？如有更早版本，会恢复使用。'
+        ? '删除「' + item.name + '」' + chapterTitle(item.chapter) + '的记录？如有更早版本，会恢复使用。'
         : '移除这条译例？章节原文和译文会保留。',
     )
   )
     return
   write({ action: card ? 'delete' : 'forget', id: item.id }, card ? '已删除该版本' : '已移除译例')
+}
+
+// Approved examples always point at an actual aligned row. Never accept a
+// freehand replacement here or rebind changed text without showing it first.
+const pair = computed(() => examplePage.value?.rows[row.value - 1])
+watch([exampleNumber, kind], () => {
+  examplePage.value = null
+})
+async function loadExamples() {
+  if (busy.value || !validNumber(exampleNumber.value)) return
+  clear()
+  examplePage.value = null
+  busy.value = 'examples'
+  try {
+    const page = await request(workPath(props.work, '/chapter/' + exampleNumber.value))
+    if (disposed || page.num !== exampleNumber.value || kind.value !== 'examples') return
+    if (!page.zh_paragraphs || !page.en_paragraphs)
+      throw new Error('该章缺少中英对照，请先补齐原文和译文。')
+    examplePage.value = page
+    row.value = 1
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    busy.value = ''
+  }
+}
+function remember() {
+  const page = examplePage.value
+  if (!page || !pair.value?.zh || !pair.value.en || busy.value) return
+  const existing = record.value.examples.some((i) => i.chapter === page.num && i.row === row.value)
+  if (
+    !confirm(
+      `确认${chapterTitle(page.num)}第 ${row.value} 行已校对，${existing ? '替换原译例' : '存为译例'}？后续章节会按需向翻译模型提供这组中英对照。`,
+    )
+  )
+    return
+  write(
+    {
+      action: 'remember',
+      chapter: page.num,
+      chapter_version: page.version,
+      rows: [row.value],
+    },
+    '已保存译例',
+  )
 }
 async function suggest() {
   const source = props.selected.length ? '选中的 ' + props.selected.length + ' 行' : '本章'
@@ -258,7 +340,7 @@ async function suggest() {
 }
 </script>
 <template>
-  <div class="stack">
+  <div ref="panel" class="stack">
     <p v-if="error" class="alert" role="alert">
       {{ error }}
       <button v-if="!form" class="small" @click="reload()">重新加载</button>
@@ -297,6 +379,7 @@ async function suggest() {
         <label
           >从第几章生效<input
             v-model.number="form.chapter"
+            placeholder="输入章号，0 表示简介"
             required
             type="number"
             min="0"
@@ -334,7 +417,7 @@ async function suggest() {
       <div class="entry stack">
         <div class="row between wrap">
           <strong
-            >原文依据{{ form.source ? ' · 第 ' + form.source.chapter + ' 章' : '（可选）' }}</strong
+            >原文依据{{ form.source ? ' · ' + chapterTitle(form.source.chapter) : '（可选）' }}</strong
           >
           <button
             v-if="form.source"
@@ -389,7 +472,7 @@ async function suggest() {
             重新关联原文
           </button>
           <button
-            v-if="chapter.has_origin && original?.source?.chapter !== chapter.num"
+            v-if="chapter?.has_origin && original?.source?.chapter !== chapter.num"
             type="button"
             class="small"
             :disabled="!!busy"
@@ -397,6 +480,27 @@ async function suggest() {
           >
             关联本章原文
           </button>
+          <template v-if="!chapter && !form.source">
+            <label class="flex"
+              >出处章号
+              <input
+                v-model.number="sourceNumber"
+                :disabled="!!busy"
+                type="number"
+                min="0"
+                max="999999999"
+                placeholder="留空使用生效章"
+              />
+            </label>
+            <button
+              type="button"
+              class="small"
+              :disabled="!!busy || !validNumber(sourceAt)"
+              @click="loadSource(sourceAt)"
+            >
+              关联原文
+            </button>
+          </template>
         </div>
       </div>
       <p class="tip">
@@ -415,7 +519,7 @@ async function suggest() {
     </form>
     <template v-else-if="record">
       <div class="stack tight">
-        <div class="row wrap between">
+        <div v-if="chapter" class="row wrap between">
           <strong
             >本章匹配 {{ record.selected.cards.length }} 张卡片 ·
             {{ record.selected.examples.length }} 条译例</strong
@@ -429,15 +533,33 @@ async function suggest() {
             只看本章匹配的
           </button>
         </div>
+        <div class="row tight wrap">
+          <button :aria-pressed="kind === 'cards'" class="small" @click="choose('cards')">
+            人物与设定 {{ record.cards.length }}
+          </button>
+          <button :aria-pressed="kind === 'examples'" class="small" @click="choose('examples')">
+            已校译例 {{ record.examples.length }}
+          </button>
+          <button
+            v-if="!chapter"
+            class="icon ghost"
+            style="margin-left: auto"
+            :disabled="!!busy"
+            aria-label="刷新本书记忆"
+            @click="reload()"
+          >
+            <RefreshCw :class="{ spin: busy === 'reading' }" />
+          </button>
+        </div>
         <p v-if="!memoryEnabled" class="warn">
           已在翻译选项中暂停使用本书记忆。仍可在这里维护，翻译时不会附带卡片和译例。
         </p>
         <p v-else class="tip">
           本书翻译和审校时，会把命中的卡片、已校中英译例发给当前模型。卡片按章生效，译例只来自前文。
         </p>
-        <div class="row wrap tight">
+        <div v-if="chapter || kind === 'cards'" class="row wrap tight">
           <button class="primary" :disabled="!!busy" @click="edit()"><Plus />新建记忆卡</button>
-          <button v-if="chapter.has_origin" :disabled="!!busy" @click="suggest">
+          <button v-if="chapter?.has_origin" :disabled="!!busy" @click="suggest">
             <LoaderCircle v-if="busy === 'suggesting'" class="spin" /><Sparkles v-else />
             {{
               busy === 'suggesting'
@@ -468,25 +590,58 @@ async function suggest() {
         </div>
       </div>
       <div class="stack tight">
-        <div class="row tight wrap">
-          <button :aria-pressed="kind === 'cards'" class="small" @click="choose('cards')">
-            人物与设定 {{ record.cards.length }}
-          </button>
-          <button :aria-pressed="kind === 'examples'" class="small" @click="choose('examples')">
-            已校译例 {{ record.examples.length }}
-          </button>
-          <input
-            v-if="record[kind].length"
-            class="flex"
-            type="search"
-            v-model="query"
-            aria-label="搜索本书记忆"
-            placeholder="搜索名称、原句或章节"
-          />
-        </div>
+        <input
+          v-if="record[kind].length"
+          type="search"
+          v-model="query"
+          aria-label="搜索本书记忆"
+          placeholder="搜索名称、原句或章节"
+        />
         <p class="tip" v-if="kind === 'examples'">
-          在对照页勾选行号，再点「存为译例」。修改原文或译文后，请重新校对并保存。
+          批量添加可在中英对照页勾选行号，再点「存为译例」。原文或译文改动后，需重新校对并保存。
         </p>
+        <details v-if="!chapter && kind === 'examples'" class="entry">
+          <summary>从中英对照添加或更新译例</summary>
+          <div class="stack tight">
+            <form class="row tight wrap" @submit.prevent="loadExamples">
+              <label class="flex"
+                >译例章号
+                <input
+                  v-model.number="exampleNumber"
+                  :disabled="!!busy"
+                  type="number"
+                  required
+                  min="0"
+                  max="999999999"
+                  placeholder="输入章号，0 表示简介"
+                />
+              </label>
+              <button class="small" :disabled="!!busy || !validNumber(exampleNumber)">读取对照</button>
+            </form>
+            <template v-if="examplePage">
+              <label
+                >选择对照行
+                <select v-model.number="row">
+                  <option v-for="(entry, i) in examplePage.rows" :key="i" :value="i + 1">
+                    第 {{ i + 1 }} 行 · {{ entry.zh?.slice(0, 32) || '缺原文' }}
+                  </option>
+                </select>
+              </label>
+              <div v-if="pair?.zh && pair.en" class="pair stack tight">
+                <p>{{ pair.zh }}</p>
+                <p class="en">{{ pair.en }}</p>
+              </div>
+              <p v-else class="warn">该行缺少中英对照，请换一行或先到对照页补齐。</p>
+              <button
+                class="primary small"
+                :disabled="!!busy || !pair?.zh || !pair.en"
+                @click="remember"
+              >
+                存为译例
+              </button>
+            </template>
+          </div>
+        </details>
         <button
           v-if="record[kind].some((i) => i.stale)"
           class="small"
@@ -504,22 +659,28 @@ async function suggest() {
                 : '还没有保存译例。'
           }}
         </p>
-        <article class="stack entry" v-for="item in items.slice(0, limit)" :key="item.id">
+        <article
+          class="stack entry"
+          v-for="item in items.slice(0, limit)"
+          :key="item.id"
+          :data-story-id="item.id"
+        >
           <div class="row wrap between tight">
             <strong v-if="kind === 'cards'"
               >{{ item.name }} {{ item.pronouns }}
               <small
-                >{{ item.kind === 'character' ? '人物' : '设定' }} · 第 {{ item.chapter }} 章起</small
+                >{{ item.kind === 'character' ? '人物' : '设定' }} ·
+                {{ chapterTitle(item.chapter) }}起</small
               ></strong
             >
-            <strong v-else>第 {{ item.chapter }} 章 · 第 {{ item.row }} 行</strong>
+            <strong v-else>{{ chapterTitle(item.chapter) }} · 第 {{ item.row }} 行</strong>
             <small class="accent" v-if="selectedIds.has(item.id)">{{
               memoryEnabled ? '本章匹配' : '本章匹配 · 已暂停'
             }}</small>
             <small class="warn" v-else-if="item.stale"
               >{{ kind === 'cards' ? '原文依据失效' : '原文或译文变化' }} · 已停用</small
             >
-            <small v-else-if="item.chapter > chapter.num">后文</small>
+            <small v-else-if="chapter && item.chapter > chapter.num">后文</small>
           </div>
           <template v-if="kind === 'cards'">
             <p class="tip" v-if="item.aliases.length">别名 · {{ item.aliases.join('、') }}</p>
@@ -528,25 +689,20 @@ async function suggest() {
             <div v-if="item.source" class="pair stack tight">
               <p>{{ item.source.quote }}</p>
               <div>
-                <button
-                  class="inline"
-                  @click="
-                    $emit('jump', { number: item.source.chapter, paragraph: item.source.paragraph })
-                  "
-                >
-                  第 {{ item.source.chapter }} 章 · 原文第 {{ item.source.paragraph }} 段
+                <button class="inline" @click="jump(item)">
+                  {{ chapterTitle(item.source.chapter) }} · 原文第 {{ item.source.paragraph }} 段
                 </button>
               </div>
             </div>
             <div class="row tight wrap">
               <button class="small" :disabled="!!busy" @click="edit(item)">编辑此版本</button>
               <button
-                v-if="item.chapter < chapter.num && !item.stale"
+                v-if="(!chapter || item.chapter < chapter.num) && !item.stale"
                 class="small"
                 :disabled="!!busy"
                 @click="edit(item, true)"
               >
-                从本章另存
+                {{ chapter ? '从本章另存' : '另存版本' }}
               </button>
               <button class="ghost danger small" :disabled="!!busy" @click="drop(item)">删除</button>
             </div>
@@ -555,9 +711,7 @@ async function suggest() {
             <p>{{ item.zh }}</p>
             <p class="en" v-if="!item.stale">{{ item.en }}</p>
             <div class="row tight">
-              <button class="small" @click="$emit('jump', { number: item.chapter, row: item.row })">
-                查看原章
-              </button>
+              <button class="small" @click="jump(item)">查看原章</button>
               <button class="ghost danger small" :disabled="!!busy" @click="drop(item)">移除译例</button>
             </div>
           </template>

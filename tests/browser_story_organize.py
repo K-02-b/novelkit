@@ -160,7 +160,8 @@ def run(page, root, base, model):
     assert all(r["status"] != "pending" for r in before.values())
     card.get_by_role("button", name="作品管理").click()
     page.get_by_role("link", name="全书逐章分析").click()
-    button("整理记忆").click()
+    button("记忆管理").click()
+    page.get_by_label("记忆管理功能").select_option("organize")
     expect(page.get_by_text("全书记忆整理", exact=True)).to_be_visible()
     page.get_by_label("整理配置组", exact=True).select_option(groups["text"])
     page.get_by_label("整理模型", exact=True).click()
@@ -217,7 +218,7 @@ def run(page, root, base, model):
 
     history = page.locator("summary").filter(has_text="整理记录")
     expect(history).to_be_visible()
-    button("记忆树").click()
+    page.get_by_label("记忆管理功能").select_option("tree")
     tree = page.locator(".story-tree")
     tree.locator(".roots > li > button").filter(has_text="艾薇儿").click()
     tree.locator(".branches > li > button").filter(has_text="关系").click()

@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { Plus, Search, ArrowUpRight, ChevronRight } from '@lucide/vue'
 import { workPath, request, useLoader, usePreference } from '../api'
 import { chapterTitle, categories, scopes, glossaryRows, termRows } from '../book'
+import { analysisRoute } from '../workSections'
 import { finished } from '../jobs'
 import LoadingState from '../components/LoadingState.vue'
 import TermDialog from '../components/TermDialog.vue'
@@ -88,7 +89,10 @@ watch([query, category, tab, filterChapter], () => {
   <p v-if="work" class="intro">
     整本书的指定译法优先，其次为
     <RouterLink to="/global-glossary" class="text-link">全局术语库 <ArrowUpRight /></RouterLink
-    >，再按章节顺序采用最早的登记。全局记录单独显示。
+    >，再按章节顺序采用最早的登记。需要结合后文选译名时，可进入
+    <RouterLink class="text-link" :to="analysisRoute(work, 'plan', 'term')"
+      >术语审定 <ArrowUpRight /></RouterLink
+    >。
   </p>
   <p v-else class="intro">这里的译法供所有作品共用。单本作品可以在自己的术语库中另行指定。</p>
   <LoadingState v-if="!data" :error="error" @retry="refresh" />

@@ -187,10 +187,14 @@ def scan(work, after):
     }
 
 
-def book(work, number):
+def book(work, number=None):
     data = memory.load(work)
-    source = editor.read_text(work, number, "origin")
-    chosen = memory.select(work, number, source, data=data)
+    # A book-wide visit has no current chapter, including chapter 0 (the intro).
+    selected = {"cards": [], "examples": []}
+    if number is not None:
+        source = editor.read_text(work, number, "origin")
+        chosen = memory.select(work, number, source, data=data)
+        selected = {"cards": chosen.cards, "examples": chosen.examples}
     cache, examples = {}, []
     for item in sorted(
         data["examples"], key=lambda i: (i["chapter"], i["row"]), reverse=True
@@ -217,7 +221,7 @@ def book(work, number):
             for card in data["cards"]
         ],
         "examples": examples,
-        "selected": {"cards": chosen.cards, "examples": chosen.examples},
+        "selected": selected,
     }
 
 

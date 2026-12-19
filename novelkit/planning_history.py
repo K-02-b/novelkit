@@ -147,6 +147,27 @@ def check_resume(db, kind, mode, key, ids):
         raise storage.Conflict(_CHANGED)
 
 
+def enqueue(db, kind, mode, model, rows, key=None):
+    """Keep one resumable manifest across all batches of a generation job."""
+    if key is None:
+        _schema(db)
+        key = uuid.uuid4().hex
+        db.execute(
+            "INSERT INTO review_runs(id,kind,mode,model,created) VALUES(?,?,?,?,?)",
+            (key, kind, mode, model, datetime.now().isoformat(timespec="seconds")),
+        )
+    else:
+        run = _run(db, kind, key)
+        if run["undone"] or run["mode"] != mode or run["model"] != model:
+            raise storage.Conflict(_CHANGED)
+    db.executemany(
+        """INSERT INTO review_items(run_id,plan_id,entity,attribute,revision)
+                      VALUES(?,?,?,?,(SELECT COUNT(*) FROM revisions WHERE id=?))""",
+        ((key, r["id"], r["entity"], r["attribute"], r["id"]) for r in rows),
+    )
+    return key
+
+
 def begin(db, kind, mode, model, rows, skipped, resume=None):
     """Run in the caller's write transaction, even before the first AI call."""
     if resume is not None:
@@ -154,17 +175,7 @@ def begin(db, kind, mode, model, rows, skipped, resume=None):
         key = resume
         db.execute("UPDATE review_runs SET model=? WHERE id=?", (model, key))
     else:
-        _schema(db)
-        key = uuid.uuid4().hex
-        db.execute(
-            "INSERT INTO review_runs(id,kind,mode,model,created) VALUES(?,?,?,?,?)",
-            (key, kind, mode, model, datetime.now().isoformat(timespec="seconds")),
-        )
-        db.executemany(
-            """INSERT INTO review_items(run_id,plan_id,entity,attribute,revision)
-                          VALUES(?,?,?,?,(SELECT COUNT(*) FROM revisions WHERE id=?))""",
-            ((key, r["id"], r["entity"], r["attribute"], r["id"]) for r in rows),
-        )
+        key = enqueue(db, kind, mode, model, rows)
     db.executemany(
         "UPDATE review_items SET decision='skipped',reason=? WHERE run_id=? AND plan_id=?",
         ((reason, key, pid) for pid, reason in skipped.items()),

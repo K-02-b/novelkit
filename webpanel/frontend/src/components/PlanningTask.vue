@@ -4,7 +4,15 @@ import { Calculator, LoaderCircle, Sparkles, Square } from '@lucide/vue'
 import { request, workPath } from '../api'
 import { cancelJob, job, running, startJob } from '../jobs'
 import { useStoryModels } from '../useStoryModels'
-import { matchesEstimate, planningConsent, planningNames, planningOptions } from '../planning'
+import {
+  matchesEstimate,
+  planningBudget,
+  planningConsent,
+  planningNames,
+  planningOptions,
+} from '../planning'
+import { reviewModes } from '../storyReview'
+import ReviewOptions from './ReviewOptions.vue'
 import TaskModel from './TaskModel.vue'
 
 const props = defineProps({ work: String, kind: String, version: String, disabled: Boolean })
@@ -12,13 +20,15 @@ const emit = defineEmits(['started'])
 const { kind } = props
 const title = planningNames[kind]
 const term = kind === 'term'
-const models = useStoryModels(props.work, [kind])
+const reviewStage = 'plan-review-' + kind
+const models = useStoryModels(props.work, [kind, reviewStage])
 const { credentials, groups, busy, error, load, loadProfiles, locked, note, refreshing, refreshModels } =
   models
 const task = models[kind]
 const targets = ref('')
 const force = ref(false)
-const audit = ref(false)
+const mode = ref('manual')
+const review = models[reviewStage]
 const estimate = ref(null)
 const options = computed(() =>
   planningOptions(
@@ -27,10 +37,11 @@ const options = computed(() =>
     credentials.value?.version,
     targets.value,
     force.value,
-    audit.value,
+    mode.value,
+    review.choice,
   ),
 )
-const reviewing = computed(() => job.current?.kind === 'plan-review-' + kind)
+const reviewing = computed(() => job.current?.kind === reviewStage)
 const active = computed(
   () =>
     running.value &&
@@ -38,7 +49,13 @@ const active = computed(
     job.current.work === props.work,
 )
 const blocked = computed(() => props.disabled || locked.value)
-const invalid = computed(() => !credentials.value || !!task.error || options.value.targets.length > 100)
+const invalid = computed(
+  () =>
+    !credentials.value ||
+    !!task.error ||
+    (mode.value !== 'manual' && !!review.error) ||
+    options.value.targets.length > 100,
+)
 watch([options, refreshing, running, () => props.version], () => {
   estimate.value = null
 })
@@ -59,7 +76,7 @@ function preview() {
     ({ estimate: plan }) => {
       if (params !== options.value || version !== props.version || running.value) return
       if (!matchesEstimate(params, plan)) {
-        error.value = '未能核对规划模型和请求上限，请重新估算。'
+        error.value = '未能核对规划与审核的模型、模式或请求上限，请重新估算。'
         return
       }
       estimate.value = plan
@@ -69,7 +86,7 @@ function preview() {
 async function start() {
   const plan = estimate.value
   if (!plan?.calls || blocked.value || invalid.value || !matchesEstimate(options.value, plan)) return
-  if (!confirm(planningConsent(props.work, plan, task.group, audit.value) + '\n现在开始吗？')) return
+  if (!confirm(planningConsent(props.work, plan, task.group, review.group) + '\n现在开始吗？')) return
   error.value = ''
   try {
     if (
@@ -106,6 +123,19 @@ async function start() {
       @update:model-value="task.select"
       @refresh="refreshModels"
     />
+    <div v-if="groups.length" class="stack tight">
+      <ReviewOptions
+        v-model="mode"
+        :kind="reviewStage"
+        :groups="groups"
+        :review="review"
+        :disabled="blocked"
+        :refreshing="refreshing"
+        @refresh="refreshModels"
+      />
+      <small v-if="mode === 'manual'">新建议保存为待审核规划，确认后才参与翻译。</small>
+      <small v-else>仅审核本次新增的规划。可在「审核中心 → 审核记录」查看理由、继续审核或撤销。</small>
+    </div>
     <small v-if="busy" class="row tight"
       ><LoaderCircle class="spin" />{{ credentials ? '正在估算…' : '正在读取配置…' }}</small
     >
@@ -117,9 +147,6 @@ async function start() {
       /></label>
       <small v-if="options.targets.length > 100" class="warn">一次最多指定 100 个对象。</small>
       <label class="check"><input type="checkbox" v-model="force" />重新分析资料未变的对象</label>
-      <label class="check"><input type="checkbox" v-model="audit" />AI 复核新建议</label>
-      <small v-if="audit">由同一模型复核，可自动确认依据充分、无冲突的建议。疑难项保留待审核。</small>
-      <small v-else>默认增量更新。新规划经你确认后才参与翻译。</small>
     </fieldset>
     <div v-if="running" role="status" class="info stack tight">
       <div class="row wrap between">
@@ -150,10 +177,12 @@ async function start() {
         >原文未找到 {{ estimate.unmatched.join('、') }}</small
       >
       <template v-if="estimate.calls">
-        <small
-          >{{ estimate.model }} · 基础请求 {{ estimate.calls }} 次，含查证、复核及重试最多
-          {{ estimate.max_calls }} 次。</small
-        >
+        <small>{{ estimate.model }} · 基础规划请求 {{ estimate.calls }} 次</small>
+        <small v-if="estimate.review">
+          {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 最多
+          {{ estimate.review.max_calls }} 次审核请求
+        </small>
+        <small>{{ planningBudget(estimate) }}</small>
         <button class="primary" :disabled="blocked || invalid" @click="start">
           <Sparkles />开始{{ title }}
         </button>

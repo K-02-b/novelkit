@@ -28,7 +28,7 @@ const reviewing = computed(
   () =>
     running.value &&
     job.current?.work === props.work &&
-    job.current?.kind === 'plan-review-' + props.kind,
+    ['plan-review-' + props.kind, 'plan-' + props.kind].includes(job.current?.kind),
 )
 
 function read(reasons = false) {
@@ -137,7 +137,7 @@ watch([expanded, reviewing, () => job.log], ([show, active], _, cleanup) => {
             :disabled="blocked"
             @click="emit('undo', current)"
           >
-            撤销整批
+            撤销本批
           </button>
         </div>
         <div v-if="details" class="stack tight">

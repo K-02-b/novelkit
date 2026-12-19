@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
+import { analysisView, sections } from './workSections'
 import Login from './views/Login.vue'
 import Overview from './views/Overview.vue'
 import Reader from './views/Reader.vue'
@@ -53,6 +54,13 @@ if (location.pathname === '/login') {
         meta: { title: '全书逐章分析' },
       },
       {
+        path: '/work/:work/options',
+        name: 'options',
+        component: () => import('./views/BookOptions.vue'),
+        props: true,
+        meta: { title: '翻译选项' },
+      },
+      {
         path: '/work/:work/cover',
         name: 'cover',
         component: () => import('./views/CoverStudio.vue'),
@@ -74,8 +82,9 @@ if (location.pathname === '/login') {
   })
 
   router.afterEach((route, _, failure) => {
-    if (!failure)
-      document.title = [route.params.work, route.meta.title, 'NovelKit'].filter(Boolean).join(' · ')
+    if (failure) return
+    const title = route.name === 'analysis' ? sections[analysisView(route.query)[0]] : route.meta.title
+    document.title = [route.params.work, title, 'NovelKit'].filter(Boolean).join(' · ')
   })
 
   createApp(App).use(router).mount('#app')

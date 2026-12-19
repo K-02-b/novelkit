@@ -119,7 +119,7 @@ function inspectAt({ number, row, paragraph, side, version, tab = 'review', stor
   const page = chapter.value
   if (
     storyState &&
-    inspectStory(router, props.work, { number, paragraph, side, storyState }, readingPlace())
+    inspectStory(router, props.work, { number, paragraph, row, side, storyState }, readingPlace())
   )
     return
   if (number !== page.num) {
@@ -130,6 +130,10 @@ function inspectAt({ number, row, paragraph, side, version, tab = 'review', stor
     return
   }
   if (version && version !== page.version) {
+    if (tab === 'story' && visit.returnLabel) {
+      notify('章节已改动，请重新扫描全书。', 'error')
+      return router.back()
+    }
     notify('章节已改动，已重新校对，请在当前结果中选择', 'error')
     return showTools('review')
   }
@@ -281,6 +285,10 @@ function refresh(animate = false) {
     },
     ({ list, page }) => {
       const previous = chapter.value
+      if (!previous && visit.returnLabel && Number(props.num) !== page?.num) {
+        notify('出处章节已不存在，请重新核对。', 'error')
+        return router.back()
+      }
       const point = reading.value?.anchor()
       if (previous?.version !== page?.version || animate) clearChanges()
       if (animate && page && previous?.num === page.num) {

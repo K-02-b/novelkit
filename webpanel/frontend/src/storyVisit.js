@@ -4,11 +4,12 @@ import { bookRoute } from './book.js'
 // text are written to browser history, local storage or the evidence URL.
 let visit
 export function inspectStory(router, work, point, reader) {
-  const { number, paragraph, side, storyState } = point
+  const { number, paragraph, row, side, storyState } = point
   const target = {
     ...bookRoute(work, 'reader', number),
-    query: { inspect: 'story', paragraph, side },
+    query: { inspect: 'story', paragraph, row, side },
   }
+  if (storyState.view === 'proofread') target.query.revision = point.version
   const origin = router.currentRoute.value.fullPath
   const source = router.resolve(target).fullPath
   const position = history.state.position
@@ -25,6 +26,8 @@ export function storyVisit(router) {
   const path = router.currentRoute.value.fullPath
   const position = history.state.position
   if (position === visit.position + 1 && path === visit.source) {
+    if (visit.storyState.view === 'proofread') return { returnLabel: '返回全书校对' }
+    if (visit.storyState.view === 'cards') return { returnLabel: '返回本书记忆' }
     return { returnLabel: visit.storyState.planState ? '返回翻译规划' : '返回剧情记忆' }
   }
   const previous = visit

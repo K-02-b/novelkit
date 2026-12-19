@@ -125,7 +125,7 @@ def run(page, root, base, model):
     assert plan["chapters"] == 2 and not model.calls
     job = post(button("开始分析 2 章"))["job"]
     try:
-        page.get_by_role("button", name="待审核").click()
+        page.get_by_role("button", name="审核中心").click()
         assert model.started.wait(12)
         # The queue must update while the worker runs, without a page reload.
         rows = page.locator("article.entry")

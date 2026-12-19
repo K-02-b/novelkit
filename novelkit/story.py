@@ -515,11 +515,11 @@ def book(work):
 def _validate_ids(ids):
     if (
         not isinstance(ids, list)
-        or not 1 <= len(ids) <= 500
+        or not 1 <= len(ids) <= MAX_ITEMS
         or any(not isinstance(i, str) for i in ids)
         or len(set(ids)) != len(ids)
     ):
-        raise memory.MemoryInputError("请选择 1 至 500 条不同的记录")
+        raise memory.MemoryInputError(f"请选择 1 至 {MAX_ITEMS} 条不同的记录")
 
 
 def _change_status(work, db, action, ids, *, actor="human"):
@@ -766,7 +766,7 @@ def _check_revisions(work, db, body, version):
     if not (
         isinstance(expected, dict)
         and isinstance(ids, list)
-        and 1 <= len(ids) <= 500
+        and 1 <= len(ids) <= MAX_ITEMS
         and all(isinstance(k, str) for k in ids)
         and set(ids) == expected.keys()
         and body.get("version")

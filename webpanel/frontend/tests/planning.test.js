@@ -52,7 +52,7 @@ test('planning estimate and consent identify the target model, price ceiling, an
     'rev',
     '夏尔',
     false,
-    true,
+    'manual',
   )
   assert.deepEqual(options, {
     kind: 'character',
@@ -61,7 +61,6 @@ test('planning estimate and consent identify the target model, price ceiling, an
     profile_version: 'rev',
     targets: ['夏尔'],
     force: false,
-    audit: true,
   })
   const plan = {
     kind: 'character',
@@ -69,26 +68,90 @@ test('planning estimate and consent identify the target model, price ceiling, an
     version: 'snapshot',
     calls: 2,
     max_calls: 16,
-    audit: true,
+    audit: false,
   }
   assert.equal(matchesEstimate(options, plan), true)
   for (const override of [
     { model: 'other' },
     { kind: 'other' },
-    { audit: false },
+    { audit: true },
+    { review: { mode: 'smart', model: 'text', max_calls: 1 } },
     { version: '' },
     { max_calls: 1 },
     { calls: -1 },
   ])
     assert.equal(matchesEstimate(options, { ...plan, ...override }), false)
   const group = { name: '组', recipient: 'example.test', protocol: 'codex' }
-  const prompt = planningConsent('甲', plan, group, true)
-  for (const detail of ['甲', '人物全局分析', 'text', 'example.test', '最多 16 次', 'Codex', '自动确认'])
+  const prompt = planningConsent('甲', plan, group)
+  for (const detail of [
+    '甲',
+    '人物全局分析',
+    'text',
+    'example.test',
+    '最多 16 次',
+    'Codex',
+    '仅保存为待审核',
+  ])
     assert.ok(prompt.includes(detail))
-  assert.match(planningConsent('甲', plan, group, false), /仅保存为待审核/)
-  const termNotice = planningConsent('甲', { ...plan, kind: 'term' }, group, false)
+  assert.doesNotMatch(prompt, /自动确认|智能审核|全自动审核/)
+  const termNotice = planningConsent('甲', { ...plan, kind: 'term' }, group)
   assert.match(termNotice, /术语审定/)
   assert.match(termNotice, /术语库译名和冲突记录/)
+})
+
+test('new plans have the same reviewer permissions as existing plans and one combined limit', () => {
+  for (const kind of ['term', 'character']) {
+    for (const mode of ['smart', 'full']) {
+      const options = planningOptions(
+        kind,
+        { profile_id: 'p', model: 'writer' },
+        'rev',
+        '',
+        true,
+        mode,
+        { profile_id: 'q', model: 'judge', api_key: 'secret' },
+      )
+      assert.deepEqual(options.review, { mode, profile_id: 'q', model: 'judge' })
+      assert.ok(!('audit' in options))
+      const review = { mode, model: 'judge', max_calls: 10 }
+      const plan = { kind, model: 'writer', calls: 2, max_calls: 24, audit: false, version: 'v', review }
+      assert.equal(matchesEstimate(options, plan), true)
+      for (const override of [
+        { audit: true },
+        { review: undefined },
+        { review: { ...review, mode: 'manual' } },
+        { review: { ...review, model: 'writer' } },
+        { review: { ...review, max_calls: -1 } },
+        { review: { ...review, max_calls: 0 } },
+        { review: { ...review, max_calls: 23 } },
+      ])
+        assert.equal(matchesEstimate(options, { ...plan, ...override }), false)
+      const empty = { ...plan, calls: 0, max_calls: 0, review: { ...review, max_calls: 0 } }
+      assert.equal(matchesEstimate(options, empty), true)
+      const notice = planningConsent(
+        '甲',
+        plan,
+        { name: '甲组', recipient: 'writer.test' },
+        { name: '乙组', recipient: 'judge.test', protocol: 'codex' },
+      )
+      for (const detail of [
+        '甲组',
+        'writer.test',
+        '乙组',
+        'judge.test',
+        'Codex',
+        '仅处理本次新增',
+        '审核最多 10 次',
+        '合计最多 24 次',
+      ])
+        assert.ok(notice.includes(detail))
+      if (mode === 'full') assert.match(notice, /全自动审核[\s\S]*记忆树[\s\S]*修正规则后确认或忽略/)
+      else {
+        assert.match(notice, /智能审核[\s\S]*自动确认/)
+        assert.doesNotMatch(notice, /记忆树|修正规则/)
+      }
+    }
+  }
 })
 
 test('term decisions retain meanings, alternatives and ordered chapter-specific translations', () => {

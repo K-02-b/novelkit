@@ -1,5 +1,7 @@
+import { matchesStatus } from './reviewFilter.js'
 import { chapterTitle } from './book.js'
 import { usageNotice } from './taskModels.js'
+import { matchesReview, reviewModes, reviewOptions } from './storyReview.js'
 
 export const planningNames = { character: '人物全局分析', term: '术语审定' }
 
@@ -14,7 +16,7 @@ export function names(text) {
   ]
 }
 
-export function planningOptions(kind, choice, revision, targets, force, audit) {
+export function planningOptions(kind, choice, revision, targets, force, mode = 'manual', reviewer) {
   return {
     kind,
     profile_id: choice.profile_id,
@@ -22,12 +24,17 @@ export function planningOptions(kind, choice, revision, targets, force, audit) {
     model: choice.model,
     targets: names(targets),
     force,
-    audit,
+    ...reviewOptions(mode, reviewer),
   }
 }
 
 export function matchesEstimate(options, estimate) {
-  return matchesPlanningBudget(options, estimate) && estimate.audit === options.audit
+  const { review } = options
+  if (!matchesPlanningBudget(options, estimate) || estimate.audit !== false) return false
+  if (!matchesReview(review?.mode ?? 'manual', review, estimate.review)) return false
+  if (!review) return true
+  const limit = estimate.review.max_calls
+  return estimate.calls ? limit > 0 && limit <= estimate.max_calls - estimate.calls : limit === 0
 }
 
 function matchesPlanningBudget(options, estimate) {
@@ -42,18 +49,26 @@ function matchesPlanningBudget(options, estimate) {
   )
 }
 
-export function planningConsent(work, plan, group, audit) {
+export function planningBudget(plan) {
+  return `含查证、${plan.review ? '审核、' : ''}重试在内，合计最多 ${plan.max_calls} 次请求。`
+}
+
+export function planningConsent(work, plan, group, reviewer) {
   const term = plan.kind === 'term'
   const sources =
     '相关人物卡、已确认记忆、待审线索、原文片段' + (term ? '及相关术语库译名和冲突记录' : '')
   return [
     `《${work}》· ${planningNames[plan.kind]}`,
-    ...(plan.resume ? ['仅继续本批未处理的规划，已审核或留给人工的条目不再发送。'] : []),
     `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。允许模型按需查阅本书任意章节和相关记忆。`,
-    `基础请求 ${plan.calls} 次，含查证、复核及重试最多 ${plan.max_calls} 次。` + usageNotice(group),
-    audit
-      ? '允许同一模型复核新建议，自动确认有依据且无冲突的规划。疑难项仍交给人工。'
-      : '结果仅保存为待审核规划。',
+    `基础规划请求 ${plan.calls} 次。` + usageNotice(group),
+    ...(plan.review
+      ? [
+          `${reviewModes[plan.review.mode]}仅处理本次新增的规划。`,
+          ...reviewDisclosure(plan.review, reviewer),
+          `审核最多 ${plan.review.max_calls} 次请求。` + usageNotice(reviewer),
+        ]
+      : ['结果仅保存为待审核规划。']),
+    planningBudget(plan),
     term ? '确认后按章使用译名，不改写原术语库或已译正文。' : '确认后供翻译使用，不改写已译正文。',
   ].join('\n')
 }
@@ -148,7 +163,7 @@ export function planValues(form) {
 export function matchingPlans(rows, status, query) {
   const text = query.trim().toLowerCase()
   return rows.filter((row) => {
-    if (status && row.status !== status) return false
+    if (!matchesStatus(row, status)) return false
     return (
       !text ||
       [
@@ -200,24 +215,30 @@ export const planReviewDecisions = {
   pending: '需人工核对',
 }
 
-export function planReviewConsent(work, plan, group) {
+function reviewDisclosure(plan, group) {
   const full = plan.mode === 'full'
   const sources = full
     ? '待审规划、引文、已确认规划、相关人物卡、记忆及术语库资料'
     : '待审规划和原文引句'
   return [
-    `《${work}》· ${planningNames[plan.kind]} · ${full ? '全自动' : '智能'}审核 ${plan.total - plan.skipped} 条`,
-    ...(plan.resume ? ['仅继续本批未处理的规划，已审核或留给人工的条目不再发送。'] : []),
     `将${sources}发送给「${group.name}」的 ${plan.model}（${group.recipient}）。`,
     full
       ? '允许模型按需检索本书任意章节及记忆树，自行判断提前用词和剧透风险。可自动确认、修正规则后确认或忽略。保留人工锁和原文校验，误判风险较高。'
       : '自动确认依据充分、无冲突的规划，疑难项保留待审。',
+  ]
+}
+
+export function planReviewConsent(work, plan, group) {
+  return [
+    `《${work}》· ${planningNames[plan.kind]} · ${reviewModes[plan.mode]} ${plan.total - plan.skipped} 条`,
+    ...(plan.resume ? ['仅继续本批未处理的规划，已审核或留给人工的条目不再发送。'] : []),
+    ...reviewDisclosure(plan, group),
     '通过的规划会用于后续翻译，已译正文不变。',
     `预计 ${plan.calls} 次请求，最多 ${plan.max_calls} 次。` + usageNotice(group),
   ].join('\n')
 }
 
-export const planModes = { manual: '手动批量', smart: '智能审核', full: '全自动审核' }
+export const planModes = { manual: '手动批量', smart: reviewModes.smart, full: reviewModes.full }
 export const planDecisions = {
   approve: '确认',
   revise: '修正后确认',

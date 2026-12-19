@@ -52,14 +52,14 @@ def seed(work):
 
 def manual(ui):
     page = ui.page
-    opening = page.locator("summary").filter(has_text="批量审核")
+    opening = ui.button("批量审核")
     selected = page.get_by_role("checkbox", name=re.compile(r"^选择规划 "))
     reviewed = {r["id"]: r for r in ui.records() if r["status"] != "pending"}
     assert len(reviewed) == 4
 
     opening.click()
     expect(selected).to_have_count(20)
-    ui.field("规划审核方式").select_option("full")
+    ui.field("审核模式").select_option("full")
     preview = ui.button("估算审核用量")
     expect(preview).to_be_disabled()
     selected.first.check()
@@ -86,7 +86,7 @@ def manual(ui):
     expect(preview).to_be_disabled()
     ui.field("搜索规划").clear()
     expect(preview).to_be_disabled()
-    ui.field("规划审核方式").select_option("manual")
+    ui.field("审核模式").select_option("manual")
     print("PASS approval never expands an empty, filtered or refreshed selection")
 
     ui.field("全选当前页").check()
@@ -100,15 +100,15 @@ def manual(ui):
     expect(ui.field("全选当前页")).not_to_be_checked()
     ui.layout("planning-batch")
     ui.field("搜索规划").fill("雾港")
-    expect(ui.button("批量确认")).not_to_be_visible()
+    expect(ui.button("确认所选")).not_to_be_visible()
     ui.button("全选匹配待审").click()
-    result = ui.post(ui.button("批量确认"))
+    result = ui.post(ui.button("确认所选"))
     assert result["batch"]["changed"] == 21 and not result["batch"]["skipped"]
     assert "21" in ui.confirmations[-1]
     ui.field("搜索规划").clear()
     expect(selected).to_have_count(1)
     selected.first.check()
-    assert ui.post(ui.button("批量忽略"))["batch"]["changed"] == 1
+    assert ui.post(ui.button("忽略所选"))["batch"]["changed"] == 1
     expect(selected).to_have_count(0)
     assert all(
         r["status"] == "pending"
@@ -119,10 +119,9 @@ def manual(ui):
         "PASS page, search and individual choices affect only selected pending character plans"
     )
 
-    ui.button("术语审定").click()
-    opening.click()
+    ui.button("术语规划").click()
     ui.button("全选全部待审").click()
-    result = ui.post(ui.button("批量确认"))
+    result = ui.post(ui.button("确认所选"))
     assert "22" in ui.confirmations[-1]
     assert result["batch"]["changed"] == 21
     (skipped,) = result["batch"]["skipped"]
@@ -188,9 +187,8 @@ def smart(ui):
         ("character", "人物分析", "text", TEXT_MODEL, ("夏尔", "艾薇儿")),
         ("term", "术语审定", "art", "default-art", ("疾风", "不死")),
     ):
-        ui.button("人物全局分析" if kind == "character" else "术语审定").click()
-        page.locator("summary").filter(has_text="批量审核").click()
-        ui.field("规划审核方式").select_option("smart")
+        ui.button("人物规划" if kind == "character" else "术语规划").click()
+        ui.field("审核模式").select_option("smart")
         if kind == "term":
             for name in names:
                 page.get_by_role(
@@ -199,7 +197,8 @@ def smart(ui):
         else:
             ui.button("全选全部待审").click()
         ui.choose("规划审核", group, model)
-        expect(ui.field(label + "配置组")).to_have_value(ui.groups["global"])
+        expect(ui.field(label + "配置组")).not_to_be_visible()
+        assert page.evaluate("key => localStorage.getItem(key)", f"novelkit:{kind}-model:{ui.work.name}") is None
         calls = len(ui.model.calls)
         estimate = ui.post(ui.button("估算审核用量"))["estimate"]
         assert estimate["calls"] == 1 and len(ui.model.calls) == calls
@@ -225,8 +224,8 @@ def smart(ui):
     ui.button("逐章分析").click()
     ui.button("任务通知").click()
     page.get_by_role("link", name="查看规划审核").first.click()
-    expect(ui.field("规划审核方式")).to_be_visible()
-    expect(ui.button("术语审定")).to_have_attribute("aria-pressed", "true")
+    expect(ui.field("审核模式")).to_be_visible()
+    expect(ui.button("术语规划")).to_have_attribute("aria-pressed", "true")
     print(
         "PASS smart review uses independent models, checks saved proposals and retains early rules for review"
     )
@@ -263,9 +262,8 @@ def full(ui):
         ("艾薇儿", TEXT_MODEL, "AI 已修正并确认"),
     ):
         if name == "艾薇儿":
-            ui.button("人物全局分析").click()
-            page.locator("summary").filter(has_text="批量审核").click()
-        ui.field("规划审核方式").select_option("full")
+            ui.button("人物规划").click()
+        ui.field("审核模式").select_option("full")
         expect(ui.field("规划审核模型")).to_have_value(model)
         page.get_by_role("checkbox", name=re.compile("^选择规划 " + name)).check()
         calls = len(ui.model.calls)
@@ -319,9 +317,8 @@ def review_request(ui, title):
 def undo(ui):
     page = ui.page
     page.reload()
-    expect(ui.field("规划状态")).to_have_value("approved")
+    expect(ui.field("规划状态")).to_have_value("pending")
     ui.field("规划状态").select_option("pending")
-    page.locator("summary").filter(has_text="批量审核").click()
     page.locator("summary").filter(has_text="审核记录").click()
     batches = ui.field("规划审核批次")
     history = page.locator("details.review-history")
@@ -329,7 +326,7 @@ def undo(ui):
     ui.button("查看审核理由").click()
     expect(history).to_contain_text("按揭露章节区分身份指令。")
     ui.layout("planning-history")
-    restored = review_request(ui, "撤销整批")["items"]
+    restored = review_request(ui, "撤销本批")["items"]
     person = next(r for r in restored if r["entity"] == "艾薇儿")
     assert person["status"] == "pending" and person["review"]["mode"] == "smart"
     assert "提前用词" in person["review"]["reason"]
@@ -337,7 +334,7 @@ def undo(ui):
     expect(history.get_by_text("已撤销", exact=True)).to_be_visible()
     old = batches.locator("option").filter(has_text="手动批量 · 21 条")
     batches.select_option(old.get_attribute("value"))
-    restored = review_request(ui, "撤销整批")["items"]
+    restored = review_request(ui, "撤销本批")["items"]
     guards = [r for r in restored if r["entity"].startswith("雾港守卫")]
     assert len(guards) == 21 and all(r["status"] == "pending" for r in guards)
     assert next(r for r in restored if r["entity"] == "不死")["status"] == "approved"
@@ -358,7 +355,7 @@ class Interrupted(Reviewer):
 def resume(ui):
     page = ui.page
     ui.model.RequestHandlerClass = Interrupted
-    ui.field("规划审核方式").select_option("smart")
+    ui.field("审核模式").select_option("smart")
     for n in range(1, 5):
         page.get_by_role(
             "checkbox", name=re.compile(f"^选择规划 雾港守卫0{n} ")
@@ -371,7 +368,6 @@ def resume(ui):
     first, failed = ui.model.calls[calls:]
     assert len(json.loads(first["messages"][-1]["content"])["plans"]) == 3
     page.reload()
-    page.locator("summary").filter(has_text="批量审核").click()
     page.locator("summary").filter(has_text="审核记录").click()
     history = page.locator("details.review-history")
     expect(history).to_contain_text("已处理 3 / 4 条")
@@ -389,7 +385,7 @@ def resume(ui):
     assert rows["雾港守卫01"]["review"]["reason"] == "同名守卫，需核对。"
     assert rows["雾港守卫04"]["status"] == "approved"
     assert rows["雾港守卫05"]["status"] == "pending"
-    restored = review_request(ui, "撤销整批")["items"]
+    restored = review_request(ui, "撤销本批")["items"]
     for row in restored:
         if row["entity"].startswith("雾港守卫"):
             assert row["status"] == "pending" and not row["review"]
