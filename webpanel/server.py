@@ -485,6 +485,17 @@ def api_index_book(handler, match, body, query) -> None:
     _json_response(handler, result, 200 if result.get("ok") else 409)
 
 
+def _translation_model(body):
+    # Older callers override only the model ID on the active service.
+    if "profile_id" not in body and "profile_version" not in body:
+        return {"model": str(body.get("model") or "")}
+    use_default = "profile_id" not in body and "model" not in body
+    try:
+        return {"profile": creds_service.text_profile(body, "翻译", use_default=use_default)}
+    except ValueError as exc:
+        raise RequestError(str(exc)) from exc
+
+
 def _retrieval(body):
     scope = body.get("rag_scope", "all")
     if scope not in ("past", "future", "all"):
@@ -519,7 +530,7 @@ def api_translate(handler, match, body, query) -> None:
         work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
         expected_version=revision,
         expected_versions={n: storage.version(work, n) for n in numbers} if len(numbers) > 1 else None,
-        model=str(body.get("model") or ""),
+        **_translation_model(body),
         **_retrieval(body),
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
@@ -561,7 +572,7 @@ def api_retranslate(handler, match, body, query) -> None:
     result = jobs_service.start_retranslate(
         work.name, chapter, rows,
         expected_version=storage.check_version(work, chapter, body.get("version")),
-        model=str(body.get("model") or ""),
+        **_translation_model(body),
         **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
     )
@@ -598,7 +609,7 @@ def api_refine(handler, match, body, query) -> None:
     result = jobs_service.start_refine(
         work.name, chapter, rows or None,
         expected_version=storage.check_version(work, chapter, body.get("version")),
-        model=str(body.get("model") or ""), **_retrieval(body),
+        **_translation_model(body), **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
         ignore_draft=bool(body.get("ignore_draft")),
     )

@@ -18,6 +18,7 @@ import asyncio
 import json
 import random
 import re
+import sys
 import time
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Optional
@@ -428,6 +429,40 @@ def _import_openai():
             "缺少 openai 依赖，请先安装：\n    pip install -r requirements.txt"
         ) from exc
     return openai
+
+
+def translation_options(args):
+    """Resolve one frozen client and model for all stages of a translation."""
+    if not getattr(args, "profile_stdin", False):
+        return {"api_key": args.api_key, "base_url": args.base_url, "timeout": args.timeout}
+    try:
+        profile = json.load(sys.stdin.buffer)
+        client = profile["client"]
+        protocol = client["protocol"]
+        model = profile["selection"]["model"]
+        if protocol not in config.VALID_PROTOCOLS or not isinstance(model, str) or not model:
+            raise ValueError
+        if config.is_subscription(protocol):
+            options = {"protocol": protocol}
+        else:
+            # A partial packet must never fall through to the active key or URL.
+            if not client["api_key"] or not client["base_url"]:
+                raise ValueError
+            options = {"protocol": protocol, "api_key": client["api_key"], "base_url": client["base_url"]}
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("翻译模型配置不完整，请刷新后重试") from None
+    args.model = model
+    return {**options, "timeout": args.timeout}
+
+
+def translation_error(exc, options, limit=200):
+    """Providers may echo a rejected API key. Redact before truncating for logs."""
+    message = str(exc)
+    key = options.get("api_key")
+    if key:
+        message = message.replace(key, "***")
+    lines = message.splitlines()
+    return lines[0][:limit] if lines and lines[0] else type(exc).__name__
 
 
 def create_client(

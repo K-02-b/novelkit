@@ -57,12 +57,13 @@ def get_client(
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
     *,
+    protocol: Optional[str] = None,
     timeout: float = 300.0,
     max_retries: int = 0,
 ):
     """创建异步客户端。旧版调用 get_client() 依然可用。"""
     return llm.create_async_client(
-        api_key=api_key, base_url=base_url, timeout=timeout, max_retries=max_retries
+        api_key=api_key, base_url=base_url, protocol=protocol, timeout=timeout, max_retries=max_retries
     )
 
 

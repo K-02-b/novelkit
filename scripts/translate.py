@@ -107,6 +107,7 @@ class RunStats:
 class Translator:
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.client_options = llm.translation_options(args)
         self.work_dir = config.resolve_work_dir(args.dir)
 
         if not self.work_dir.is_dir():
@@ -271,7 +272,7 @@ class Translator:
                 if offenders:
                     remaining.sort(key=lambda i: len(offenders & set(variants[i])))
                 self.debug.write(
-                    f"[参数] 参数组「{self._variant_labels[index]}」被拒绝({exc})，"
+                    f"[参数] 参数组「{self._variant_labels[index]}」被拒绝({llm.translation_error(exc, self.client_options)})，"
                     f"降级重试（问题参数: {sorted(offenders) or '未知'}）"
                 )
                 for offset, next_index in enumerate(remaining):
@@ -340,8 +341,7 @@ class Translator:
             return text, text, reasoning, False
 
         def on_retry(attempt_no: int, exc: BaseException, delay: float) -> None:
-            raw = str(exc).splitlines()
-            short = raw[0][:120] if raw and raw[0] else type(exc).__name__
+            short = llm.translation_error(exc, self.client_options, 120)
             ui.warn(f"第 {attempt_no} 次重试（{delay:.1f}s 后）：{short}")
             self.debug.write(f"[重试] attempt={attempt_no} delay={delay:.2f}s error={short}")
 
@@ -486,7 +486,7 @@ class Translator:
                 self.store.write_tracker()
                 self.store.record_conflicts(conflicts)
             except Exception as exc:  # noqa: BLE001
-                glossary_warning = _short_error(exc)
+                glossary_warning = llm.translation_error(exc, self.client_options)
                 tracker_path = "未写入"
                 ui.error(f"第 {target_num} 章术语库写入失败（译文已保存）: {glossary_warning}")
 
@@ -655,7 +655,7 @@ class Translator:
             )
             return (revised, revised["translated_content"]) if revised else None
         except Exception as exc:  # noqa: BLE001
-            ui.warn(f"评审/重译失败，保留初译: {_short_error(exc)}")
+            ui.warn(f"评审/重译失败，保留初译: {llm.translation_error(exc, self.client_options)}")
             return None
 
     def _enforce_english(
@@ -705,7 +705,7 @@ class Translator:
                     future_context, usage_total, research, style, book,
                 )
             except Exception as exc:  # noqa: BLE001 - 修正失败不应丢掉现有译文
-                ui.warn(f"第 {target_num} 章修正重译失败，保留当前译文: {_short_error(exc)}")
+                ui.warn(f"第 {target_num} 章修正重译失败，保留当前译文: {llm.translation_error(exc, self.client_options)}")
                 break
             if not new_payload:
                 break
@@ -778,9 +778,7 @@ class Translator:
         )
 
         async def runner():
-            client = get_async_client(
-                api_key=args.api_key, base_url=args.base_url, timeout=args.timeout
-            )
+            client = get_async_client(**self.client_options)
             tasks = []
             if args.back:
                 tasks.append(
@@ -801,7 +799,7 @@ class Translator:
         try:
             return asyncio.run(runner())
         except Exception as exc:  # noqa: BLE001 - 回译/评审失败不影响正文
-            ui.warn(f"回译/评审失败（正文已保存）: {exc}")
+            ui.warn(f"回译/评审失败（正文已保存）: {llm.translation_error(exc, self.client_options)}")
             return False
 
     # ------------------------------------------------------------ 输出辅助
@@ -955,8 +953,7 @@ class Translator:
                 except KeyboardInterrupt:
                     raise
                 except BaseException as exc:  # noqa: BLE001 - 单章失败不影响整批
-                    detail_lines = str(exc).splitlines()
-                    detail = detail_lines[0][:300] if detail_lines and detail_lines[0] else type(exc).__name__
+                    detail = llm.translation_error(exc, self.client_options, 300)
                     outcome = ChapterOutcome(
                         number, "failed", message=f"{type(exc).__name__}: {detail}",
                         prompt_tokens=usage.get("prompt_tokens", 0),
@@ -1029,12 +1026,6 @@ def _load_instruction(args: argparse.Namespace) -> str:
     return getattr(args, "instruction", "") or ""
 
 
-def _short_error(exc: BaseException) -> str:
-    """把异常压成一行，便于放进日志与汇总。"""
-    lines = str(exc).splitlines()
-    return lines[0][:200] if lines and lines[0] else type(exc).__name__
-
-
 def _preview_lines(lines: List[int], limit: int = 12) -> str:
     if not lines:
         return "无"
@@ -1054,6 +1045,7 @@ def build_parser() -> argparse.ArgumentParser:
     base_group.add_argument("--expected-versions", help=argparse.SUPPRESS)
     base_group.add_argument("--dir", required=True, metavar="PATH",
                             help="作品目录（相对路径优先在 works/ 工作区里查找）")
+    base_group.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
     base_group.add_argument("--model", default=config.get_model(),
                             help=f"指定的模型 ID（默认取 .env 的 API_MODEL，否则 {config.DEFAULT_MODEL}）")
     base_group.add_argument("--model_back", type=str, default=None, help="指定回译使用的模型，不提供则默认使用翻译模型")
@@ -1142,6 +1134,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         translator = Translator(args)
+    except ValueError as exc:
+        ui.error(str(exc))
+        return EXIT_FATAL
     except SystemExit as exc:
         ui.error(str(exc.code) if exc.code else "初始化失败")
         return EXIT_FATAL
@@ -1183,14 +1178,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if not args.dry_run:
         try:
-            translator.client = llm.create_client(
-                api_key=args.api_key, base_url=args.base_url, timeout=args.timeout
-            )
+            translator.client = llm.create_client(**translator.client_options)
         except llm.DependencyError as exc:
             ui.error(str(exc))
             return EXIT_DEPENDENCY
         except Exception as exc:  # noqa: BLE001
-            ui.error(str(exc))
+            ui.error(llm.translation_error(exc, translator.client_options))
             return EXIT_FATAL
 
     return translator.run()

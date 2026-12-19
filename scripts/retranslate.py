@@ -69,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="作品目录（相对路径优先在 works/ 工作区里查找）")
     parser.add_argument("--chapter", type=int, required=True, help="章节号")
     parser.add_argument("--rows", required=True, metavar="SPEC", help="要重译的行号，如 '3,7-9'（1 基）")
+    parser.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", default=config.get_model(), help="模型 ID")
     parser.add_argument("--base_url", default=config.get_base_url(), help="API 地址")
     parser.add_argument("--api_key", default=None, help="API Key（默认读 .env）")
@@ -200,13 +201,15 @@ def _run(args: argparse.Namespace) -> int:
     # ---- 客户端：dry-run 不需要，放在 RAG 之前以便提名关键词
     client = None
     if not args.dry_run:
+        options = {}
         try:
-            client = llm.create_client(api_key=args.api_key, base_url=args.base_url, timeout=args.timeout)
+            options = llm.translation_options(args)
+            client = llm.create_client(**options)
         except llm.DependencyError as exc:
             ui.error(str(exc))
             return EXIT_DEPENDENCY
         except Exception as exc:  # noqa: BLE001
-            ui.error(str(exc))
+            ui.error(llm.translation_error(exc, options))
             return EXIT_FATAL
 
     chosen, neighbors = nkcontext.partial_context(
@@ -269,10 +272,10 @@ def _run(args: argparse.Namespace) -> int:
         result = llm.run_with_retry(
             attempt, retries=args.retries, base_delay=args.retry_delay,
             on_retry=lambda n, exc, delay: ui.warn(
-                f"第 {n} 次重试（{delay:.1f}s 后）：{str(exc).splitlines()[0][:120]}"),
+                f"第 {n} 次重试（{delay:.1f}s 后）：{llm.translation_error(exc, options, 120)}"),
         )
     except Exception as exc:  # noqa: BLE001
-        ui.error(f"重译失败: {exc}")
+        ui.error(f"重译失败: {llm.translation_error(exc, options)}")
         return EXIT_PARTIAL
 
     # ---- 按编号回填 ----

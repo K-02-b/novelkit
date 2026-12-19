@@ -7,8 +7,8 @@ import ModelForm from './ModelForm.vue'
 const modal = ref(null)
 const form = ref(null)
 const open = ref(false)
-async function ensure() {
-  const status = await request('/api/settings/credentials')
+async function ensure(credentials) {
+  const status = credentials ?? (await request('/api/settings/credentials'))
   if (status.all_set) return true
   open.value = true
   await nextTick()

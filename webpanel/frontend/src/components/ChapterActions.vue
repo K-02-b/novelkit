@@ -26,6 +26,9 @@ import { running, startJob, job, finished } from '../jobs'
 import { bookRoute, glossaryRows, chapterTitle } from '../book'
 import StyleLink from './StyleLink.vue'
 import ModelDialog from './ModelDialog.vue'
+import TranslationAction from './TranslationAction.vue'
+import TranslationModelPicker from './TranslationModelPicker.vue'
+import { taskGroups, translationTarget } from '../taskModels'
 const router = useRouter()
 const props = defineProps({ work: String, chapter: Object, disabled: Boolean })
 const emit = defineEmits(['add', 'delete', 'edit', 'locate', 'refresh', 'tools', 'remember'])
@@ -35,6 +38,14 @@ const memoryEnabled = defineModel('memoryEnabled', { type: Boolean, required: tr
 const options = ref(null)
 const more = ref(null)
 const model = ref(null)
+const picker = ref(null)
+const choices = reactive({ translate: null, refine: null, retranslate: null })
+function selectModel(kind, choice) {
+  choices[kind] = choice
+}
+function choose(kind) {
+  picker.value.open(kind)
+}
 const actions = ref(null)
 const outside = ref(false)
 const scopeNames = { all: '前后文择优', past: '只查前文', future: '只查后文' }
@@ -199,9 +210,11 @@ async function run(kind) {
   const { num, version, has_translated } = props.chapter
   const translating = kind === 'translate'
   const rows = [...selected.value].sort((a, b) => a - b)
+  const choice = choices[kind]
   const pickingAtClick = picking.value
   const isCurrent = () =>
     !disposed &&
+    choice === choices[kind] &&
     props.chapter.version === version &&
     picking.value === pickingAtClick &&
     rows.length === selected.value.size &&
@@ -211,12 +224,19 @@ async function run(kind) {
   if (more.value.open) more.value.close()
   pending.value = true
   try {
-    if (!(await model.value.ensure()) || !isCurrent()) return
+    const status = await request('/api/settings/credentials')
+    if (!isCurrent()) return
+    if (!choice && !(await model.value.ensure(status))) return
+    const target = translationTarget(taskGroups(status), status.active_id, choice, kind)
+    if (target.error) {
+      choose(kind)
+      return
+    }
     const scope = rows.length ? `选中的 ${rows.length} 段` : '整章'
     if (translating && (has_translated || rebuild.value || observe.value)) {
       if (
         !confirm(
-          '确定翻译整章？' +
+          `确定使用 ${target.label} 翻译整章？` +
             (has_translated ? '将备份并替换现有译文。' : '') +
             (rebuild.value ? '会重建本章自动生成的术语。' : '') +
             (observe.value
@@ -227,10 +247,14 @@ async function run(kind) {
         return
     } else if (
       !translating &&
-      !confirm(`确定${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`)
+      !confirm(
+        `确定使用 ${target.label} ${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`,
+      )
     )
       return
     const body = {
+      profile_version: status.version,
+      ...choice,
       chapter: num,
       version,
       rag: rag.value,
@@ -270,19 +294,29 @@ async function run(kind) {
           >
             <ListChecks />{{ picking ? '退出选择' : '选择段落' }}
           </button>
-          <button v-if="!picking" :disabled="disabled" @click="run('refine')">
+          <TranslationAction
+            v-if="!picking"
+            kind="refine"
+            :choice="choices.refine"
+            :disabled="disabled"
+            @choose="choose"
+            @run="run"
+          >
             <Sparkles />精修整章
-          </button>
+          </TranslationAction>
           <small v-else>勾选左侧行号进行校稿</small>
         </template>
-        <button
+        <TranslationAction
           v-else-if="chapter.zh_paragraphs"
-          class="primary"
+          primary
+          kind="translate"
+          :choice="choices.translate"
           :disabled="disabled"
-          @click="run('translate')"
+          @choose="choose"
+          @run="run"
         >
           <Languages />翻译本章
-        </button>
+        </TranslationAction>
         <RouterLink
           v-else
           class="button primary"
@@ -360,9 +394,16 @@ async function run(kind) {
         </div>
         <div class="stack tight more-list" v-if="!picking">
           <small>以下操作会先备份章节文件，并要求确认。</small>
-          <button v-if="canRefine" :disabled="disabled" @click="run('translate')">
+          <TranslationAction
+            v-if="canRefine"
+            kind="translate"
+            :choice="choices.translate"
+            :disabled="disabled"
+            @choose="choose"
+            @run="run"
+          >
             <Languages />重新翻译本章
-          </button>
+          </TranslationAction>
           <button class="danger ghost" :disabled="disabled" @click="manage('delete')">
             <Trash2 />删除本章
           </button>
@@ -490,6 +531,7 @@ python scripts/index_book.py --fetch-model</pre>
       </div>
     </dialog>
     <ModelDialog ref="model" />
+    <TranslationModelPicker ref="picker" :choices="choices" @select="selectModel" />
 
     <div
       role="group"
@@ -536,10 +578,25 @@ python scripts/index_book.py --fetch-model</pre>
         <button v-if="count === 1" :disabled="disabled" @click="$emit('edit', [...selected][0])">
           <PencilLine />手改译文
         </button>
-        <button :disabled="disabled" @click="run('retranslate')">局部重译</button>
-        <button class="primary" :disabled="disabled" @click="run('refine')">
+        <TranslationAction
+          kind="retranslate"
+          :choice="choices.retranslate"
+          :disabled="disabled"
+          @choose="choose"
+          @run="run"
+        >
+          局部重译
+        </TranslationAction>
+        <TranslationAction
+          primary
+          kind="refine"
+          :choice="choices.refine"
+          :disabled="disabled"
+          @choose="choose"
+          @run="run"
+        >
           <Sparkles />精修选中 {{ count }} 段
-        </button>
+        </TranslationAction>
       </div>
     </div>
   </section>
