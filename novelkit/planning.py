@@ -450,7 +450,7 @@ def _write(
 
 
 @storage.locked()
-def publish(work, *, kind, model, plans, completed, reviews=None):
+def publish(work, *, kind, model, plans, completed, reviews=None, on_insert=None):
     """Commit a complete batch and progress together. Never replace previous decisions."""
     if (
         kind not in KINDS
@@ -473,7 +473,7 @@ def publish(work, *, kind, model, plans, completed, reviews=None):
             for r in (_records(db, kind) if reviews else ())
             if r["manual"] or r["status"] == "rejected"
         }
-        added = 0
+        added = []
         for i, raw in enumerate(plans):
             record = validate(work, kind, raw)
             signature = _signature(kind, record)
@@ -502,14 +502,23 @@ def publish(work, *, kind, model, plans, completed, reviews=None):
                     state = "approved"
                     group.append(item)
             _write(db, key, kind, record, model=model, review=review, status=state)
-            added += 1
+            added.append(
+                {
+                    "id": key,
+                    "entity": record["entity"],
+                    "attribute": record["attribute"],
+                }
+            )
         db.executemany(
             "INSERT OR REPLACE INTO checkpoints VALUES (?,?,?)",
             ((kind, name, token) for name, token in completed.items()),
         )
         if added:
+            # Journal only actual inserts, atomically with the generation checkpoint.
+            if on_insert:
+                on_insert(db, kind, added)
             _touch(db)
-    return added
+    return len(added)
 
 
 def _review(item, verdict, blocked):

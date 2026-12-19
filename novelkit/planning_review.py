@@ -121,6 +121,90 @@ def batch(work, body):
 _BATCH = 3
 
 
+def _budget(count, mode):
+    calls = math.ceil(count / _BATCH)
+    return {
+        "calls": calls,
+        "max_calls": calls
+        * (planning_full_review.MAX_ATTEMPTS if mode == "full" else 1),
+    }
+
+
+def _policy(kind, mode):
+    return (
+        planning_full_review.policy_version(kind)
+        if mode == "full"
+        else planning_audit.SYSTEM
+    )
+
+
+@dataclass
+class FollowUp:
+    """Review the new, unchanged rows only, using the existing resume path."""
+
+    mode: str
+    selection: dict
+    stamp: tuple
+    run_id: str | None = None
+
+    def enqueue(self, db, kind, rows):
+        self.run_id = planning_history.enqueue(
+            db, kind, self.mode, self.selection["model"], rows, self.run_id
+        )
+
+    @storage.locked()
+    def prepare(self, task):
+        if not self.run_id:
+            return None
+        with planning._database(task.work) as db:
+            ids = planning_history._summary(db, task.kind, self.run_id)["remaining"]
+            version = planning._version(db)
+        if not ids:
+            return None
+        review = plan(
+            task.work,
+            kind=task.kind,
+            ids=ids,
+            mode=self.mode,
+            plan_version=version,
+            selection=self.selection,
+            resume=self.run_id,
+        )
+        if review.stamp != self.stamp or (
+            review.estimate["max_calls"] > task.estimate["review"]["max_calls"]
+        ):
+            raise storage.Conflict("审核材料或范围已变化，请从审核记录重新估算")
+        return review
+
+
+def link(task, *, mode, selection):
+    """Bind the optional second model and its maximum cost to a generation estimate."""
+    if task.audit or mode not in ("smart", "full"):
+        raise planning.Error("请选择一种规划审核模式")
+    # The character planner does not use the glossary, but full review can read it.
+    stamp = planning_agent._stamp(task.work, task.kind, include_glossary=mode == "full")
+    estimate = task.estimate
+    count = estimate["calls"] * planning_agent.MAX_PLANS
+    maximum = _budget(count, mode)["max_calls"]
+    estimate["review"] = {
+        "mode": mode,
+        "model": selection["model"],
+        "max_calls": maximum,
+    }
+    estimate["max_calls"] += maximum
+    with planning._database(task.work) as db:
+        estimate["version"] = planning_agent._hash(
+            [
+                estimate,
+                planning._version(db),
+                stamp,
+                selection,
+                _policy(task.kind, mode),
+            ]
+        )
+    return FollowUp(mode, selection, stamp)
+
+
 @dataclass
 class Review:
     work: Path
@@ -180,7 +264,6 @@ def plan(work, *, kind, ids, mode, plan_version, selection, resume=None):
         if full:
             # Show competing proposals for the same entity together when possible.
             pending.sort(key=lambda row: (row["entity"], row["attribute"]))
-        calls = math.ceil(len(pending) / _BATCH)
         estimate = {
             "kind": kind,
             "model": selection["model"],
@@ -192,8 +275,7 @@ def plan(work, *, kind, ids, mode, plan_version, selection, resume=None):
                 {"reason": reason, "count": count}
                 for reason, count in Counter(skipped.values()).items()
             ],
-            "calls": calls,
-            "max_calls": calls * (planning_full_review.MAX_ATTEMPTS if full else 1),
+            **_budget(len(pending), mode),
         }
         estimate["version"] = planning_agent._hash(
             [
@@ -203,9 +285,7 @@ def plan(work, *, kind, ids, mode, plan_version, selection, resume=None):
                 ids,
                 skipped,
                 estimate,
-                planning_full_review.policy_version(kind)
-                if full
-                else planning_audit.SYSTEM,
+                _policy(kind, mode),
             ]
         )
         return Review(
@@ -307,7 +387,7 @@ def _commit(task, rows, verdicts):
 def run(task, client):
     counts = Counter()
     total = len(task.pending)
-    if not total:
+    if not total and not task.run_id:
         return counts
     with storage.locked(), planning._database(task.work, write=True) as db:
         task.verify(db)
