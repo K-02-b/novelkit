@@ -6,13 +6,14 @@ import { post, request, useLoader, workPath, usePreference } from '../api'
 import { finished, running } from '../jobs'
 import { planningNames } from '../planning'
 import { usePlanSelection } from '../usePlanSelection'
+import { storyAnchor, restoreStoryAnchor } from '../storyVisit'
 import PlanningTask from './PlanningTask.vue'
 import PlanReview from './PlanReview.vue'
 import PlanReviewHistory from './PlanReviewHistory.vue'
 import PlanRecord from './PlanRecord.vue'
 import PlanEditor from './PlanEditor.vue'
 
-const props = defineProps({ work: String, kind: String, memoryEnabled: Boolean })
+const props = defineProps({ work: String, kind: String, memoryEnabled: Boolean, restore: Object })
 const emit = defineEmits(['jump', 'top', 'plan'])
 const path = workPath(props.work, '/planning')
 const { busy: reading, load, error } = useLoader()
@@ -22,6 +23,7 @@ const editing = shallowRef(null)
 const editor = ref(null)
 const message = ref('')
 const filters = ref(null)
+const panel = ref(null)
 const busy = computed(() => reading.value || writing.value)
 const records = computed(() => (data.value?.items || []).filter((row) => row.kind === props.kind))
 const scope = () => [props.work, props.kind]
@@ -43,12 +45,15 @@ const {
   onPage,
   checked,
   ids,
+  selectionSnapshot,
+  restoreSelection,
   togglePage,
   toggleAll,
 } = usePlanSelection(records, pageSize)
 const route = useRoute()
-const historyFocus = !!route.query.planReview
-if (!historyFocus && !route.query.task) status.value = preferredStatus.value
+const saved =
+  props.restore?.work === props.work && props.restore.kind === props.kind ? props.restore : null
+const historyFocus = !saved && !!route.query.planReview
 const resuming = ref(false)
 const reviewMode = ref('manual')
 watch(open, (expanded) => {
@@ -57,10 +62,58 @@ watch(open, (expanded) => {
     resuming.value = false
   }
 })
-if (historyFocus) {
+if (saved) {
+  status.value = saved.status
+  query.value = saved.query
+  pageSize.value = saved.pageSize
+  open.value = saved.open
+  reviewMode.value = saved.mode
+  watch(data, restoreView, { once: true, flush: 'post' })
+} else if (historyFocus) {
   open.value = true
   watch(data, () => filters.value?.scrollIntoView({ block: 'start' }), { once: true, flush: 'post' })
+} else if (!route.query.task) status.value = preferredStatus.value
+
+function jump(id, point, button) {
+  emit('jump', {
+    number: point.chapter,
+    paragraph: point.paragraph,
+    planState: {
+      work: props.work,
+      kind: props.kind,
+      status: status.value,
+      query: query.value,
+      pageSize: pageSize.value,
+      offset: offset.value,
+      open: open.value,
+      mode: reviewMode.value,
+      selected: selectionSnapshot(),
+      anchor: storyAnchor(panel.value, id),
+      link: button.dataset.link,
+      top: button.getBoundingClientRect().top,
+    },
+  })
 }
+
+function restoreView() {
+  if (props.kind !== saved.kind) return
+  const index = filtered.value.findIndex((row) => row.id === saved.anchor.id)
+  const fallback = Math.min(saved.offset, Math.max(0, filtered.value.length - 1))
+  offset.value = Math.floor((index < 0 ? fallback : index) / pageSize.value) * pageSize.value
+  restoreSelection(saved.selected)
+  if (ids.value.length < saved.selected.length)
+    message.value = '部分规划已变化，已取消这些勾选。请核对剩余选择。'
+  nextTick(() => {
+    const link = panel.value?.querySelector(
+      `[data-story-id="${saved.anchor.id}"] [data-link="${saved.link}"]`,
+    )
+    if (!link) return restoreStoryAnchor(panel.value, saved.anchor)
+    link.closest('details').open = true
+    link.focus({ preventScroll: true })
+    window.scrollBy(0, link.getBoundingClientRect().top - saved.top)
+  })
+}
+
 const skipped = computed(() => {
   if (!data.value?.batch?.skipped.length) return []
   const names = new Map(records.value.map((row) => [row.id, row.entity + ' · ' + row.attribute]))
@@ -190,6 +243,7 @@ async function save(action, item, values) {
     !confirm('停用后，这条规划将不再参与翻译。可在「已忽略」中恢复。')
   )
     return
+  const anchor = values ? null : storyAnchor(panel.value, item.id)
   writing.value = true
   error.value = message.value = ''
   try {
@@ -214,6 +268,7 @@ async function save(action, item, values) {
       reject: item.status === 'approved' ? '已停用。' : '已忽略。',
       restore: '已移回待审核。',
     }[action]
+    if (anchor) nextTick(() => restoreStoryAnchor(panel.value, anchor))
   } catch (e) {
     error.value = e.message
     emit('top')
@@ -224,7 +279,7 @@ async function save(action, item, values) {
 </script>
 
 <template>
-  <div class="stack">
+  <div ref="panel" class="stack">
     <p v-if="error" role="alert" class="alert">
       {{ error }}
       <button v-if="!editing" class="small" :disabled="busy" @click="reload">重新载入</button>
@@ -384,12 +439,13 @@ async function save(action, item, values) {
         <PlanRecord
           v-for="item of page"
           :key="item.id"
+          :data-story-id="item.id"
           :item="item"
           :busy="busy || running"
           :batch="open && (resuming || !!ids.length)"
           @edit="edit(item)"
           @change="save($event, item)"
-          @jump="$emit('jump', $event)"
+          @jump="(point, button) => jump(item.id, point, button)"
         >
           <input
             v-if="open && !resuming && item.status === 'pending'"

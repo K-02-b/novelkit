@@ -24,6 +24,7 @@ const props = defineProps({
   work: String,
   story: Object,
   selected: Array,
+  hadSelection: Boolean,
   disabled: Boolean,
   openReviews: Boolean,
   organize: Boolean,
@@ -48,7 +49,7 @@ onMounted(() => {
   if (props.organize) loadProfiles()
 })
 const mode = ref(props.organize ? 'organize' : 'smart')
-const scope = ref(props.selected.length ? 'selected' : 'all')
+const scope = ref(props.selected.length || props.hadSelection ? 'selected' : 'all')
 const start = ref(1)
 const end = ref(1)
 const force = ref(false)

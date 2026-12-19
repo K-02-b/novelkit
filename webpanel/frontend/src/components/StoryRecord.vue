@@ -17,7 +17,7 @@ defineEmits(['jump', 'edit', 'change', 'inspect'])
 </script>
 
 <template>
-  <article class="entry stack">
+  <article class="entry stack" :data-story-id="item.id">
     <div class="row wrap between tight">
       <div class="row tight wrap">
         <slot />

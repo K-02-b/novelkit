@@ -45,6 +45,7 @@ import {
 import { copyText, englishText, termMatcher } from '../text'
 import { finished, running } from '../jobs'
 import { paragraphRow } from '../story'
+import { inspectStory, storyVisit } from '../storyVisit'
 import ReaderRows from '../components/ReaderRows.vue'
 import ChapterPicker from '../components/ChapterPicker.vue'
 import RowEditor from '../components/RowEditor.vue'
@@ -56,6 +57,7 @@ import LoadingState from '../components/LoadingState.vue'
 const props = defineProps({ work: { type: String, required: true }, num: String })
 const router = useRouter()
 const route = useRoute()
+const visit = storyVisit(router)
 const base = workPath(props.work)
 const { busy, error, load } = useLoader()
 const chapters = shallowRef([])
@@ -113,8 +115,13 @@ async function rememberRows() {
     savingExamples.value = false
   }
 }
-function inspectAt({ number, row, paragraph, side, version, tab = 'review' }) {
+function inspectAt({ number, row, paragraph, side, version, tab = 'review', storyState }) {
   const page = chapter.value
+  if (
+    storyState &&
+    inspectStory(router, props.work, { number, paragraph, side, storyState }, readingPlace())
+  )
+    return
   if (number !== page.num) {
     router.push({
       ...bookRoute(props.work, 'reader', number),
@@ -127,12 +134,25 @@ function inspectAt({ number, row, paragraph, side, version, tab = 'review' }) {
     return showTools('review')
   }
   if (paragraph) row = paragraphRow(page.rows, paragraph, side)
-  if (!row || !page.rows[row - 1]) return showTools(tab)
+  if (!row || !page.rows[row - 1]) {
+    if (tab === 'story' && visit.returnLabel) {
+      notify('原文位置已变化，请重新核对出处。', 'error')
+      return router.back()
+    }
+    return showTools(tab)
+  }
   picking.value = false
   if (page.en_paragraphs && page.zh_paragraphs) mode.value = 'both'
   const note = tab === 'review' && page.insights?.issues.find((item) => item.row === row)
-  focus.value = { row, tab, message: note ? note.reasons.join(' · ') : '' }
+  focus.value = { row, tab, storyState, message: note ? note.reasons.join(' · ') : '' }
   nextTick(() => reading.value?.locate(row))
+}
+function returnToTools() {
+  if (focus.value.tab === 'story') {
+    if (focus.value.storyState) return continuity.value.open('story', '', focus.value.storyState)
+    if (visit.returnLabel) return router.back()
+  }
+  showTools(focus.value.tab)
 }
 async function toolSaved(changed) {
   await refresh(!!changed)
@@ -177,21 +197,22 @@ const selectable = computed(
     !running.value,
 )
 let disposed = false
+function readingPlace() {
+  return {
+    work: props.work,
+    num: chapter.value.num,
+    version: chapter.value.version,
+    point: reading.value?.anchor(),
+    rows: [...selected.value],
+    picking: picking.value,
+  }
+}
 onBeforeUnmount(() => {
   disposed = true
-  if (chapter.value) {
-    place = {
-      work: props.work,
-      num: chapter.value.num,
-      version: chapter.value.version,
-      point: reading.value?.anchor(),
-      rows: [...selected.value],
-      picking: picking.value,
-    }
-  }
+  if (chapter.value) place = readingPlace()
 })
 function restore(page) {
-  const savedPlace = place
+  const savedPlace = visit.reader || place
   place = null
   if (
     !savedPlace ||
@@ -252,7 +273,7 @@ function refresh(animate = false) {
       const { chapters: list } = await request(base + '/chapters', { signal })
       const n = initialChapter(
         list.map((c) => c.num),
-        props.num,
+        visit.reader?.num ?? props.num,
         lastChapter(props.work),
       )
       const page = n == null ? null : await request(base + '/chapter/' + n, { signal })
@@ -273,7 +294,10 @@ function refresh(animate = false) {
       chapter.value = page
       if (previous?.version !== page?.version) focus.value = null
       if (page) {
-        if (
+        if (!previous && visit.reader?.num === page.num) {
+          restore(page)
+          nextTick(() => continuity.value?.open('story', '', visit.storyState))
+        } else if (
           !previous &&
           ['review', 'memory', 'recall', 'story'].includes(route.query.inspect) &&
           Number(props.num) === page.num
@@ -625,7 +649,7 @@ function termSaved() {
     </div>
     <div
       role="group"
-      v-else-if="focus && !picking && !running"
+      v-else-if="focus && !picking && (!running || (focus.tab === 'story' && visit.returnLabel))"
       class="reader-dock review-tools row tight wrap"
       aria-label="定位校对行"
     >
@@ -637,8 +661,14 @@ function termSaved() {
       >
         手改译文
       </button>
-      <button class="small" @click="showTools(focus.tab)">
-        返回{{ focus.tab === 'review' ? '校对' : '记忆与校对' }}
+      <button class="small" @click="returnToTools">
+        {{
+          focus.tab === 'story' && visit.returnLabel
+            ? visit.returnLabel
+            : focus.tab === 'review'
+              ? '返回校对'
+              : '返回记忆与校对'
+        }}
       </button>
       <button class="icon ghost" aria-label="结束定位" @click="focus = null"><X /></button>
     </div>
