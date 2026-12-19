@@ -236,7 +236,10 @@ def run(page, home, root, base, model):
     assert discovery["capabilities"][IMAGE_MODEL]["image_output"] is None
     choose("当前模型", TEXT_MODEL)
     layouts()
-    active = submit("保存并启用")["status"]
+    standby = submit("仅保存配置组")["status"]
+    assert standby["active_id"] == ordinary
+    expect(field("当前模型")).to_have_value(TEXT_MODEL)
+    active = submit("启用此配置组")["status"]
     subscription = active["active_id"]
     assert subscription != ordinary and active["all_set"]
     profile = next(item for item in active["profiles"] if item["id"] == subscription)
@@ -342,7 +345,10 @@ def run(page, home, root, base, model):
     assert catalog["capabilities"]["text-only"]["image_input"] is False
     choose("当前模型", CODEX_MODEL)
     layouts()
-    status = submit("保存并启用")["status"]
+    standby = submit("仅保存配置组")["status"]
+    assert standby["active_id"] == ordinary
+    expect(field("当前模型")).to_have_value(CODEX_MODEL)
+    status = submit("启用此配置组")["status"]
     codex = status["active_id"]
     assert len({ordinary, subscription, codex}) == 3
     page.reload()

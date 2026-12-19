@@ -87,7 +87,7 @@ Under **设置 → 模型服务**, select **配置组 → ＋ 新建配置组** 
 
 To refresh a saved group, select it and click **重新拉取模型列表** next to **当前模型**. NovelKit automatically saves updated image input, image output and context limits even when the IDs stay the same. The active group and selected model stay unchanged. If the provider returns only IDs, capabilities remain unknown.
 
-Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配置组) from your phone and computer. All devices share the active profile. Clear **保存后立即在所有设备上启用** to save a standby profile without switching. The settings page checks for changes when you return and every 15 seconds while visible. If another device saves changes while you edit, your draft stays on screen until you confirm a reload.
+Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配置组) from your phone and computer. The first profile becomes the shared default. Use **仅保存配置组** to add or edit a standby profile. To switch the default across devices and the CLI, click **启用此配置组** and confirm. Tasks with their own profile selection keep it. The settings page checks for changes when you return and every 15 seconds while visible. If another device saves changes while you edit, your draft stays on screen until you confirm a reload.
 
 ## Long-form continuity
 
