@@ -141,8 +141,7 @@ async function submit() {
           <RouterLink v-for="[title, icon, to, note] in tools" :key="title" :to="to" :aria-label="title">
             <component :is="icon" />
             <div class="flex">
-              <strong>{{ title }}</strong
-              ><small>{{ note }}</small>
+              <strong>{{ title }}</strong><small>{{ note }}</small>
             </div>
             <ChevronRight />
           </RouterLink>
