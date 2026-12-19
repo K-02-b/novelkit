@@ -504,6 +504,20 @@ def _retrieval(body):
             "semantic": body.get("semantic") is True, "no_memory": body.get("no_memory") is True}
 
 
+def _has_translation(work, number):
+    try:
+        return nktext.has_translation(work / f"{number}_translated.txt")
+    except (OSError, UnicodeError) as exc:
+        raise RequestError(f"无法读取第 {number} 章译文，请检查文件权限和 UTF-8 编码") from exc
+
+
+def _draft_version(work, chapter, body):
+    revision = storage.check_version(work, chapter, body.get("version"))
+    if not _has_translation(work, chapter):
+        raise RequestError(f"第 {chapter} 章暂无译文，请先翻译整章")
+    return revision
+
+
 @storage.locked()
 def api_translate(handler, match, body, query) -> None:
     """从面板触发翻译（后台任务）。"""
@@ -520,16 +534,17 @@ def api_translate(handler, match, body, query) -> None:
     force = body.get("force") is True
     if len(numbers) > 1 and body.get("version") is not None:
         return _error(handler, "单章版本不能用于多个章节")
+    versions = {}
     for number in numbers:
         if not (work / f"{number}_origin.txt").is_file():
             return _error(handler, f"请先添加第 {number} 章原文")
-        if (work / f"{number}_translated.txt").exists() and not force:
+        versions[number] = storage.check_version(work, number, body.get("version"))
+        if not force and _has_translation(work, number):
             return _error(handler, f"第 {number} 章已有译文，请确认覆盖", 409)
-    revision = storage.check_version(work, numbers[0], body.get("version")) if len(numbers) == 1 else ""
     result = jobs_service.start_translate(
         work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
-        expected_version=revision,
-        expected_versions={n: storage.version(work, n) for n in numbers} if len(numbers) > 1 else None,
+        expected_version=versions[numbers[0]] if len(numbers) == 1 else "",
+        expected_versions=versions if len(numbers) > 1 else None,
         **_translation_model(body),
         **_retrieval(body),
         force=force,
@@ -571,8 +586,8 @@ def api_retranslate(handler, match, body, query) -> None:
         return _error(handler, "没有选中任何段落")
     result = jobs_service.start_retranslate(
         work.name, chapter, rows,
-        expected_version=storage.check_version(work, chapter, body.get("version")),
         **_translation_model(body),
+        expected_version=_draft_version(work, chapter, body),
         **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
     )
@@ -608,8 +623,9 @@ def api_refine(handler, match, body, query) -> None:
         return _error(handler, f"章节或段落编号无效：{exc}")
     result = jobs_service.start_refine(
         work.name, chapter, rows or None,
-        expected_version=storage.check_version(work, chapter, body.get("version")),
-        **_translation_model(body), **_retrieval(body),
+        **_translation_model(body),
+        expected_version=_draft_version(work, chapter, body),
+        **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
         ignore_draft=bool(body.get("ignore_draft")),
     )

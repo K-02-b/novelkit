@@ -455,7 +455,7 @@ class Translator:
             ui.warn(f"第 {target_num} 章 {heading_problem}")
         output_path = self.work_dir / f"{target_num}_translated.txt"
         llm.validate_translation(final_text)
-        if salvaged and output_path.exists():
+        if salvaged and nktext.has_translation(output_path):
             storage.keep_pending(self.work_dir, target_num, final_text, "模型仅返回未验证的纯文本")
         if len(original_content.strip()) >= 200 and len(final_text.strip()) < len(original_content.strip()) / 4:
             with storage.locked():
@@ -900,14 +900,13 @@ class Translator:
             return nktext.parse_chapters(args.chapter) or []
 
         available = nktext.chapter_files(str(self.work_dir), "_origin.txt")
-        if args.force:
-            pending = available
-        else:
-            pending = [
-                num for num in available
-                if not (self.work_dir / f"{num}_translated.txt").exists()
-            ]
-        return pending[: max(0, args.tasks)]
+        pending = []
+        for num in available:
+            if len(pending) >= args.tasks:
+                break
+            if args.force or not nktext.has_translation(self.work_dir / f"{num}_translated.txt"):
+                pending.append(num)
+        return pending
 
     def run(self) -> int:
         args = self.args

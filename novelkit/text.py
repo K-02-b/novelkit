@@ -10,6 +10,8 @@ import os
 import re
 import stat
 import tempfile
+from functools import lru_cache
+from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
 # --------------------------------------------------------------------------
@@ -244,6 +246,41 @@ def take_head(content: str, amount: int, unit: str) -> str:
 # --------------------------------------------------------------------------
 # 文件读写
 # --------------------------------------------------------------------------
+
+def _has_body(path: Path) -> bool:
+    with path.open(encoding="utf-8") as source:
+        while chunk := source.read(1024):
+            if not chunk.isspace():
+                return True
+    return False
+
+
+@lru_cache(maxsize=8192)
+def _inventory_body(path: Path, revision: tuple) -> bool:
+    # Cache only a flag, never the text. Save and replace both invalidate it.
+    return _has_body(path)
+
+
+def has_translation(path: Path, *, inventory: bool = False) -> bool:
+    """空文件和全空白都算待译。只有列表可使用缓存，写入前始终重新检查。"""
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("译文路径不是普通文件")
+        if not info.st_size:
+            return False
+        if inventory:
+            revision = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            return _inventory_body(path, revision)
+        return _has_body(path)
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeError):
+        # Display unreadable files as unavailable, but never authorize overwriting them.
+        if inventory:
+            return False
+        raise
+
 
 def read_text(path: str, default: Optional[str] = None) -> Optional[str]:
     """读取文本；文件不存在时返回 default（而不是抛异常）。"""

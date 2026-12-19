@@ -16,7 +16,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from novelkit import config as nkconfig, cover_store  # noqa: E402  (项目根目录已在 sys.path 上)
+from novelkit import config as nkconfig, cover_store, text as nktext  # noqa: E402  (项目根目录已在 sys.path 上)
 
 # 本模块刻意只依赖标准库（面板的只读视图要在没有第三方依赖时也能跑），
 # 所以这里自带一个 CJK 判定，不引 novelkit。
@@ -116,7 +116,8 @@ def work_summary(work_dir: Path, root: Optional[Path] = None) -> Dict[str, Any]:
             continue
         match = _TRANSLATED_RE.match(name)
         if match:
-            translated.append(int(match.group(1)))
+            if nktext.has_translation(work_dir / name, inventory=True):
+                translated.append(int(match.group(1)))
             continue
         match = _GLOSSARY_RE.match(name)
         if match:
@@ -182,7 +183,7 @@ def chapter_inventory(work_dir: Path) -> List[Dict[str, Any]]:
         zh_path = origin_map.get(number)
         en_path = translated_map.get(number)
         zh = _read_text(zh_path) if zh_path else ""
-        en = _read_text(en_path) if en_path else ""
+        en_words = _word_count(_read_text(en_path)) if en_path else 0
 
         glossary = _read_json(glossary_map[number], {}) if number in glossary_map else {}
         terms = sum(len(v) for v in glossary.values() if isinstance(v, dict)) if isinstance(glossary, dict) else 0
@@ -190,9 +191,9 @@ def chapter_inventory(work_dir: Path) -> List[Dict[str, Any]]:
         rows.append({
             "num": number,
             "has_origin": zh_path is not None,
-            "has_translated": en_path is not None,
+            "has_translated": bool(en_words),
             "zh_chars": _cjk_count(zh),
-            "en_words": _word_count(en),
+            "en_words": en_words,
             "terms": terms,
             "is_intro": number == 0,
         })
@@ -265,7 +266,7 @@ def read_chapter(work_dir: Path, number: int) -> Dict[str, Any]:
     return {
         "num": number,
         "has_origin": zh_path.exists(),
-        "has_translated": en_path.exists(),
+        "has_translated": bool(en_paras),
         "terms": chapter_terms(work_dir, zh_text, glossary),
         "refine_updated": refine.get("updated") or "",
         "refine_count": len(notes_by_row),
