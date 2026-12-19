@@ -51,7 +51,6 @@ const historyFocus = !!route.query.planReview
 if (!historyFocus && !route.query.task) status.value = preferredStatus.value
 const resuming = ref(false)
 const reviewMode = ref('manual')
-const reviewIds = computed(() => (ids.value.length ? ids.value : pending.value.map((item) => item.id)))
 watch(open, (expanded) => {
   if (!expanded) {
     reviewMode.value = 'manual'
@@ -350,17 +349,15 @@ async function save(action, item, values) {
               </button>
             </div>
             <div v-if="open && reviewMode !== 'manual'" class="stack tight">
-              <strong
-                >审核范围 · {{ ids.length ? '已勾选' : query.trim() ? '全部匹配待审' : '全部待审' }}
-                {{ reviewIds.length }} 条</strong
-              >
+              <strong v-if="ids.length">审核范围 · 已勾选 {{ ids.length }} 条</strong>
+              <small v-else role="status" class="warn">请先勾选要审核的规划，或点击上方全选。</small>
               <PlanReview
                 :key="kind"
                 :work="work"
                 :kind="kind"
                 :mode="reviewMode"
                 :version="data.version"
-                :ids="reviewIds"
+                :ids="ids"
                 :disabled="busy"
                 @started="message = ''"
               />

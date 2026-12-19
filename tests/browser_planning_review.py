@@ -59,6 +59,36 @@ def manual(ui):
 
     opening.click()
     expect(selected).to_have_count(20)
+    ui.field("规划审核方式").select_option("full")
+    preview = ui.button("估算审核用量")
+    expect(preview).to_be_disabled()
+    selected.first.check()
+    assert ui.post(preview)["estimate"]["total"] == 1
+    ui.field("规划每页条数").select_option("10")
+    expect(selected.first).to_be_checked()
+    ui.button("下一页").click()
+    selected.first.check()
+    expect(page.get_by_text("审核范围 · 已勾选 2 条")).to_be_visible()
+    ui.field("规划每页条数").select_option("20")
+    expect(selected.first).to_be_checked()
+    expect(selected.nth(10)).to_be_checked()
+    with page.expect_response(
+        lambda r: r.url == ui.api + "/planning" and r.request.method == "GET"
+    ):
+        ui.button("刷新翻译规划").click()
+    assert ui.post(preview)["estimate"]["total"] == 2
+    ui.field("搜索规划").fill("雾港")
+    expect(preview).to_be_disabled()
+    expect(ui.button("开始审核 2 条")).not_to_be_visible()
+    ui.button("全选匹配待审").click()
+    expect(page.get_by_text("审核范围 · 已勾选 21 条")).to_be_visible()
+    ui.button("清空选择").click()
+    expect(preview).to_be_disabled()
+    ui.field("搜索规划").clear()
+    expect(preview).to_be_disabled()
+    ui.field("规划审核方式").select_option("manual")
+    print("PASS approval never expands an empty, filtered or refreshed selection")
+
     ui.field("全选当前页").check()
     expect(selected.first).to_be_checked()
     ui.button("下一页").click()
@@ -166,6 +196,8 @@ def smart(ui):
                 page.get_by_role(
                     "checkbox", name=re.compile("^选择规划 " + name)
                 ).check()
+        else:
+            ui.button("全选全部待审").click()
         ui.choose("规划审核", group, model)
         expect(ui.field(label + "配置组")).to_have_value(ui.groups["global"])
         calls = len(ui.model.calls)
@@ -235,6 +267,7 @@ def full(ui):
             page.locator("summary").filter(has_text="批量审核").click()
         ui.field("规划审核方式").select_option("full")
         expect(ui.field("规划审核模型")).to_have_value(model)
+        page.get_by_role("checkbox", name=re.compile("^选择规划 " + name)).check()
         calls = len(ui.model.calls)
         estimate = ui.post(ui.button("估算审核用量"))["estimate"]
         assert estimate["calls"] == 1 and estimate["max_calls"] >= 2
