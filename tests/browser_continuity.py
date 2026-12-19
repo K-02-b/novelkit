@@ -29,6 +29,16 @@ def wait_for_job(page, base, job):
     raise AssertionError("job timed out")
 
 
+def queue_candidate(work, chapter, draft, reason):
+    with storage.locked():
+        try:
+            storage.keep_pending(
+                work, chapter, draft, reason, expected=storage.version(work, chapter)
+            )
+        except storage.Conflict:
+            pass
+
+
 def verify_writeback(page, base, api, work, model):
     for n in [401, 402]:
         (work / f"{n}_origin.txt").write_text("天要亮了。", encoding="utf-8")
@@ -316,24 +326,89 @@ def run(page, root, base, model):
         "PASS opt-in model drafts, origin quotes, multi-page book scan and jumping between chapters"
     )
 
-    with storage.locked():
-        try:
-            storage.keep_pending(
-                work,
-                300,
-                "Nine wrapped him in a coat.\nShe will come.",
-                "请核对第 1 行",
-                expected=storage.version(work, 300),
-            )
-        except storage.Conflict:
-            pass
+    revision = "Nine wrapped him in a coat.\nShe will come."
+    queue_candidate(work, 300, revision, "请核对第 1 行")
     page.goto(reader + "300")
     page.locator(".review-banner button").click()
     button("对比候选稿").click()
-    expect(page.get_by_label("候选译文")).to_have_value(
-        "Nine wrapped him in a coat.\nShe will come."
-    )
+    expect(page.get_by_label("候选译文")).to_have_value(revision)
+    expect(button("看改动")).to_have_attribute("aria-pressed", "true")
+    expect(panel.locator(".change-list del")).to_have_text(old.splitlines()[0])
     shot("compare")
+    button("原译文").click()
+    expect(panel).to_contain_text(old.splitlines()[0])
+    button("关闭记忆与校对").click()
+
+    # Simulate a candidate queued by the old level-30 false positive, then
+    # generate a real sign error through the panel with the local fake model.
+    original = "他们遇到了30级的首领。\n气温降到了零下30度。"
+    correct = "They met a level-30 boss.\nThe temperature fell to -30 degrees."
+    unsafe = correct.replace("-30 degrees", "30 degrees")
+    target = work / "2_translated.txt"
+    (work / "2_origin.txt").write_text(original, encoding="utf-8")
+    queue_candidate(work, 2, correct, "第 1 段请核对 30 的正负号")
+    banner = page.locator(".review-banner")
+    draft = page.get_by_label("候选译文")
+
+    def open_initial(expected, *, scan=False):
+        expect(banner).to_contain_text("初译待确认")
+        expect(banner).not_to_contain_text("已保留原稿")
+        assert not target.exists()
+        button("查看初译 · 1").click()
+        expect(panel).to_contain_text("初译待确认 · 1 份")
+        if scan:
+            button("扫描全书").click()
+            expect(panel).to_contain_text("已扫描 25 章")
+            search = page.get_by_label("筛选全书校对")
+            search.fill("初译")
+            expect(button("核对 1 份初译")).to_be_visible()
+            expect(button("核对 1 份候选稿")).to_have_count(0)
+            search.fill("候选稿")
+            expect(button("核对 1 份初译")).to_be_visible()
+            expect(button("核对 1 份候选稿")).to_be_visible()
+        button("核对初译").click()
+        expect(draft).to_have_value(expected)
+        expect(panel).to_contain_text("初译待确认")
+        expect(panel.locator(".change-list")).to_have_text(original)
+        for label in ("看改动", "原译文", "保留原稿"):
+            expect(button(label)).to_have_count(0)
+        for warning in ("段数已变化", "此章暂无译文"):
+            expect(panel).not_to_contain_text(warning)
+
+    calls = len(model.calls)
+    page.goto(reader + "2")
+    open_initial(correct)
+    button("忽略初译").click()
+    expect(panel).not_to_be_visible()
+    expect(banner).not_to_be_visible()
+    assert not target.exists()
+
+    model.result = {"translated_content": unsafe.splitlines()}
+    job = page.request.post(api + "/translate", data={"chapter": 2}).json()["job"]
+    assert wait_for_job(page, base, job)["state"] == "failed"
+    page.reload()
+    expect(banner).to_contain_text("第 2 段请核对 30 的正负号")
+    open_initial(unsafe, scan=True)
+    shot("initial-review")
+    draft.fill(correct)
+    button("采用初译").click()
+    expect(panel).not_to_be_visible()
+    expect(banner).not_to_be_visible()
+    assert target.read_text() == correct
+    assert len(model.calls) == calls + 1
+    assert {
+        p.read_text() for p in (work.parent / ".pending").glob(f"{BOOK}-2-*.txt")
+    } == {correct, unsafe}
+
+    # Checking a first draft must not overwrite the user's revision comparison preference.
+    page.goto(reader + "300")
+    banner.locator("button").click()
+    button("对比候选稿").click()
+    expect(button("原译文")).to_have_attribute("aria-pressed", "true")
+    expect(panel).to_contain_text(old.splitlines()[0])
+    print(
+        "PASS dismiss and adopt first drafts against Chinese, preserving revision preferences"
+    )
     button("中文原文").click()
     expect(panel).to_contain_text("阿九脱下自己的外套")
     revised = "Nine draped her coat over the child.\nShe probably won’t come."

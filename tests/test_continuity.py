@@ -419,6 +419,7 @@ class ReviewAndWriteback(Workspace):
         [record] = continuity.scan(self.work, "5")["chapters"]
         self.assertEqual(record["issues"], [])
         self.assertEqual(record["pending"], 0)
+        self.assertFalse(record["initial"])
 
     def test_soft_hints_are_logged_and_reviewable_without_blocking_publication(self):
         zh = "在经历了那么多漫长而艰难的岁月之后，他们终于又一次回到了故乡。"
@@ -457,6 +458,25 @@ class ReviewAndWriteback(Workspace):
                 draft="Back in Homeland.",
             ),
         )
+
+    def test_blank_previous_file_is_still_a_first_translation(self):
+        self.chapter(300, "气温为零下30度。", " \n\t")
+        engine = self.engine(
+            [response(translated_content="It was 30 degrees.")], "--force"
+        )
+        with self.assertRaisesRegex(storage.Conflict, "正负号"):
+            engine.translate_chapter(300)
+        [record] = continuity.scan(self.work, "299")["chapters"]
+        self.assertTrue(record["initial"])
+        self.assertEqual(record["pending"], 1)
+        self.assertEqual(record["issues"], [])
+        info = continuity.insights(
+            self.work, 300, library.read_chapter(self.work, 300), record["version"]
+        )
+        self.assertFalse(info["issues"])
+        draft = continuity.candidate(self.work, 300, info["pending"][0]["id"])
+        self.assertFalse(draft["before"].strip())
+        self.assertEqual(draft["after"], "It was 30 degrees.")
 
     def test_unit_sign_numeric_substitutions_and_missing_actions(self):
         for zh, en, message in [

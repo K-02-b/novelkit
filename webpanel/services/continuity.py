@@ -136,7 +136,7 @@ def insights(work, number, chapter, revision):
         result.update(
             cards=len(selected.cards), examples=len(selected.examples), facts=len(selected.facts)
         )
-        if chapter["has_translated"]:
+        if chapter.get("en_paragraphs"):
             result["issues"] = _issues(work, number, rows, data, _store(work), selected)
     except (ValueError, OSError, storage.Conflict) as exc:
         result["warning"] = str(exc)
@@ -167,13 +167,14 @@ def scan(work, after):
         en = align.split_paragraphs(editor.read_text(work, n, "translated"))
         rows = align.align_cached(zh_path, en_path, zh, en) if en else []
         issues = _issues(work, n, rows, data, store) if rows else []
-        if en_path.exists() and not en:
+        if en_path.exists() and not en and not entries:
             issues = [{"row": 1, "zh": "", "en": "", "reasons": ["整章译文为空"]}]
         storage.check_version(work, n, revision)
         results.append(
             {
                 "chapter": n,
                 "pending": len(entries),
+                "initial": not en,
                 "issues": issues,
                 "version": revision,
             }

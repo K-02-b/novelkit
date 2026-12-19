@@ -308,7 +308,12 @@ watch(finished, async (meta) => {
     await refresh(meta.state === 'done' && !['index-book', 'observe'].includes(meta.kind))
     if (meta.state === 'failed') {
       if (chapter.value?.insights?.pending?.length > earlier) {
-        notify('已保留原稿。打开「核对候选稿」查看原因并比较译文。', 'error')
+        notify(
+          chapter.value.en_paragraphs
+            ? '已保留原稿。打开「核对候选稿」查看原因并比较译文。'
+            : '初译待确认。打开「查看初译」对照原文并保存。',
+          'error',
+        )
       } else notify('任务失败，请点顶栏铃铛查看详情。', 'error')
     }
     if (meta.state === 'cancelled') notify('已取消任务')
@@ -461,9 +466,12 @@ function termSaved() {
       @remember="rememberRows"
     />
     <div class="review-banner row wrap between" v-if="chapter.insights?.pending.length">
-      <span class="flex warn">已保留原稿 · {{ chapter.insights.pending[0].reason }}</span>
+      <span class="flex warn">
+        {{ chapter.en_paragraphs ? '已保留原稿' : '初译待确认' }} ·
+        {{ chapter.insights.pending[0].reason }}
+      </span>
       <button class="small" @click="showTools('review')">
-        核对候选稿 · {{ chapter.insights.pending.length }}
+        {{ chapter.en_paragraphs ? '核对候选稿' : '查看初译' }} · {{ chapter.insights.pending.length }}
       </button>
     </div>
     <p v-if="chapter.insights?.warning" class="alert">{{ chapter.insights.warning }}</p>
