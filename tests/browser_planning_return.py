@@ -12,17 +12,17 @@ from playwright.sync_api import expect, sync_playwright
 def inspect(ui, character):
     page = ui.page
     topic = "守卫" if character else "灯塔"
-    label = "人物全局分析" if character else "术语审定"
+    label = "人物规划" if character else "术语规划"
     section = "回查已译正文" if character else "原文依据"
     source = "第 1 章 · 第 18 段" if character else "第 2 章 · 原文第 18 段"
-    if not character:
+    if character:
+        ui.button("批量审核").click()
+    else:
         ui.button(label).click()
     ui.field("规划状态").select_option("")
     ui.field("搜索规划").fill("雾港")
     ui.field("规划每页条数").select_option("10")
-    opening = page.locator("summary").filter(has_text="批量审核")
-    opening.click()
-    ui.field("规划审核方式").select_option("full")
+    ui.field("审核模式").select_option("full")
 
     def checkbox(n):
         attr = "所在位置" if character else "固定译名"
@@ -59,7 +59,7 @@ def inspect(ui, character):
     expect(ui.button(label)).to_have_attribute("aria-pressed", "true")
     expect(ui.field("规划状态")).to_have_value("")
     expect(ui.field("搜索规划")).to_have_value("雾港")
-    expect(ui.field("规划审核方式")).to_have_value("full")
+    expect(ui.field("审核模式")).to_have_value("full")
     expect(page.get_by_text("11–20 / 21", exact=True)).to_be_visible()
     expect(checkbox(16)).not_to_be_checked()
     expect(link).to_be_in_viewport()
@@ -75,7 +75,9 @@ def inspect(ui, character):
         expect(ui.button("估算审核用量")).to_be_disabled()
     print("PASS", label, "restores the source, page, filters and unchanged selections")
 
-    opening.click()
+    if character:
+        ui.button("清空选择").click()
+    ui.field("审核模式").select_option("manual")
     ui.field("规划状态").select_option("pending")
     ui.button("下一页").click()
     approve = record(17).get_by_role("button", name="确认使用")

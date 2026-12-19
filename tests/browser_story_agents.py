@@ -206,7 +206,7 @@ def run(page, root, base, model):
     tree = page.locator(".story-tree")
 
     def expand(person, kind):
-        button("记忆树").click()
+        button("记忆管理").click()
         tree.locator(".roots > li > button").filter(has_text=person).click()
         tree.locator(".branches > li > button").filter(has_text=kind).click()
 
@@ -270,8 +270,9 @@ def run(page, root, base, model):
     assert preview(1) == [OLD_ROLE] and preview(2) == [NEW_ROLE]
     print("PASS update from a legacy node, distinct versions and shared history")
 
-    page.get_by_role("button", name="待审核").click()
-    page.locator("summary").filter(has_text="AI 审核").click()
+    page.get_by_role("button", name="审核中心").click()
+    page.get_by_label("审核模式", exact=True).select_option("smart")
+    page.get_by_role("button", name="全选全部待审").click()
     expect(field("审核模式")).to_have_value("smart")
     field("审核配置组").select_option(groups["art"])
     expect(field("审核模型")).to_have_value("default-art")

@@ -1,20 +1,30 @@
 <script setup>
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Plus, RefreshCw } from '@lucide/vue'
+import { Plus, RefreshCw, LoaderCircle, ListChecks } from '@lucide/vue'
 import { post, request, useLoader, workPath, usePreference } from '../api'
-import { finished, running } from '../jobs'
+import { finished, running, job, cancelJob } from '../jobs'
 import { planningNames } from '../planning'
 import { usePlanSelection } from '../usePlanSelection'
 import { storyAnchor, restoreStoryAnchor } from '../storyVisit'
 import PlanningTask from './PlanningTask.vue'
+import ReviewFilters from './ReviewFilters.vue'
+import ReviewMode from './ReviewMode.vue'
+import ReviewActions from './ReviewActions.vue'
+import ReviewSelection from './ReviewSelection.vue'
 import PlanReview from './PlanReview.vue'
 import PlanReviewHistory from './PlanReviewHistory.vue'
 import PlanRecord from './PlanRecord.vue'
 import PlanEditor from './PlanEditor.vue'
 
-const props = defineProps({ work: String, kind: String, memoryEnabled: Boolean, restore: Object })
-const emit = defineEmits(['jump', 'top', 'plan'])
+const props = defineProps({
+  work: String,
+  kind: String,
+  review: Boolean,
+  memoryEnabled: Boolean,
+  restore: Object,
+})
+const emit = defineEmits(['jump', 'top', 'review'])
 const path = workPath(props.work, '/planning')
 const { busy: reading, load, error } = useLoader()
 const data = shallowRef(null)
@@ -26,10 +36,11 @@ const filters = ref(null)
 const panel = ref(null)
 const busy = computed(() => reading.value || writing.value)
 const records = computed(() => (data.value?.items || []).filter((row) => row.kind === props.kind))
+const totalPending = computed(() => records.value.filter((record) => record.status === 'pending').length)
 const scope = () => [props.work, props.kind]
 const preferredStatus = usePreference('planning.status', 'pending', {
   scope,
-  choices: ['pending', 'approved', 'rejected', ''],
+  choices: ['pending', 'manual', 'approved', 'rejected', ''],
 })
 const pageSizes = [10, 20, 50]
 const pageSize = usePreference('planning.pageSize', 20, { scope, choices: pageSizes })
@@ -53,9 +64,16 @@ const {
 const route = useRoute()
 const saved =
   props.restore?.work === props.work && props.restore.kind === props.kind ? props.restore : null
+const active = computed(
+  () =>
+    running.value &&
+    job.current?.work === props.work &&
+    ['plan-review-' + props.kind, 'plan-' + props.kind].includes(job.current.kind),
+)
 const historyFocus = !saved && !!route.query.planReview
 const resuming = ref(false)
 const reviewMode = ref('manual')
+open.value = props.review
 watch(open, (expanded) => {
   if (!expanded) {
     reviewMode.value = 'manual'
@@ -72,7 +90,7 @@ if (saved) {
 } else if (historyFocus) {
   open.value = true
   watch(data, () => filters.value?.scrollIntoView({ block: 'start' }), { once: true, flush: 'post' })
-} else if (!route.query.task) status.value = preferredStatus.value
+} else if (!route.query.task && !props.review) status.value = preferredStatus.value
 
 function jump(id, point, button) {
   emit('jump', {
@@ -121,15 +139,6 @@ const skipped = computed(() => {
     .filter(({ id }) => names.has(id))
     .map(({ id, reason }) => ({ id, name: names.get(id), reason }))
 })
-watch(
-  () => props.kind,
-  () => {
-    open.value = false
-    query.value = message.value = ''
-    status.value = preferredStatus.value
-    offset.value = 0
-  },
-)
 function move(step) {
   offset.value += step * pageSize.value
   filters.value?.scrollIntoView({ block: 'start' })
@@ -201,7 +210,7 @@ function canLeave() {
 defineExpose({ canLeave })
 function edit(item) {
   if (!canLeave()) return
-  open.value = false
+  open.value = props.review && !item
   editing.value = item
   error.value = message.value = ''
   emit('top')
@@ -220,15 +229,15 @@ watch(finished, (job) => {
   if (!job.kind.endsWith('-' + props.kind)) return reload()
   if (job.kind.startsWith('plan-review-')) {
     message.value = {
-      done: '审核完成，可在「批量审核 → 审核记录」中查看理由或撤销整批。',
-      failed: '审核未完成，请点顶栏铃铛查看详情。可在「批量审核 → 审核记录」继续未处理的规划。',
-      cancelled: '已停止审核，可在「批量审核 → 审核记录」继续未处理的规划。',
+      done: '审核完成，可在「审核中心 → 审核记录」中查看理由或撤销整批。',
+      failed: '审核未完成，请点顶栏铃铛查看详情。可在「审核中心 → 审核记录」继续未处理的规划。',
+      cancelled: '已停止审核，可在「审核中心 → 审核记录」继续未处理的规划。',
     }[job.state]
     return reload()
   }
   message.value = {
     done: '规划完成，可按状态查看新建议及已确认的规划。',
-    failed: '规划未完成，请点顶栏铃铛查看详情。',
+    failed: '规划未完成，请点顶栏铃铛查看详情。已生成的建议可到「审核中心」核对。',
     cancelled: '已停止规划。',
   }[job.state]
   status.value = 'pending'
@@ -255,6 +264,7 @@ async function save(action, item, values) {
     })
     if (values) {
       editing.value = null
+      open.value = props.review
       status.value = 'pending'
       query.value = ''
       emit('top')
@@ -293,18 +303,8 @@ async function save(action, item, values) {
       @cancel="edit(null)"
     />
     <template v-else>
-      <div class="segments continuity-tabs" aria-label="规划类型">
-        <button
-          v-for="(label, key) in planningNames"
-          :key="key"
-          :aria-pressed="kind === key"
-          :disabled="writing"
-          @click="kind !== key && $emit('plan', key)"
-        >
-          {{ label }}
-        </button>
-      </div>
       <PlanningTask
+        v-if="!review"
         :key="kind"
         :kind="kind"
         :work="work"
@@ -312,9 +312,25 @@ async function save(action, item, values) {
         :disabled="busy || !data"
         @started="message = ''"
       />
+      <div v-else-if="active" class="row wrap between info" role="status">
+        <span
+          ><LoaderCircle class="spin" />正在{{
+            job.current.kind.startsWith('plan-review-') ? '审核规划' : '处理规划'
+          }}，离开后会继续运行</span
+        >
+        <button class="small" @click="cancelJob">停止任务</button>
+      </div>
       <div class="row wrap between tight">
-        <strong>规划记录 · {{ records.length }}</strong>
-        <div class="row tight">
+        <strong>{{ review ? '待审核 · ' + totalPending : '规划记录 · ' + records.length }}</strong>
+        <div class="row tight wrap">
+          <button
+            v-if="!review && records.length"
+            class="small"
+            :disabled="busy"
+            @click="$emit('review')"
+          >
+            <ListChecks />批量审核
+          </button>
           <button class="small" :disabled="busy || running || !data" @click="edit({ kind })">
             <Plus />新增规划
           </button>
@@ -334,78 +350,41 @@ async function save(action, item, values) {
             <small v-for="row of skipped" :key="row.id">{{ row.name }} · {{ row.reason }}</small>
           </div>
         </details>
-        <div v-if="records.length" class="row tight">
-          <select :disabled="writing" v-model="status" aria-label="规划状态" @change="preferredStatus = $event.target.value">
-            <option value="pending">待审核</option>
-            <option value="approved">已确认</option>
-            <option value="rejected">已忽略</option>
-            <option value="">全部状态</option>
-          </select>
-          <input
-            class="flex"
-            type="search"
-            aria-label="搜索规划"
-            :disabled="writing"
-            v-model="query"
-            :placeholder="kind === 'term' ? '搜索原词、译名或语境' : '搜索名称、属性或指令'"
-          />
-        </div>
+        <ReviewFilters
+          v-if="records.length"
+          :disabled="writing"
+          v-model:status="status"
+          v-model:query="query"
+          @update:status="!review && (preferredStatus = $event)"
+          :placeholder="kind === 'term' ? '搜索原词、译名或语境' : '搜索名称、属性或指令'"
+        />
       </div>
       <template v-if="records.length">
-        <details class="entry batch-panel" :open="open" @toggle="open = $event.target.open">
-          <summary>
-            批量审核 <small>{{ query.trim() ? '匹配' : '' }}待审 {{ pending.length }} 条</small>
-          </summary>
-          <PlanReviewHistory
-            v-if="open"
-            :key="kind"
-            :kind="kind"
-            :work="work"
-            :book="data"
-            :disabled="busy"
-            :focus="historyFocus"
-            v-model:resuming="resuming"
-            @undo="undo"
-            @started="message = ''"
-          />
-          <div v-if="pending.length && !resuming" class="stack">
-            <label class="row tight">
-              审核方式
-              <select
-                aria-label="规划审核方式"
-                class="flex"
-                v-model="reviewMode"
-                :disabled="busy || running"
+        <template v-if="open">
+          <template v-if="pending.length && !resuming">
+            <ReviewMode v-model="reviewMode" :disabled="busy || running" />
+            <ReviewSelection
+              :checked="checked"
+              :on-page="onPage.length"
+              :total="pending.length"
+              :selected="ids.length"
+              :filtered="!!query.trim() || status === 'manual'"
+              :disabled="busy || running"
+              @page="togglePage"
+              @all="toggleAll"
+              @clear="selected = new Set()"
+            />
+            <ReviewActions
+              :selected="ids.length"
+              :mode="reviewMode"
+              :disabled="busy || running"
+              @batch="batch"
+              @settings="filters.scrollIntoView({ block: 'start' })"
+            />
+            <div v-if="reviewMode !== 'manual'" class="stack tight">
+              <small v-if="!ids.length" role="status" class="warn"
+                >请勾选要审核的规划，或点击全选。</small
               >
-                <option value="manual">手动批量</option>
-                <option value="smart">AI 智能审核</option>
-                <option value="full">AI 全自动审核</option>
-              </select>
-            </label>
-            <div class="row wrap tight between">
-              <label class="check">
-                <input
-                  type="checkbox"
-                  :disabled="busy || running || !onPage.length"
-                  :checked="!!checked && checked === onPage.length"
-                  :indeterminate="!!checked && checked < onPage.length"
-                  @change="togglePage($event.target.checked)"
-                />
-                全选当前页
-              </label>
-              <button class="small" :disabled="busy || running" @click="toggleAll">
-                {{
-                  ids.length === pending.length
-                    ? '清空选择'
-                    : query.trim()
-                      ? '全选匹配待审'
-                      : '全选全部待审'
-                }}
-              </button>
-            </div>
-            <div v-if="open && reviewMode !== 'manual'" class="stack tight">
-              <strong v-if="ids.length">审核范围 · 已勾选 {{ ids.length }} 条</strong>
-              <small v-else role="status" class="warn">请先勾选要审核的规划，或点击上方全选。</small>
               <PlanReview
                 :key="kind"
                 :work="work"
@@ -417,25 +396,22 @@ async function save(action, item, values) {
                 @started="message = ''"
               />
             </div>
-          </div>
-          <small v-else-if="!resuming">当前筛选下没有待审规划。</small>
-        </details>
-        <div v-if="open && !resuming && ids.length" class="row wrap tight between batch-actions">
-          <small role="status">已选 {{ ids.length }} 条</small>
-          <button
-            v-if="reviewMode !== 'manual'"
-            class="small"
-            @click="filters.scrollIntoView({ block: 'start' })"
+          </template>
+          <small v-else-if="!resuming && (!status || status === 'pending' || status === 'manual')"
+            >当前筛选下没有待审规划。</small
           >
-            返回审核设置
-          </button>
-          <div v-else class="row wrap tight">
-            <button class="small primary" :disabled="busy || running" @click="batch('approve')">
-              批量确认
-            </button>
-            <button class="small" :disabled="busy || running" @click="batch('reject')">批量忽略</button>
-          </div>
-        </div>
+          <PlanReviewHistory
+            :key="kind"
+            :kind="kind"
+            :work="work"
+            :book="data"
+            :disabled="busy"
+            :focus="historyFocus"
+            v-model:resuming="resuming"
+            @undo="undo"
+            @started="message = ''"
+          />
+        </template>
         <PlanRecord
           v-for="item of page"
           :key="item.id"
@@ -470,7 +446,9 @@ async function save(action, item, values) {
             下一页
           </button>
         </div>
-        <small v-if="!filtered.length && !open">没有符合条件的规划。</small>
+        <small v-if="!filtered.length && (!open || ['approved', 'rejected'].includes(status))"
+          >没有符合条件的规划。</small
+        >
       </template>
       <small v-else-if="data">暂无记录。可运行分析或手动新增规划。</small>
     </template>
@@ -485,20 +463,5 @@ select {
 }
 .filters:empty {
   display: none;
-}
-.batch-panel > summary {
-  color: var(--accent);
-  font-size: 14px;
-}
-.batch-panel > summary small {
-  margin-left: 6px;
-}
-.batch-actions {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--card);
-  border-bottom: 1px solid var(--line);
-  padding: 8px 0;
 }
 </style>

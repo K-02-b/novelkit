@@ -101,8 +101,7 @@ class Planner:
         expect(card).to_be_visible()
         self.credentials, self.groups = profiles(self.page, self.creds, self.model)
         card.get_by_role("button", name="作品管理").click()
-        self.page.get_by_role("link", name="全书逐章分析").click()
-        self.button("翻译规划").click()
+        self.page.get_by_role("link", name="翻译规划", exact=True).click()
 
     def choose(self, label, group, model):
         self.field(label + "配置组").select_option(self.groups[group])

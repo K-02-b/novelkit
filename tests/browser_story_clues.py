@@ -106,8 +106,8 @@ def run(page, root, base, model):
     _, groups = profiles(page, base + "/api/settings/credentials", model)
     card.get_by_role("button", name="作品管理").click()
     page.get_by_role("link", name="全书逐章分析").click()
-    button("待审核 · 2").click()
-    page.locator("summary").filter(has_text="AI 审核").click()
+    button("审核中心").click()
+    page.get_by_label("审核模式", exact=True).select_option("smart")
     page.get_by_label("审核配置组", exact=True).select_option(groups["text"])
     page.get_by_label("审核范围", exact=True).select_option("range")
     assert submit("估算审核用量")["estimate"]["count"] == 1
@@ -124,7 +124,7 @@ def run(page, root, base, model):
     page.get_by_label("起始章").fill("2")
     assert submit("估算审核用量")["estimate"]["count"] == 1
     submit("开始审核 1 条")
-    expect(button("待审核 · 0")).to_be_visible()
+    expect(page.get_by_text("待审核 · 0", exact=True)).to_be_visible()
     expect(page.locator("article.entry")).to_have_count(0)
     first, second = model.calls
     assert PROOF not in json.dumps(first, ensure_ascii=False)
@@ -136,7 +136,7 @@ def run(page, root, base, model):
         proof["status"] == "approved" and proof["corroborates"]["id"] == original["id"]
     )
     assert not preview(1) and preview(2) == [FACT]
-    button("记忆树").click()
+    button("记忆管理").click()
     tree = page.locator(".story-tree")
     tree.locator(".roots > li > button").filter(has_text="夏尔").click()
     tree.locator(".branches > li > button").filter(has_text="身份").click()
@@ -145,10 +145,10 @@ def run(page, root, base, model):
         expect(record).to_contain_text(text)
     print("PASS linked citations are visible and chapter 1 remains spoiler-free")
 
-    button("待审核 · 0").click()
+    button("审核中心").click()
     page.locator("summary").filter(has_text="审核记录").click()
     submit("撤销本批", "story")
-    expect(button("待审核 · 2")).to_be_visible()
+    expect(page.get_by_text("待审核 · 2", exact=True)).to_be_visible()
     early, proof = records()
     assert early["id"] == original["id"] and early["review"] == original["review"]
     assert "resolved_by" not in early and "corroborates" not in proof

@@ -114,7 +114,7 @@ def run(page, root, base, model):
     expect(panel).not_to_contain_text("--profile-stdin")
     expect(panel).not_to_contain_text("[面板] 命令")
     button("关闭任务通知").click()
-    page.get_by_role("button", name="待审核").click()
+    page.get_by_role("button", name="审核中心").click()
     expect(button("确认使用")).to_have_count(3)
     assert not any("/chapter/" in url for url in requests)
     print(
@@ -122,7 +122,8 @@ def run(page, root, base, model):
     )
 
     page.reload()
-    expect(button("待审核 · 3")).to_have_attribute("aria-pressed", "true")
+    expect(page.get_by_text("待审核 · 3", exact=True)).to_be_visible()
+    expect(button("审核中心")).to_have_attribute("aria-pressed", "true")
     button("逐章分析").click()
     expect(group).to_have_value(ids["text"])
     expect(choice).to_have_value(TEXT_MODEL)

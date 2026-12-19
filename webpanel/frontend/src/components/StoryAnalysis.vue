@@ -315,7 +315,7 @@ async function analyze() {
           {{ reviewModes[estimate.review.mode] }} · {{ estimate.review.model }} · 最多
           {{ estimate.review.max_calls }} 次审核请求，未计入提取用量和费用估算。{{
             reviewBudget(estimate.review)
-          }}其他旧草稿可到「待审核 → AI 审核」单独审核。
+          }}其他旧草稿可到「审核中心 → 剧情记忆」单独审核。
         </p>
         <p v-if="affected?.max_calls" class="tip">
           增量复核 · {{ affected.model }} · 独立上限
@@ -328,7 +328,7 @@ async function analyze() {
       <p class="tip" v-else-if="!affected?.pending">
         {{
           estimate.total
-            ? '选中的章节都已分析，可以到「待审核」核对草稿。'
+            ? '选中的章节都已分析，可以到「审核中心 → 剧情记忆」核对草稿。'
             : '所选范围内没有可分析的原文。'
         }}
       </p>

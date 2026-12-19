@@ -115,8 +115,8 @@ def run(page, root, base, model):
     before = records()
     card.get_by_role("button", name="作品管理").click()
     page.get_by_role("link", name="全书逐章分析").click()
-    page.get_by_role("button", name="待审核").click()
-    page.locator("summary").filter(has_text="AI 审核").click()
+    page.get_by_role("button", name="审核中心").click()
+    page.get_by_role("button", name="全选全部待审").click()
     page.get_by_label("审核模式", exact=True).select_option("full")
     page.get_by_label("审核配置组", exact=True).select_option(groups["text"])
     estimate = post("估算审核用量")["estimate"]

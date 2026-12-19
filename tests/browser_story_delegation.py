@@ -149,8 +149,9 @@ def run(page, root, base, model):
     _, groups = profiles(page, base + "/api/settings/credentials", model)
     card.get_by_role("button", name="作品管理").click()
     page.get_by_role("link", name="全书逐章分析").click()
-    page.get_by_role("button", name="待审核").click()
-    page.locator("summary").filter(has_text="AI 审核").click()
+    page.get_by_role("button", name="审核中心").click()
+    page.get_by_label("审核模式", exact=True).select_option("smart")
+    page.get_by_role("button", name="全选全部待审").click()
     mode = page.get_by_label("审核模式", exact=True)
     expect(mode).to_have_value("smart")
     page.get_by_label("审核配置组", exact=True).select_option(groups["text"])
@@ -167,7 +168,7 @@ def run(page, root, base, model):
 
     mode.select_option("full")
     before = len(model.calls)
-    page.get_by_label("重新审核 AI 留给人工的草稿").check()
+    button("全选全部待审").click()
     plan = submit("估算审核用量")["estimate"]
     assert plan["count"] == 2 and len(model.calls) == before
     submit("开始审核 2 条")
