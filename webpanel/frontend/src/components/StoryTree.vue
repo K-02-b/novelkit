@@ -5,19 +5,39 @@ import { filterTree, kindLabels } from '../story'
 import { usePreference } from '../api'
 import StoryRecord from './StoryRecord.vue'
 
-const props = defineProps({ work: String, tree: { type: Array, required: true }, byId: Map, busy: Boolean })
+const props = defineProps({
+  restore: Object,
+  work: String,
+  tree: { type: Array, required: true },
+  byId: Map,
+  busy: Boolean,
+})
 const emit = defineEmits(['change', 'edit', 'jump'])
-const query = ref('')
+const query = ref(props.restore?.query ?? '')
 const status = usePreference('story.treeStatus', '', {
   scope: () => props.work,
   choices: ['', 'pending', 'approved'],
 })
-const name = ref('')
-const kind = ref('')
-const selected = ref('')
-const names = ref(30)
-const topics = ref(15)
-const version = ref('')
+const name = ref(props.restore?.name ?? '')
+const kind = ref(props.restore?.kind ?? '')
+const selected = ref(props.restore?.selected ?? '')
+const names = ref(props.restore?.names ?? 30)
+const topics = ref(props.restore?.topics ?? 15)
+const version = ref(props.restore?.version ?? '')
+function inspect(point) {
+  emit('jump', {
+    ...point,
+    tree: {
+      query: query.value,
+      name: name.value,
+      kind: kind.value,
+      selected: selected.value,
+      names: names.value,
+      topics: topics.value,
+      version: version.value,
+    },
+  })
+}
 function activeRecord(node) {
   return props.byId.get(node.ids.includes(version.value) ? version.value : node.ids.at(-1))
 }
@@ -115,7 +135,7 @@ watch([name, kind, selected], () => {
                   @inspect="version = $event"
                   @change="(action, ids) => emit('change', action, ids)"
                   @edit="emit('edit', $event)"
-                  @jump="emit('jump', $event)"
+                  @jump="inspect"
                 />
               </div>
               <button class="small" v-if="branch.nodes.length > topics" @click="topics += 15">

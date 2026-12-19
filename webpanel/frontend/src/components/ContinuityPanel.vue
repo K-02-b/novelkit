@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, shallowRef } from 'vue'
 import { X } from '@lucide/vue'
 import BookMemory from './BookMemory.vue'
 import StoryMemory from './StoryMemory.vue'
@@ -14,7 +14,9 @@ const term = ref('')
 const section = ref(null)
 const body = ref(null)
 
-function open(where, name = '') {
+const storyState = shallowRef()
+function open(where, name = '', restore) {
+  storyState.value = restore
   term.value = name
   tab.value = where
   if (!dialog.value.open) dialog.value.showModal()
@@ -26,6 +28,7 @@ function top() {
 function change(next) {
   if (tab.value === next || section.value?.canLeave?.() === false) return
   term.value = ''
+  storyState.value = undefined
   tab.value = next
   top()
 }
@@ -90,6 +93,7 @@ defineExpose({ open })
         :work="work"
         :chapter="chapter"
         :memory-enabled="memoryEnabled"
+        :restore="storyState"
         @jump="jump"
         @saved="saved"
         @top="top"

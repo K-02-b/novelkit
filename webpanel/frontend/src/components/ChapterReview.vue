@@ -1,11 +1,13 @@
 <script>
-// Last local report in this tab only. Never persist manuscript excerpts in browser storage.
+// Keep the local scan report and its manuscript excerpts in memory only.
 let lastScan = null
 </script>
 <script setup>
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, watchEffect } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ArrowLeft, FileCheck2, ScanSearch, LoaderCircle } from '@lucide/vue'
 import { workPath, request, post, notify, usePreference } from '../api'
+import { draftPrefix } from '../book'
 import { running } from '../jobs'
 const props = defineProps({ work: String, chapter: Object })
 const emit = defineEmits(['jump', 'saved', 'top'])
@@ -16,6 +18,59 @@ const loading = ref(false)
 const writing = ref(false)
 const error = ref('')
 const draft = ref('')
+const changed = computed(() => candidate.value && draft.value !== candidate.value.after)
+const recovered = ref(false)
+const storageError = ref(false)
+const conflict = ref(false)
+const stale = computed(
+  () => conflict.value || (candidate.value && candidate.value.version !== props.chapter.version),
+)
+// Only the user's edits are saved in this tab. A reloaded chapter must still pass
+// the server's checks for this exact candidate and revision before we restore it.
+const prefix = draftPrefix(props.work) + 'review:' + props.chapter.num + ':'
+const draftKey = (id, version = props.chapter.version) => prefix + id + ':' + version
+const drafts = ref(new Map())
+try {
+  for (const key of Object.keys(sessionStorage)) {
+    if (key.startsWith(prefix)) drafts.value.set(key, sessionStorage.getItem(key))
+  }
+} catch {
+  storageError.value = true
+}
+const outdated = computed(() => {
+  const active = new Set(insights.value?.pending.map((item) => draftKey(item.id)))
+  return [...drafts.value].filter(([key]) => !active.has(key))
+})
+function clearDraft(key) {
+  drafts.value.delete(key)
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    storageError.value = true
+  }
+}
+function discard(key) {
+  if (!confirm('丢弃本标签页暂存的手工修改？不会修改服务器上的文件。')) return
+  if (candidate.value) draft.value = candidate.value.after
+  else clearDraft(key)
+}
+watch(
+  draft,
+  (text) => {
+    if (!candidate.value) return
+    const key = draftKey(candidate.value.id, candidate.value.version)
+    recovered.value = false
+    if (!changed.value) return clearDraft(key)
+    try {
+      sessionStorage.setItem(key, text)
+      drafts.value.set(key, text)
+      storageError.value = false
+    } catch {
+      storageError.value = true
+    }
+  },
+  { flush: 'sync' },
+)
 const preferredView = usePreference('review.comparison', 'changes', {
   scope: () => props.work,
   choices: ['changes', 'source', 'before'],
@@ -122,12 +177,22 @@ async function scan() {
 }
 function canLeave() {
   if (writing.value) return false
-  return (
-    !candidate.value ||
-    draft.value === candidate.value.after ||
-    confirm('放弃未保存的候选稿修改？原始候选仍会保留。')
-  )
+  if (!changed.value) return true
+  if (storageError.value) return confirm('无法暂存手工修改，离开将丢失修改。确定离开？')
+  if (stale.value) return confirm('候选稿已变动，修改暂存在本标签页，可在「校对」中复制。确定离开？')
+  return confirm('修改尚未采用，已暂存在本标签页。再次打开这份候选稿可继续编辑。确定离开？')
 }
+onBeforeRouteLeave(canLeave)
+onBeforeRouteUpdate(canLeave)
+watchEffect((cleanup) => {
+  if (!changed.value && !writing.value) return
+  function beforeExit(event) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+  window.addEventListener('beforeunload', beforeExit)
+  cleanup(() => window.removeEventListener('beforeunload', beforeExit))
+})
 defineExpose({ canLeave })
 function back() {
   if (!canLeave()) return
@@ -141,8 +206,12 @@ async function compare(item) {
   try {
     const current = await request(path + '/' + props.chapter.num + '/' + item.id)
     if (current.version !== props.chapter.version) throw new Error('章节已变动，请先刷新')
+    const saved = drafts.value.get(draftKey(current.id, current.version))
+    draft.value = saved ?? current.after
+    recovered.value = draft.value !== current.after
+    storageError.value = false
+    conflict.value = false
     candidate.value = current
-    draft.value = current.after
     emit('top')
   } catch (e) {
     error.value = e.message
@@ -152,6 +221,7 @@ async function compare(item) {
   }
 }
 async function finish(action) {
+  if (writing.value || stale.value) return
   const value = candidate.value
   const accept = action === 'accept'
   const first = initial.value
@@ -161,7 +231,7 @@ async function finish(action) {
       : '忽略这份初译？不会保存本章译文或刚才的编辑。初译原文件保留在 .pending 目录。'
     : accept
       ? '已核对完整译文？将保存编辑后的整章译文，已有译文会先备份。本次不会导入模型生成的术语。'
-      : '保留现有译文并从待核对列表移除候选稿？候选原文件会保留在 .pending 目录。'
+      : '保留现有译文并移除候选稿？手工修改会丢弃，候选原文件保留在 .pending 目录。'
   if (!confirm(text)) return
   writing.value = true
   error.value = ''
@@ -171,12 +241,14 @@ async function finish(action) {
       version: value.version,
       text: accept ? draft.value : undefined,
     })
+    clearDraft(draftKey(value.id, value.version))
     writing.value = false
     candidate.value = null
     if (first) notify(accept ? '已保存本章初译' : '已忽略初译，未保存译文')
     else notify(accept ? '已保存核对后的译文' : '已保留原稿')
     emit('saved', data.changed)
   } catch (e) {
+    conflict.value = e.status === 409
     error.value = e.message
     emit('top')
   } finally {
@@ -240,14 +312,22 @@ const differences = computed(() => {
           >{{ initial ? '初译' : '候选译文' }} · 可编辑整章
           <textarea v-model="draft" aria-label="候选译文" class="en" rows="8" :readonly="writing" />
         </label>
+        <p v-if="stale" class="warn">章节或候选稿已变动，已暂停写入。请先复制修改，再刷新核对。</p>
+        <div v-if="changed" class="row wrap between">
+          <small v-if="storageError" class="warn" role="alert">暂存失败，请先复制修改，避免丢失。</small>
+          <small v-else role="status"
+            >{{ recovered ? '已恢复本标签页的修改' : '修改已暂存在本标签页' }}，尚未采用。</small
+          >
+          <button class="small ghost" :disabled="writing" @click="discard()">放弃修改</button>
+        </div>
         <p class="tip">仅保存译文，不写入模型生成的术语。候选原文件保留在 .pending 目录。</p>
         <div class="row wrap between">
-          <button :disabled="writing" @click="finish('dismiss')">
+          <button :disabled="writing || stale" @click="finish('dismiss')">
             {{ initial ? '忽略初译' : '保留原稿' }}
           </button>
           <button
             class="primary"
-            :disabled="writing || !!running || !draft.trim()"
+            :disabled="writing || stale || !!running || !draft.trim()"
             @click="finish('accept')"
           >
             {{ initial ? '采用初译' : '采用核对稿' }}
@@ -256,6 +336,14 @@ const differences = computed(() => {
       </div>
     </template>
     <template v-else>
+      <details v-if="outdated.length" class="entry">
+        <summary>已失效的候选稿修改 · {{ outdated.length }} 份</summary>
+        <p class="tip">章节或候选稿已变动。本标签页的修改仅供复制，不会覆盖现有译文。</p>
+        <div v-for="[key, text] in outdated" :key="key" class="stack tight">
+          <textarea class="en" aria-label="失效的候选稿修改" rows="5" readonly :value="text" />
+          <button class="small" @click="discard(key)">丢弃暂存</button>
+        </div>
+      </details>
       <div v-if="insights?.pending.length" class="stack tight">
         <strong v-if="initial" class="warn">初译待确认 · {{ insights.pending.length }} 份</strong>
         <strong v-else class="warn">有 {{ insights.pending.length }} 份候选稿未写回</strong>
@@ -265,6 +353,7 @@ const differences = computed(() => {
         <div class="entry row wrap" v-for="item in insights.pending" :key="item.id">
           <div class="flex">
             <p>{{ item.reason }}</p>
+            <small v-if="drafts.has(draftKey(item.id))" class="warn">本标签页有手工修改</small>
             <small>{{ item.file }}</small>
           </div>
           <button class="small" :disabled="loading || scanning" @click="compare(item)">

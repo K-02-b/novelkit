@@ -62,7 +62,8 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
           <p>{{ ref.quote }}</p>
           <button
             class="inline"
-            @click="$emit('jump', { number: ref.chapter, paragraph: ref.paragraph })"
+            :data-link="`evidence-${ref.chapter}-${ref.paragraph}`"
+            @click="$emit('jump', ref, $event.currentTarget)"
           >
             {{ chapterTitle(ref.chapter) }} · 原文第 {{ ref.paragraph }} 段
           </button>
@@ -82,7 +83,8 @@ const statusLabels = { pending: '待审核', approved: '已确认', rejected: '�
             v-for="(ref, i) of item.impact"
             :key="i"
             class="small"
-            @click="$emit('jump', { number: ref.chapter, paragraph: ref.paragraph })"
+            :data-link="`impact-${ref.chapter}-${ref.paragraph}`"
+            @click="$emit('jump', ref, $event.currentTarget)"
           >
             {{ chapterTitle(ref.chapter) }} · 第 {{ ref.paragraph }} 段
           </button>

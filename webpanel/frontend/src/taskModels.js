@@ -1,6 +1,9 @@
 import { inspectEndpoint, modelList, protocolInfo } from './profiles.js'
 
 export const taskLabels = {
+  translate: '整章翻译',
+  retranslate: '局部重译',
+  refine: '精修',
   image: '生图',
   summary: '总结',
   analysis: '分析',
@@ -89,4 +92,13 @@ export function modelStatus(group, choice, kind, imageCount = 0) {
   if (imageCount && cap.image_input === false)
     return { error: '该模型不支持图片输入。请更换模型，或移除参考图后仅用文字生成。' }
   return { unknown: tool || cap.image_output == null || (imageCount > 0 && cap.image_input == null) }
+}
+
+// An explicit choice must never fall back to a different recipient.
+export function translationTarget(groups, active, choice, kind) {
+  const group = groups.find((g) => g.id === (choice ? choice.profile_id : active))
+  const model = choice?.model ?? group?.models[0]
+  const { error } = modelStatus(group, { profile_id: choice?.profile_id, model }, kind)
+  if (error) return { error }
+  return { label: group.name + ' · ' + model }
 }

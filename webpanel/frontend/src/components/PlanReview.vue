@@ -32,6 +32,7 @@ const {
   refreshModels,
 } = useStoryModels(props.work, [stage])
 const blocked = computed(() => props.disabled || locked.value)
+const invalid = computed(() => !!review.error || !props.ids.length)
 const estimate = ref(null)
 const options = computed(() =>
   planReviewOptions(
@@ -50,7 +51,7 @@ watch([options, running, refreshing], () => {
 loadProfiles()
 
 function preview() {
-  if (blocked.value || review.error || !props.ids.length) return
+  if (blocked.value || invalid.value) return
   estimate.value = null
   const params = options.value
   load(
@@ -73,7 +74,7 @@ function preview() {
 
 async function start() {
   const plan = estimate.value
-  if (!plan?.calls || blocked.value || review.error || !matchesPlanReview(options.value, plan)) return
+  if (!plan?.calls || blocked.value || invalid.value || !matchesPlanReview(options.value, plan)) return
   if (!confirm(planReviewConsent(props.work, plan, review.group) + '\n现在开始吗？')) return
   error.value = ''
   try {
@@ -132,18 +133,11 @@ async function start() {
       </details>
     </div>
     <template v-if="!running && groups.length">
-      <button
-        v-if="estimate?.calls"
-        class="primary"
-        :disabled="blocked || !!review.error"
-        @click="start"
-      >
+      <button v-if="estimate?.calls" class="primary" :disabled="blocked || invalid" @click="start">
         <Sparkles />开始审核 {{ estimate.total - estimate.skipped }} 条
       </button>
       <div class="row wrap tight" v-else>
-        <button :disabled="blocked || !!review.error" @click="preview">
-          <Calculator />估算审核用量
-        </button>
+        <button :disabled="blocked || invalid" @click="preview"><Calculator />估算审核用量</button>
         <small>本地计算，不调用模型</small>
       </div>
     </template>

@@ -13,16 +13,10 @@ _FIELDS = ("profile_id", "model", "profile_version")
 
 
 def _profile(body, purpose):
-    choice = {field: body.get(field) for field in _FIELDS}
-    if not choice["profile_version"]:
-        raise storage.Conflict("请先载入模型配置")
     try:
-        group, cap = credentials.saved_model(choice, version=choice["profile_version"])
+        return credentials.text_profile(body, purpose)
     except ValueError as exc:
         raise observer.Error(str(exc)) from exc
-    if cap.get("text_input") is False or cap.get("text_output") is False:
-        raise observer.Error(f"{purpose}模型需要支持文本输入和输出")
-    return {"selection": choice, "client": credentials.client_options(group)}
 
 
 def _review(body):

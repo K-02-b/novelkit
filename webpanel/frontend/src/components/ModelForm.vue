@@ -39,14 +39,19 @@ const prune = ref(false)
 const feedback = ref('')
 const conflict = ref(false)
 const syncError = ref(false)
-const activate = ref(true)
 const details = ref(null)
 let autoFetchTimer = null
 let probe = null
 const discovery = shallowRef(null)
 
 const profile = computed(() => status.value?.profiles.find((group) => group.id === selected.value))
+const shared = computed(() =>
+  status.value?.profiles.find((group) => group.id === status.value.active_id),
+)
 const active = computed(() => selected.value === status.value?.active_id)
+// First-time setup needs a working default. After that, saving another group
+// never changes the shared service. Only the dedicated button can switch it.
+const saveAsDefault = computed(() => active.value || !status.value.profiles.some((p) => p.configured))
 const configured = computed(() => !!profile.value?.configured)
 const activeProtocol = computed(() => protocolInfo(form.protocol))
 const subscription = computed(() => activeProtocol.value.subscription)
@@ -110,8 +115,7 @@ watch(savedCatalog, (ready) => {
 })
 const submitLabel = computed(() => {
   if (active.value) return configured.value ? '保存更改' : '保存模型配置'
-  if (!changed.value && configured.value) return '启用此配置组'
-  return activate.value ? '保存并启用' : '仅保存配置组'
+  return saveAsDefault.value ? '保存并启用' : '仅保存配置组'
 })
 function cancelAutoFetch() {
   clearTimeout(autoFetchTimer)
@@ -134,7 +138,6 @@ function edit(id) {
   resetDiscovery()
   prune.value = false
   selected.value = id
-  activate.value = true
   const saved = profile.value
   form.name = saved?.name ?? ''
   form.protocol = saved?.protocol ?? 'openai_chat'
@@ -361,9 +364,15 @@ async function write(change) {
       version: status.value.version,
       id: selected.value,
     })
+    if (change.activate === false) {
+      // A new group gets its ID on the server. Group names are unique.
+      const id = selected.value || updated.profiles.find((p) => p.name === change.name)?.id
+      apply(updated, id)
+      message('已保存「' + profile.value.name + '」，全局默认仍为「' + shared.value.name + '」')
+      return
+    }
     apply(updated)
     if (change.action === 'delete_profile') message('已删除配置组')
-    else if (change.activate === false) message('已保存配置组，仍在使用「' + profile.value.name + '」')
     else {
       message('已启用「' + profile.value.name + '」')
       if (updated.all_set) emit('saved')
@@ -376,8 +385,7 @@ async function write(change) {
 }
 function save() {
   cancelAutoFetch()
-  if (active.value && !changed.value && configured.value) return
-  if (!changed.value && configured.value) return write({ action: 'activate_profile' })
+  if (!changed.value && configured.value) return
   if (!endpointPreview.value.valid && form.base_url.trim()) {
     details.value.open = true
     feedback.value = endpointPreview.value.warning
@@ -401,8 +409,13 @@ function save() {
     models: models.value,
     capabilities: capabilities.value,
     capabilities_source: metadata.value?.capabilities_source || '',
-    activate: active.value || activate.value,
+    activate: saveAsDefault.value,
   })
+}
+function activate() {
+  if (active.value || !savedCatalog.value || pending.value) return
+  const prompt = `将所有设备和命令行的默认配置组从「${shared.value.name}」切换为「${profile.value.name}」？`
+  if (confirm(prompt)) write({ action: 'activate_profile' })
 }
 function drop() {
   const removal = subscription.value ? '及其模型列表？不会退出订阅账号。' : '及其密钥和模型列表？'
@@ -624,14 +637,14 @@ function drop() {
         {{ feedback }}
         <button v-if="conflict" type="button" class="small" @click="refresh">重新加载</button>
       </p>
-      <label v-if="!conflict && !active && changed && status.all_set" class="check">
-        <input type="checkbox" v-model="activate" />保存后立即在所有设备上启用
-      </label>
       <div v-if="!conflict" class="row wrap">
-        <button v-if="!active || changed || !configured" type="submit" class="primary">
+        <button v-if="changed || !configured" type="submit" class="primary">
           <Save />{{ pending && !refreshing ? '处理中…' : submitLabel }}
         </button>
-        <template v-if="active && configured && !changed">
+        <button v-else-if="!active" type="button" @click="activate">
+          <Check />{{ pending === 'activate_profile' ? '启用中…' : '启用此配置组' }}
+        </button>
+        <template v-else>
           <button type="button" @click="fetchModels('verify')">
             <Plug />{{ pending === 'verify' ? '验证中…' : '验证连接' }}
           </button>
@@ -639,10 +652,11 @@ function drop() {
             subscription ? '检查订阅登录状态，不消耗订阅额度。' : '向当前服务请求模型列表'
           }}</span>
         </template>
+        <span v-if="!saveAsDefault" class="quiet">全局默认 · {{ shared.name }}</span>
       </div>
     </fieldset>
     <p class="quiet">
-      配置组保存在服务器上。所有设备和命令行共用当前组，翻译与审校会向该服务发送相关正文。<template
+      配置组保存在服务器上。所有设备和命令行共用全局默认组，指定了配置组的任务沿用各自的选择。翻译与审校会向所选服务发送相关正文。<template
         v-if="subscription"
         >调用模型会消耗订阅额度。</template
       >

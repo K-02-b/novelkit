@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from novelkit import align, config, glossary, preferences, storage  # noqa: E402
+from novelkit import align, config, glossary, preferences, storage, text as nktext  # noqa: E402
 
 _SIDES = {
     "origin": ("{num}_origin.txt", "原文"),
@@ -152,7 +152,7 @@ _TRANSLATED_RE = re.compile(r"^(\d+)_translated\.txt$")
 
 def inventory(work_dir: Path) -> Dict[str, Any]:
     """列出章号范围与缺原文/缺译文的章节，供编辑器做增章与定位。"""
-    origins, translated = set(), set()
+    origins, translation_files, translated = set(), set(), set()
     try:
         names = os.listdir(work_dir)
     except OSError:
@@ -164,15 +164,20 @@ def inventory(work_dir: Path) -> Dict[str, Any]:
             continue
         match = _TRANSLATED_RE.match(name)
         if match:
-            translated.add(int(match.group(1)))
+            number = int(match.group(1))
+            translation_files.add(number)
+            if nktext.has_translation(work_dir / name, inventory=True):
+                translated.add(number)
 
-    numbers = sorted(origins | translated)
+    # An empty file is still editable, even when its original is missing.
+    numbers = sorted(origins | translation_files)
     return {
         "ok": True,
         "work": work_dir.name,
         "numbers": numbers,
-        "missing_origin": sorted(translated - origins),
+        "missing_origin": sorted(translation_files - origins),
         "missing_translated": sorted(origins - translated),
+        "empty_translated": sorted(translation_files - translated),
         "max": numbers[-1] if numbers else 0,
         "next_number": (numbers[-1] + 1) if numbers else 1,
     }

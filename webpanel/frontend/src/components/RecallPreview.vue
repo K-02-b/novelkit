@@ -71,7 +71,9 @@ function preview() {
     },
   )
 }
-watch([scope, embed, useSelection, () => props.chapter.version], preview, { immediate: true })
+watch([scope, embed, useSelection, () => props.chapter.version, () => props.memoryEnabled], preview, {
+  immediate: true,
+})
 </script>
 <template>
   <div class="stack">

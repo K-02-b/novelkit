@@ -175,7 +175,7 @@ test('open attributes and instructions survive editing without server-owned meta
   assert.equal(ruleRange(nextRule({ ...rule, end_paragraph: null })), '第 9 章起')
 })
 
-test('batch selection is limited to matching pending plans across pages and expires with its input', async () => {
+test('batch selection stays on the chosen pending plans across paging, resizing and refresh', async () => {
   const records = ref(
     Array.from({ length: 43 }, (_, index) => ({
       id: String(index),
@@ -222,12 +222,33 @@ test('batch selection is limited to matching pending plans across pages and expi
   assert.equal(ids.value.length, 39)
   toggleAll()
   assert.equal(ids.value.length, 0)
-  for (const change of [
-    () => (pageSize.value = 10),
-    () => (status.value = 'pending'),
-    () => (records.value = records.value.slice(2)),
-    () => (open.value = false),
-  ]) {
+  offset.value = 20
+  togglePage(true)
+  const chosen = ids.value
+  pageSize.value = 10
+  await nextTick()
+  assert.equal(offset.value, 20)
+  assert.equal(checked.value, 10)
+  assert.deepEqual(ids.value, chosen)
+  pageSize.value = 50
+  await nextTick()
+  assert.equal(offset.value, 0)
+  assert.deepEqual(ids.value, chosen)
+  records.value = records.value.map((row) => ({ ...row }))
+  await nextTick()
+  assert.deepEqual(ids.value, chosen)
+  records.value = records.value
+    .filter(({ id }) => id !== chosen[0])
+    .map((row) => {
+      if (row.id === chosen[1]) return { ...row, status: 'approved' }
+      if (row.id === chosen[2]) return { ...row, history: [{}] }
+      if (row.id === chosen[3]) return { ...row, stale: true }
+      if (row.id === chosen[4]) return { ...row, blocked: '有冲突' }
+      return row
+    })
+  await nextTick()
+  assert.deepEqual(ids.value, chosen.slice(5))
+  for (const change of [() => (status.value = 'pending'), () => (open.value = false)]) {
     togglePage(true)
     assert.ok(ids.value.length)
     change()

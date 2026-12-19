@@ -109,6 +109,10 @@ def saved_model(choice, *, version=None):
         group = _snapshot(version, key)
     except ValueError as exc:
         raise ValueError("请先检查模型配置组") from exc
+    return _validate_saved_model(group, model)
+
+
+def _validate_saved_model(group, model):
     if not group or not (config.is_subscription(group["protocol"]) or group["api_key"]):
         raise ValueError("请先选择已配置的模型服务")
     if not model or model not in [
@@ -117,6 +121,24 @@ def saved_model(choice, *, version=None):
     ]:
         raise ValueError("请选择该配置组中已保存的模型")
     return group, group["capabilities"].get(model, {})
+
+
+def text_profile(choice, purpose, *, use_default=False):
+    """Freeze a versioned text model for a worker, keeping its key private."""
+    version = choice.get("profile_version")
+    if not version:
+        raise storage.Conflict("请先载入模型配置")
+    if use_default:
+        group = _snapshot(version)
+        model = group["model"] or config.default_model(group["protocol"])
+        group, cap = _validate_saved_model(group, model)
+    else:
+        group, cap = saved_model(choice, version=version)
+        model = choice["model"]
+    if cap.get("text_input") is False or cap.get("text_output") is False:
+        raise ValueError(f"{purpose}模型需要支持文本输入和输出")
+    selection = {"profile_id": group["id"], "model": model, "profile_version": version}
+    return {"selection": selection, "client": client_options(group)}
 
 
 def client_options(group):

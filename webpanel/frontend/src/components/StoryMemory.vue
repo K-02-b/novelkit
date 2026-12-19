@@ -1,9 +1,10 @@
 <script setup>
-import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, shallowRef, watch } from 'vue'
 import { LoaderCircle, Plus, RefreshCw } from '@lucide/vue'
 import { request, post, workPath, useLoader, usePreference } from '../api'
 import { finished, job } from '../jobs'
 import { expectedRevisions, keepSelection, kindLabels, versionDraft, visibleAt } from '../story'
+import { restoreStoryAnchor, storyAnchor } from '../storyVisit'
 import StoryAnalysis from './StoryAnalysis.vue'
 import StoryEditor from './StoryEditor.vue'
 import StoryIssue from './StoryIssue.vue'
@@ -21,6 +22,7 @@ const props = defineProps({
   openReviews: Boolean,
   openOrganize: Boolean,
   openPlan: String,
+  restore: Object,
 })
 const emit = defineEmits(['saved', 'jump', 'top', 'analyze', 'plan'])
 const path = workPath(props.work, '/story')
@@ -40,22 +42,34 @@ const planKind = usePreference('story.planKind', 'character', {
   scope: () => props.work,
   choices: ['character', 'term'],
 })
+const panel = ref(null)
+const filters = ref(null)
+const returning = shallowRef(props.restore)
 const view = ref(
-  props.openPlan ? 'plan' : props.openOrganize ? 'organize' : props.openReviews ? 'queue' : props.openAnalysis ? 'analysis' : lastView.value,
+  props.restore?.view ??
+    (props.openPlan
+      ? 'plan'
+      : props.openOrganize
+        ? 'organize'
+        : props.openReviews
+          ? 'queue'
+          : props.openAnalysis
+            ? 'analysis'
+            : lastView.value),
 )
 const planning = ref(null)
-const query = ref('')
-const kind = ref('')
-const queueStatus = ref('pending')
+const query = ref(props.restore?.query ?? '')
+const kind = ref(props.restore?.kind ?? '')
+const queueStatus = ref(props.restore?.queueStatus ?? 'pending')
 const rejected = computed(() => queueStatus.value === 'rejected')
-const at = ref(props.chapter?.num)
+const at = ref(props.restore?.at ?? props.chapter?.num)
 const viewpoint = ref('')
 const graph = usePreference('story.graph', false, { scope: () => props.work })
-const all = ref(false)
+const all = ref(props.restore?.all ?? false)
 const selected = ref([])
-const savedId = ref('')
-const offset = ref(0)
-const limit = ref(20)
+const savedId = ref(props.restore?.savedId ?? '')
+const offset = ref(props.restore?.offset ?? 0)
+const limit = ref(props.restore?.limit ?? 20)
 const editor = ref(null)
 const editing = shallowRef(null)
 const issues = computed(() => result.value?.issues || [])
@@ -109,6 +123,27 @@ const items = computed(() => {
 })
 const pageSizes = [10, 20, 50]
 const pageSize = usePreference('story.pageSize', 20, { scope: panelScope, choices: pageSizes })
+function jump(point, id) {
+  emit('jump', {
+    ...point,
+    storyState: {
+      view: view.value,
+      planState: point.planState,
+      tree: point.tree,
+      query: query.value,
+      kind: kind.value,
+      queueStatus: queueStatus.value,
+      at: at.value,
+      all: all.value,
+      offset: offset.value,
+      limit: limit.value,
+      savedId: savedId.value,
+      filters: filters.value?.open,
+      selected: selected.value.map((id) => [id, { revision: byId.value.get(id)?.revision }]),
+      anchor: storyAnchor(panel.value, id),
+    },
+  })
+}
 const page = computed(() => items.value.slice(offset.value, offset.value + pageSize.value))
 const valid = computed(() => page.value.filter((i) => !i.stale))
 watch([view, query, kind, queueStatus, at, all, pageSize], () => {
@@ -122,12 +157,29 @@ function move(step) {
   emit('top')
 }
 function apply(data, live = false) {
-  const previous = live && selected.value.length ? byId.value : null
+  const snapshot = !result.value && returning.value
+  const previous = snapshot
+    ? new Map(snapshot.selected)
+    : live && selected.value.length
+      ? byId.value
+      : null
   if (!live || viewpoint.value === result.value?.viewpoint) viewpoint.value = data.viewpoint
   result.value = data
+  if (snapshot && view.value !== 'plan') {
+    const index = items.value.findIndex((item) => item.id === snapshot.anchor.id)
+    if (index >= 0) offset.value = Math.floor(index / pageSize.value) * pageSize.value
+    nextTick(() => {
+      if (filters.value) filters.value.open = !!snapshot.filters
+      restoreStoryAnchor(panel.value, snapshot.anchor)
+    })
+  }
   if (offset.value && offset.value >= items.value.length)
     offset.value = Math.floor(Math.max(0, items.value.length - 1) / pageSize.value) * pageSize.value
-  selected.value = previous ? keepSelection(selected.value, page.value, previous) : []
+  selected.value = previous
+    ? keepSelection(snapshot ? [...previous.keys()] : selected.value, page.value, previous)
+    : []
+  if (snapshot && selected.value.length < snapshot.selected.length)
+    message.value = '部分草稿已变化或不在本页，已取消这些勾选。请核对剩余选择。'
 }
 function canLeave() {
   if (planning.value) return planning.value.canLeave()
@@ -214,6 +266,7 @@ function change(key) {
     if (!props.openPlan) return selectPlan(planKind.value)
   }
   if (!canLeave()) return
+  returning.value = null
   lastView.value = key
   if ((props.openReviews || props.openOrganize || props.openPlan) && key === 'analysis')
     return emit('analyze')
@@ -249,6 +302,10 @@ function edit(item) {
 }
 async function save(change, note) {
   if (busy.value) return
+  const keepPlace = change.ids && !editing.value
+  const anchor = keepPlace
+    ? storyAnchor(panel.value, change.ids.length === 1 ? change.ids[0] : null)
+    : null
   writing.value = true
   error.value = ''
   message.value = ''
@@ -267,7 +324,8 @@ async function save(change, note) {
     error.value = e.message
   } finally {
     writing.value = false
-    emit('top')
+    if (anchor && !error.value) nextTick(() => restoreStoryAnchor(panel.value, anchor))
+    else emit('top')
   }
 }
 function changeViewAfterSave() {
@@ -301,7 +359,7 @@ function clearHistory() {
 </script>
 
 <template>
-  <div class="stack story-memory">
+  <div ref="panel" class="stack story-memory">
     <div v-if="!editing" class="row tight story-nav">
       <div v-if="!chapter" class="segments continuity-tabs flex" aria-label="全书剧情记忆">
         <button
@@ -342,11 +400,12 @@ function clearHistory() {
       v-if="view === 'plan'"
       ref="planning"
       :work="work"
-      :kind="openPlan || planKind"
+      :kind="returning?.planState?.kind || openPlan || planKind"
+      :restore="returning?.planState"
       :memory-enabled="memoryEnabled"
       @plan="selectPlan"
       @top="$emit('top')"
-      @jump="$emit('jump', $event)"
+      @jump="jump"
     />
     <p role="alert" v-else-if="error" class="alert">
       {{ error }} <button class="small" :disabled="busy" @click="reload">重新加载</button>
@@ -395,11 +454,12 @@ function clearHistory() {
           v-else-if="view === 'tree'"
           :work="work"
           :tree="result.tree"
+          :restore="returning?.tree"
           :by-id="byId"
           :busy="busy"
           @change="status"
           @edit="edit"
-          @jump="$emit('jump', $event)"
+          @jump="jump"
         />
         <div v-else-if="view === 'audit'" class="stack tight">
           <strong>记忆整理 · {{ issues.length }} 条提示</strong>
@@ -415,7 +475,7 @@ function clearHistory() {
             :busy="busy"
             @change="status"
             @edit="edit"
-            @jump="$emit('jump', $event)"
+            @jump="jump"
           />
           <button v-if="issues.length > limit" @click="limit += 20">
             更多提示 · 还有 {{ issues.length - limit }} 条
@@ -444,6 +504,7 @@ function clearHistory() {
               :work="work"
               :story="result"
               :selected="selected"
+              :had-selection="!!returning?.selected.length"
               :disabled="busy"
               @started="message = ''"
               @undo="save({ action: 'undo_review', batch_id: $event }, '已撤销本批 AI 审核。')"
@@ -515,13 +576,9 @@ function clearHistory() {
             </div>
             <small>关闭或清空不会移除已生成的偏好。可逐条停用，或在编辑时填写适用人物和情形。</small>
           </div>
-          <StoryMap
-            v-if="view === 'timeline' && graph"
-            :items="effective"
-            @jump="$emit('jump', $event)"
-          />
+          <StoryMap v-if="view === 'timeline' && graph" :items="effective" @jump="jump" />
           <div v-else class="stack tight">
-            <details v-if="view !== 'preferences'">
+            <details ref="filters" v-if="view !== 'preferences'">
               <summary>
                 搜索与筛选 {{ query || kind || queueStatus !== 'pending' ? '· 已筛选' : '' }}
               </summary>
@@ -592,7 +649,7 @@ function clearHistory() {
               :bounded="view === 'timeline' && !all"
               :item="item"
               :busy="busy"
-              @jump="$emit('jump', $event)"
+              @jump="jump($event, item.id)"
               @change="status"
               @edit="edit"
             >

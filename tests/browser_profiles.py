@@ -297,8 +297,21 @@ def run(page, root, base, model):
     extra = label("更多可选模型")
     extra.fill("proof-long\nshared")
     layouts()
-    second = submit("保存并启用")["status"]["active_id"]
+    standby = submit("仅保存配置组")["status"]
+    second = standby["profiles"][1]["id"]
     assert second and second != first
+    assert standby["active_id"] == first
+    expect(groups).to_have_value(second)
+    expect(models).to_have_value("proof-quick")
+    expect(form).to_contain_text("全局默认 · 原文初译")
+    expect(button("启用此配置组")).to_have_attribute("type", "button")
+    # Implicit submission of an unchanged standby profile must do nothing.
+    expand()
+    confirmations.clear()
+    label("配置组名称").press("Enter")
+    assert not confirmations and status() == standby
+    assert submit("启用此配置组")["status"]["active_id"] == second
+    assert "原文初译" in confirmations[-1] and "逐章校对" in confirmations[-1]
     page.reload()
     expect(groups).to_have_value(second)
     expect(models).to_have_value("proof-quick")
@@ -390,17 +403,30 @@ def run(page, root, base, model):
         # Save a change to a standby group without switching every other device.
         mobile_groups.select_option(second)
         phone.locator(".model-config summary").click()
-        phone.get_by_label("配置组名称", exact=True).fill("备用校对")
-        phone.get_by_label("保存后立即在所有设备上启用").uncheck()
-        phone.get_by_role("button", name="仅保存配置组").click()
-        expect(mobile_groups).to_have_value(first)
-        expect(mobile_models).to_have_value("draft-long")
+        mobile_name = phone.get_by_label("配置组名称", exact=True)
+        mobile_name.fill("备用校对")
+        expect(phone.get_by_role("button", name="仅保存配置组")).to_be_visible()
+        expect(phone.get_by_role("button", name="启用此配置组")).to_have_count(0)
+        with phone.expect_response(
+            lambda r: r.url == api and r.request.method == "POST"
+        ) as renamed:
+            mobile_name.press("Enter")
+        assert renamed.value.request.post_data_json["activate"] is False
+        assert renamed.value.json()["status"]["active_id"] == first
+        expect(mobile_groups).to_have_value(second)
+        expect(mobile_models).to_have_value("proof-quick")
         expect(mobile_groups.locator(f'option[value="{second}"]')).to_have_text(
             "备用校对"
         )
         assert status()["active_id"] == first
         expect(phone.locator("input[type=password]")).to_have_value("")
-        print("PASS saving a standby profile on mobile keeps the shared active group")
+        phone.once("dialog", lambda d: d.dismiss())
+        phone.get_by_role("button", name="启用此配置组").click()
+        assert status()["active_id"] == first
+        phone.on("dialog", confirm)
+        print(
+            "PASS Enter saves standby edits without switching, explicit activation can be cancelled"
+        )
 
         def activate_on_phone(profile_id):
             mobile_groups.select_option(profile_id)
@@ -410,6 +436,7 @@ def run(page, root, base, model):
                 phone.get_by_role("button", name="启用此配置组").click()
             response = event.value
             no_keys(response.text())
+            assert response.request.post_data_json["action"] == "activate_profile"
             assert response.ok and response.json()["status"]["active_id"] == profile_id
             expect(phone.get_by_role("button", name="验证连接")).to_be_visible()
             expect(phone.locator("input[type=password]")).to_have_value("")

@@ -1,6 +1,12 @@
 import { computed, ref, watch } from 'vue'
 import { matchingPlans } from './planning.js'
 
+// Every edit or review adds one revision, even when two happen in the same second.
+// Source evidence and conflicts can also change outside the planning database.
+function revision(row) {
+  return JSON.stringify([row.history?.length, row.at, row.stale, row.blocked])
+}
+
 export function usePlanSelection(records, pageSize = ref(20)) {
   const status = ref('pending')
   const query = ref('')
@@ -16,12 +22,26 @@ export function usePlanSelection(records, pageSize = ref(20)) {
     pending.value.filter((row) => selected.value.has(row.id)).map((row) => row.id),
   )
 
-  // Keep cross-page choices only while the filters and book snapshot are unchanged.
-  watch([records, status, query, open, pageSize], () => {
+  function selectionSnapshot(rows = pending.value) {
+    return rows.filter((row) => selected.value.has(row.id)).map((row) => [row.id, revision(row)])
+  }
+
+  function restoreSelection(snapshot) {
+    const saved = new Map(snapshot)
+    selected.value = new Set(
+      pending.value
+        .filter((row) => saved.has(row.id) && saved.get(row.id) === revision(row))
+        .map((row) => row.id),
+    )
+  }
+
+  watch([status, query, open], () => {
     selected.value = new Set()
   })
-  watch([status, query, pageSize], () => (offset.value = 0))
-  watch(records, () => {
+  watch([status, query], () => (offset.value = 0))
+  watch(pageSize, (size) => (offset.value = Math.floor(offset.value / size) * size))
+  watch(records, (_, previous) => {
+    if (selected.value.size) restoreSelection(selectionSnapshot(previous))
     if (offset.value >= filtered.value.length)
       offset.value = Math.floor(Math.max(0, filtered.value.length - 1) / pageSize.value) * pageSize.value
   })
@@ -52,6 +72,8 @@ export function usePlanSelection(records, pageSize = ref(20)) {
     onPage,
     checked,
     ids,
+    selectionSnapshot,
+    restoreSelection,
     togglePage,
     toggleAll,
   }

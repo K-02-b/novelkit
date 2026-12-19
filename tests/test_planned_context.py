@@ -112,8 +112,44 @@ class PlanningContext(PlanFixture):
         self.assertTrue(preview["warnings"])
         preview = continuity.preview(self.work, 2, dict(body, no_memory=True))
         self.assertFalse(preview["planning"])
-        self.assertTrue(preview["matches"])
+        self.assertFalse(preview["cards"])
+        self.assertFalse(preview["matches"])
+        self.assertTrue(preview["warnings"])
         self.assertEqual(len(memory.load(self.work)["cards"]), 2)
+
+    def test_no_memory_protects_character_and_preserves_past_rag(self):
+        self.chapter(1, "摆渡人撑船。", "The ferrier steered.")
+        self.card(name="林舟", aliases=[], facts="林舟是水手。")
+        self.save()
+        engine = self.engine(
+            [
+                response(terms=["摆渡人"]),
+                response(translated_content="The Ferrier waved to Lin Zhou."),
+            ],
+            "--no-memory",
+            "--future",
+            "-1",
+            "--rag",
+            n=2,
+        )
+        self.assertEqual(engine.translate_chapter(2).status, "ok")
+        user = engine.client.chat.completions.calls[-1]["messages"][1]["content"]
+        self.assertIn("摆渡人撑船", user)
+        for hidden in ("<book_memory>", "林舟是水手", "此人只称", "岚音", "<future"):
+            self.assertNotIn(hidden, user)
+        self.assertFalse(
+            memory.select(self.work, 4, self.later, enabled=False).protected
+        )
+
+    def test_no_memory_allows_future_preview_for_unrelated_passages(self):
+        self.save()
+        self.chapter(3, "林舟归来。")
+        body = {"scope": "future", "keyword": "林舟", "no_memory": True}
+        body["chapter_version"] = storage.version(self.work, 2)
+        self.assertFalse(continuity.preview(self.work, 2, body)["matches"])
+        self.chapter(2, "林舟乘船。")
+        body["chapter_version"] = storage.version(self.work, 2)
+        self.assertIn("林舟归来", continuity.preview(self.work, 2, body)["rendered"])
 
     def test_hidden_alias_does_not_recall_the_owners_older_identity(self):
         self.chapter(1, "岚音是女巫。\n林舟是水手。")
@@ -192,6 +228,13 @@ class PlanningContext(PlanFixture):
         self.assertEqual(chosen.planning[0]["paragraphs"], "第 3 行内第 2 段")
         self.assertNotIn("Spoiler", nearby)
         self.assertNotIn("躯壳", chosen.block)
+        disabled, nearby = context.partial_context(
+            self.work, 2, rows[2]["zh"], SimpleNamespace(no_memory=True), rows, [3]
+        )
+        self.assertTrue(disabled.protected)
+        self.assertFalse(disabled.block)
+        self.assertIn("起风了", nearby)
+        self.assertNotIn("Spoiler", nearby)
         preview = continuity.preview(
             self.work,
             2,
@@ -236,6 +279,29 @@ class PlanningContext(PlanFixture):
         self.assertIn("称 the Traveler", review[1]["content"])
         self.assertIn("称 the Ferrier", retry[1]["content"])
         self.assertNotIn("the Traveler", retry[1]["content"])
+
+    def test_no_memory_targeted_retry_omits_later_rows_at_paragraph_reveal(self):
+        self.chapter(2, self.source + "\n" + self.later)
+        self.save(
+            revealed_at=2,
+            evidence=[{"chapter": 2, "paragraph": 2, "quote": self.later}],
+            rules=[{"start": 2, "start_paragraph": 2, "instruction": "可用 her"}],
+        )
+        engine = self.engine(
+            [
+                response(translated_content=["Someone waved.", "It was Lanyin."]),
+                response(decision="revise", rows=[1], feedback="修复称呼。"),
+                response(translations=[{"row": 1, "text": "The Ferrier waved."}]),
+            ],
+            "--no-memory",
+            "--refine",
+            n=2,
+        )
+        self.assertEqual(engine.translate_chapter(2).status, "ok")
+        calls = engine.client.chat.completions.calls
+        self.assertEqual(len(calls), 3)
+        for hidden in ("岚音", "Lanyin", "可用 her", "<book_memory>"):
+            self.assertNotIn(hidden, calls[-1]["messages"][1]["content"])
 
     def test_withdrawn_plan_during_translation_keeps_result_pending(self):
         self.save()

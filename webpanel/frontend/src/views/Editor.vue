@@ -306,7 +306,10 @@ function changeChapter(event) {
         <div class="row wrap between muted">
           <span class="row tight"
             ><FileText />{{ number }}_{{ side }}.txt
-            <small v-if="creating || missing">保存后创建</small></span
+            <small v-if="side === 'translated' && meta.empty_translated?.includes(number)"
+              >暂无译文</small
+            >
+            <small v-else-if="creating || missing">保存后创建</small></span
           >
           <span>{{ counts[0].toLocaleString() }} 字符 · {{ counts[1] }} 行</span>
         </div>

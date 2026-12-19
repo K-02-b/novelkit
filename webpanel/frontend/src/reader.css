@@ -51,6 +51,36 @@ button.next-pending {
 .action-main {
   flex-wrap: wrap;
 }
+.translation-action {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+.translation-action > button:first-child {
+  flex: 1;
+  border-radius: 9px 0 0 9px;
+}
+.translation-action .model-trigger {
+  min-width: 0;
+  max-width: 155px;
+  padding-inline: 10px;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 13px;
+  border-radius: 0 9px 9px 0;
+  border-left: none;
+}
+.model-trigger .model-name {
+  display: flex;
+  min-width: 0;
+}
+.model-trigger svg {
+  width: 15px;
+}
+.more-list .translation-action > button:first-child {
+  justify-content: flex-start;
+  min-height: 44px;
+}
 .action-options {
   flex-wrap: wrap;
 }
@@ -482,6 +512,17 @@ mark.current {
   .action-main {
     width: 100%;
   }
+  .action-main > button:has(+ .translation-action) {
+    flex: none;
+    padding-inline: 9px;
+  }
+  .action-main .translation-action {
+    flex: 1.6;
+    min-height: 42px;
+  }
+  .action-main .translation-action button {
+    padding-inline: 8px;
+  }
   .action-main > :is(.button, button) {
     flex: 1;
     min-height: 42px;
@@ -594,15 +635,30 @@ mark.current {
     margin-right: auto;
     padding-left: 5px;
   }
-  .pick-actions button {
+  .pick-actions .translation-action {
+    flex-direction: column;
     flex: 1;
+  }
+  .pick-actions .translation-action:last-child {
+    flex: 1.45;
+  }
+  .pick-actions .translation-action > button:first-child {
+    border-radius: 9px 9px 0 0;
+  }
+  .pick-actions .model-trigger {
+    max-width: 100%;
+    min-height: 34px;
+    border-radius: 0 0 9px 9px;
+    border: 1px solid var(--line);
+    border-top: none;
+    padding-block: 4px;
+  }
+  .pick-actions button {
     min-height: 42px;
     font-size: 13px;
     padding-inline: 7px;
   }
-  .pick-actions button.primary {
-    flex: 1.4;
-  }
+
   #app:has(.reader-dock) .notices {
     bottom: calc(130px + env(safe-area-inset-bottom));
   }
@@ -646,8 +702,9 @@ mark.current {
   .change-tools .small {
     padding: 6px;
   }
+  .action-main:has(.translation-action) button:not(.model-trigger) svg,
   .change-tools .small svg,
-  .pick-actions svg {
+  .pick-actions button:not(.model-trigger) svg {
     display: none;
   }
   .change-tools button.icon {

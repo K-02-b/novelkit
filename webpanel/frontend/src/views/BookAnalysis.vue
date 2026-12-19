@@ -3,22 +3,18 @@ import { ref, nextTick } from 'vue'
 import { useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { usePreference } from '../api'
 import { bookRoute } from '../book'
+import { inspectStory, storyVisit } from '../storyVisit'
 import StoryMemory from '../components/StoryMemory.vue'
 
 const props = defineProps({ work: { type: String, required: true } })
 const router = useRouter()
 const memory = ref(null)
-const enabled = usePreference('memory.' + props.work, true)
+const enabled = usePreference('memory.' + props.work, true, { syncTabs: true })
 const canLeave = () => memory.value?.canLeave()
 onBeforeRouteLeave(canLeave)
 onBeforeRouteUpdate(canLeave)
 
-function inspect({ number, paragraph, side }) {
-  router.push({
-    ...bookRoute(props.work, 'reader', number),
-    query: { inspect: 'story', paragraph, side },
-  })
-}
+const { storyState } = storyVisit(router)
 function top() {
   nextTick(() => window.scrollTo({ top: 0 }))
 }
@@ -39,7 +35,8 @@ function top() {
         :open-plan="['character', 'term'].includes($route.query.plan) ? $route.query.plan : ''"
         :work="work"
         :memory-enabled="enabled"
-        @jump="inspect"
+        :restore="storyState"
+        @jump="inspectStory(router, work, $event)"
         @analyze="router.replace(bookRoute(work, 'analysis'))"
         @plan="router.replace({ ...bookRoute(work, 'analysis'), query: { plan: $event } })"
         @top="top"
