@@ -44,8 +44,6 @@ const { choices, selectModel } = useTranslationModels(props.work)
 function choose(kind) {
   picker.value.open(kind)
 }
-const actions = ref(null)
-const outside = ref(false)
 const settings = ref(null)
 const autoRefine = ref(false)
 const observe = ref(false)
@@ -56,7 +54,6 @@ const pending = ref(false)
 const activeJob = computed(
   () => job.current?.work === props.work && job.current.chapter === props.chapter.num,
 )
-let observer
 function key(e) {
   if (
     picking.value &&
@@ -69,16 +66,11 @@ function key(e) {
     picking.value = false
 }
 onMounted(() => {
-  observer = new IntersectionObserver(([entry]) => {
-    outside.value = entry.boundingClientRect.bottom <= 0
-  })
-  observer.observe(actions.value)
   window.addEventListener('keydown', key)
 })
 let disposed = false
 onScopeDispose(() => {
   disposed = true
-  observer?.disconnect()
   window.removeEventListener('keydown', key)
 })
 const canRefine = computed(() => props.chapter.en_paragraphs > 0 && props.chapter.zh_paragraphs > 0)
@@ -195,7 +187,7 @@ async function run(kind) {
 }
 </script>
 <template>
-  <section ref="actions" class="card actions" aria-label="本章操作">
+  <section class="card actions" aria-label="本章操作">
     <div class="row wrap between action-line">
       <div class="row tight action-main">
         <template v-if="canRefine">
@@ -367,12 +359,7 @@ async function run(kind) {
     <ModelDialog ref="model" />
     <TranslationModelPicker ref="picker" :choices="choices" @select="selectModel" />
 
-    <div
-      role="group"
-      aria-label="任务进度"
-      v-if="activeJob && running && outside"
-      class="reader-dock row tight"
-    >
+    <div role="group" aria-label="任务进度" v-if="activeJob && running" class="reader-dock row tight">
       <LoaderCircle class="spin accent" /><span role="status" class="truncate"
         >正在处理{{ chapterTitle(chapter.num) }}…</span
       >

@@ -66,6 +66,7 @@ const selected = ref(new Set())
 const picking = ref(false)
 const memoryEnabled = usePreference('memory.' + props.work, true, { syncTabs: true })
 const reading = ref(null)
+const toolbar = ref(null)
 const showingTerm = ref(null)
 const selectedText = ref('')
 function clearText() {
@@ -482,21 +483,100 @@ function termSaved() {
       </div>
     </div>
     <p v-if="error" class="alert">{{ error }} <button @click="refresh()">刷新章节</button></p>
-    <ChapterActions
-      :work="work"
-      :chapter="chapter"
-      v-model:selected="selected"
-      v-model:picking="picking"
-      v-model:memory-enabled="memoryEnabled"
-      :disabled="busy || deleting || savingExamples || !!error"
-      @add="specify()"
-      @delete="deleteChapter"
-      @refresh="refresh()"
-      @edit="editing = $event"
-      @locate="locateSelection"
-      @tools="showTools"
-      @remember="rememberRows"
-    />
+    <div ref="toolbar" class="reader-toolbar">
+      <ChapterActions
+        :work="work"
+        :chapter="chapter"
+        v-model:selected="selected"
+        v-model:picking="picking"
+        v-model:memory-enabled="memoryEnabled"
+        :disabled="busy || deleting || savingExamples || !!error"
+        @add="specify()"
+        @delete="deleteChapter"
+        @refresh="refresh()"
+        @edit="editing = $event"
+        @locate="locateSelection"
+        @tools="showTools"
+        @remember="rememberRows"
+      />
+      <div class="reader-tools row between wrap">
+        <div class="row tight wrap">
+          <div class="segments" v-if="chapter.zh_paragraphs && chapter.en_paragraphs">
+            <button
+              v-for="(label, id) in { both: '对照', zh: '原文', en: '译文' }"
+              :key="id"
+              :aria-pressed="mode === id"
+              @click="adjustReading(id)"
+            >
+              {{ label }}
+            </button>
+          </div>
+          <div class="row tight sizing">
+            <button
+              class="icon ghost"
+              aria-label="缩小字号"
+              :disabled="size <= 13"
+              @click="adjustReading('size', -1)"
+            >
+              <Minus />
+            </button>
+            <small>{{ size }}</small>
+            <button
+              class="icon ghost"
+              aria-label="放大字号"
+              :disabled="size >= 26"
+              @click="adjustReading('size', 1)"
+            >
+              <Plus />
+            </button>
+          </div>
+          <button
+            class="small tool-label"
+            :aria-label="'术语高亮 ' + chapter.terms.length"
+            :aria-pressed="highlight"
+            title="术语双向高亮，虚线表示译文中未出现"
+            @click="highlight = !highlight"
+          >
+            <Highlighter /><span>术语 {{ chapter.terms.length }}</span>
+          </button>
+          <button
+            class="small tool-label"
+            aria-label="复制英文"
+            title="复制英文"
+            v-if="chapter.en_paragraphs"
+            @click="copy"
+          >
+            <Copy /><span>复制英文</span>
+          </button>
+          <button
+            class="small tool-label search-toggle"
+            aria-label="查找本章"
+            :aria-expanded="searching"
+            @click="toggleSearch"
+          >
+            <Search />
+          </button>
+        </div>
+        <div class="row tight searchbar" :class="{ expanded: searching }">
+          <label class="search flex"
+            ><Search /><input
+              ref="searchBox"
+              type="search"
+              v-model="query"
+              placeholder="本章搜索"
+              aria-label="本章搜索"
+              @keydown="onSearch"
+          /></label>
+          <small v-if="query">{{ current }} / {{ hits }}</small>
+          <button class="icon ghost" :disabled="!hits" aria-label="上一个匹配" @click="jump(-1)">
+            <ChevronUp />
+          </button>
+          <button class="icon ghost" :disabled="!hits" aria-label="下一个匹配" @click="jump(1)">
+            <ChevronDown />
+          </button>
+        </div>
+      </div>
+    </div>
     <div class="review-banner row wrap between" v-if="chapter.insights?.pending.length">
       <span class="flex warn">
         {{ chapter.en_paragraphs ? '已保留原稿' : '初译待确认' }} ·
@@ -516,83 +596,6 @@ function termSaved() {
       @jump="inspectAt"
       @saved="toolSaved"
     />
-    <div class="reader-tools row between wrap">
-      <div class="row tight wrap">
-        <div class="segments" v-if="chapter.zh_paragraphs && chapter.en_paragraphs">
-          <button
-            v-for="(label, id) in { both: '对照', zh: '原文', en: '译文' }"
-            :key="id"
-            :aria-pressed="mode === id"
-            @click="adjustReading(id)"
-          >
-            {{ label }}
-          </button>
-        </div>
-        <div class="row tight sizing">
-          <button
-            class="icon ghost"
-            aria-label="缩小字号"
-            :disabled="size <= 13"
-            @click="adjustReading('size', -1)"
-          >
-            <Minus />
-          </button>
-          <small>{{ size }}</small>
-          <button
-            class="icon ghost"
-            aria-label="放大字号"
-            :disabled="size >= 26"
-            @click="adjustReading('size', 1)"
-          >
-            <Plus />
-          </button>
-        </div>
-        <button
-          class="small tool-label"
-          :aria-label="'术语高亮 ' + chapter.terms.length"
-          :aria-pressed="highlight"
-          title="术语双向高亮，虚线表示译文中未出现"
-          @click="highlight = !highlight"
-        >
-          <Highlighter /><span>术语 {{ chapter.terms.length }}</span>
-        </button>
-        <button
-          class="small tool-label"
-          aria-label="复制英文"
-          title="复制英文"
-          v-if="chapter.en_paragraphs"
-          @click="copy"
-        >
-          <Copy /><span>复制英文</span>
-        </button>
-        <button
-          class="small tool-label search-toggle"
-          aria-label="查找本章"
-          :aria-expanded="searching"
-          @click="toggleSearch"
-        >
-          <Search />
-        </button>
-      </div>
-      <div class="row tight searchbar" :class="{ expanded: searching }">
-        <label class="search flex"
-          ><Search /><input
-            ref="searchBox"
-            type="search"
-            v-model="query"
-            placeholder="本章搜索"
-            aria-label="本章搜索"
-            @keydown="onSearch"
-        /></label>
-        <small v-if="query">{{ current }} / {{ hits }}</small>
-        <button class="icon ghost" :disabled="!hits" aria-label="上一个匹配" @click="jump(-1)">
-          <ChevronUp />
-        </button>
-        <button class="icon ghost" :disabled="!hits" aria-label="下一个匹配" @click="jump(1)">
-          <ChevronDown />
-        </button>
-      </div>
-    </div>
     <div class="card manuscript">
       <div class="column-heading" :class="view">
         <span v-if="view !== 'en'">中文原文 · {{ chapter.zh_paragraphs }} 段</span>
@@ -600,6 +603,7 @@ function termSaved() {
       </div>
       <ReaderRows
         ref="reading"
+        :toolbar="toolbar"
         :rows="chapter.rows"
         :focus-row="focus?.row"
         :mode="view"
