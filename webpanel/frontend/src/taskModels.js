@@ -23,6 +23,7 @@ export function taskGroups(credentials) {
       const model = group.model || info.subscription?.defaultModel || credentials.keys.API_MODEL.default
       return {
         ...group,
+        active: group.id === credentials.active_id,
         models: modelList(group.models.join('\n'), model),
         recipient: info.subscription
           ? info.label
@@ -35,6 +36,17 @@ export function taskGroups(credentials) {
 export function usageNotice(group) {
   if (group?.protocol === 'codex') return '本次调用会消耗 Codex 订阅额度，额外用量按账号设置结算。'
   return protocolInfo(group?.protocol).subscription ? '本次调用会消耗订阅额度。' : '服务方可能收取费用。'
+}
+
+// The explicit default follows exactly the same active model as translation.
+// Never substitute a standby profile or a suggested image model here.
+export function defaultChoice(groups, kind) {
+  const group = groups.find((entry) => entry.active)
+  return {
+    profile_id: group?.id || '',
+    model: group?.models[0] || '',
+    ...(kind === 'image' && { mode: 'auto' }),
+  }
 }
 
 export function initialChoice(groups, active, saved, kind) {

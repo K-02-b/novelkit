@@ -47,7 +47,7 @@ def run(page, root, base, model):
         assert result.ok, result.text()
         body = result.request.post_data_json
         assert body["profile_version"] == state["version"]
-        assert body["profile_id"] == group.input_value()
+        assert body["profile_id"] == (group.input_value() or state["active_id"])
         assert body["model"] == choice.input_value()
         return result.json()
 
@@ -69,7 +69,8 @@ def run(page, root, base, model):
     scope.select_option("all")
     group = page.get_by_label("分析配置组", exact=True)
     choice = page.get_by_label("分析模型", exact=True)
-    expect(group).to_have_value(ids["global"])
+    expect(group).to_have_value("")
+    expect(group.locator("option:checked")).to_have_text("默认")
     start = button("开始分析 3 章")
     submit("估算用量")
     expect(start).to_be_visible()
@@ -128,7 +129,8 @@ def run(page, root, base, model):
     expect(group).to_have_value(ids["text"])
     expect(choice).to_have_value(TEXT_MODEL)
     page.goto(base + "/#/work/" + quote("第二本") + "/analysis")
-    expect(group).to_have_value(ids["global"])
+    expect(group).to_have_value("")
+    expect(group.locator("option:checked")).to_have_text("默认")
     expect(choice).to_have_value("default-global")
     page.goto(base + "/#/work/" + quote(BOOK, safe="") + "/reader/2")
     button("记忆与校对").click()

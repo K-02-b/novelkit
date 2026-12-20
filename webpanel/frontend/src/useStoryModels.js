@@ -1,7 +1,7 @@
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { request, post, useLoader } from './api.js'
 import { analysisChoice, rememberAnalysis } from './book.js'
-import { initialChoice, modelStatus, taskGroups } from './taskModels.js'
+import { defaultChoice, modelStatus, taskGroups } from './taskModels.js'
 import { refreshNotice } from './profiles.js'
 import { running } from './jobs.js'
 
@@ -16,14 +16,18 @@ export function useStoryModels(work, kinds = ['analysis', 'review']) {
   const locked = computed(() => busy.value || !!refreshing.value || running.value)
 
   function selection(kind) {
-    const choice = ref({})
+    // Keep a local override separate from the resolved API fields. A manual
+    // pick remains pinned even when it currently matches the active model.
+    const override = ref(analysisChoice(work, kind))
+    const choice = computed(() => override.value || defaultChoice(groups.value, kind))
     const group = computed(() => groups.value.find((g) => g.id === choice.value.profile_id))
     return reactive({
       choice,
+      following: computed(() => !override.value),
       group,
       error: computed(() => modelStatus(group.value, choice.value, kind).error),
       select(value) {
-        choice.value = value
+        override.value = value
         rememberAnalysis(work, value, kind)
         note.value = error.value = ''
       },
@@ -36,10 +40,6 @@ export function useStoryModels(work, kinds = ['analysis', 'review']) {
       (signal) => request('/api/settings/credentials', { signal }),
       (data) => {
         credentials.value = data
-        for (const kind of kinds) {
-          const saved = analysisChoice(work, kind)
-          selections[kind].choice = initialChoice(groups.value, data.active_id, saved, kind)
-        }
       },
     )
   }

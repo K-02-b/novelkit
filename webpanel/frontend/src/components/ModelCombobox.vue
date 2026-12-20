@@ -11,12 +11,14 @@ const props = defineProps({
   ariaLabel: { type: String, default: '当前模型' },
   disabled: { type: Boolean, default: false },
   maxlength: { type: [Number, String], default: 256 },
+  defaultLabel: String,
+  following: Boolean,
   refreshable: Boolean,
   refreshing: Boolean,
   allowCustom: { type: Boolean, default: true },
   commitOnInput: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue', 'refresh'])
+const emit = defineEmits(['update:modelValue', 'refresh', 'default'])
 const refreshTitle = computed(() => '重新拉取' + props.ariaLabel + '列表')
 function refresh() {
   closeMenu()
@@ -44,7 +46,13 @@ watch(
   },
 )
 
-const filtered = computed(() => filterModels(props.options, query.value, { filtering: editing.value }))
+// null is an action, never a synthetic provider model ID.
+const filtered = computed(() => {
+  const values = filterModels(props.options, query.value, { filtering: editing.value })
+  if (props.defaultLabel && (!editing.value || '默认'.includes(query.value.trim()))) values.unshift(null)
+  return values
+})
+const selected = computed(() => (props.following ? null : props.modelValue))
 const hints = computed(() =>
   Object.fromEntries(props.options.map((id) => [id, capabilitySummary(props.capabilities[id], true)])),
 )
@@ -76,7 +84,7 @@ function openMenu(initialEditing = false) {
   open.value = true
   editing.value = initialEditing
   if (!initialEditing) {
-    const curIdx = props.options.indexOf(props.modelValue)
+    const curIdx = filtered.value.indexOf(selected.value)
     activeIndex.value = curIdx >= 0 ? curIdx : entries.value.length ? 0 : -1
   } else {
     activeIndex.value = entries.value.length ? 0 : -1
@@ -109,6 +117,11 @@ function onInput(event) {
 }
 
 function pick(value) {
+  if (value === null) {
+    closeMenu()
+    emit('default')
+    return
+  }
   const chosen = String(value || '').trim()
   query.value = chosen
   editing.value = false
@@ -274,13 +287,14 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
       <div
         v-for="(item, idx) in filtered"
         :key="item"
+        :aria-label="item === null ? '默认' : undefined"
         role="option"
         class="combo-option"
         :class="{
-          selected: item === modelValue,
+          selected: item === selected,
           active: idx === activeIndex,
         }"
-        :aria-selected="item === modelValue"
+        :aria-selected="item === selected"
         :data-value="item"
         :data-active="idx === activeIndex"
         @mousedown.prevent.stop="pick(item)"
@@ -288,13 +302,17 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseD
         @mouseenter="activeIndex = idx"
       >
         <span class="combo-label">
-          <template v-for="(part, pIdx) in highlightParts(item, editing ? query : '')" :key="pIdx">
+          <template
+            v-for="(part, pIdx) in highlightParts(item ?? '默认', editing ? query : '')"
+            :key="pIdx"
+          >
             <mark v-if="part.match" class="combo-mark">{{ part.text }}</mark>
             <template v-else>{{ part.text }}</template>
           </template>
-          <small v-if="hints[item]" class="combo-meta">{{ hints[item] }}</small>
+          <small v-if="item === null" class="combo-meta">{{ defaultLabel }}</small>
+          <small v-else-if="hints[item]" class="combo-meta">{{ hints[item] }}</small>
         </span>
-        <Check v-if="item === modelValue" :size="15" class="combo-check" />
+        <Check v-if="item === selected" :size="15" class="combo-check" />
       </div>
       <div v-if="!filtered.length" class="combo-empty">
         {{ options.length ? '无匹配模型' : '暂无已拉取模型，可直接输入自定义 ID' }}

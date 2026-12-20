@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import ModelCombobox from './ModelCombobox.vue'
-import { initialChoice, modelStatus, taskLabels } from '../taskModels'
+import { defaultChoice, initialChoice, modelStatus, taskLabels } from '../taskModels'
 import { protocolInfo } from '../profiles'
 
 const props = defineProps({
@@ -9,16 +9,25 @@ const props = defineProps({
   kind: String,
   imageCount: Number,
   disabled: Boolean,
+  following: Boolean,
   refreshingId: String,
 })
-const emit = defineEmits(['refresh'])
+const emit = defineEmits(['refresh', 'default'])
 const choice = defineModel({ type: Object, required: true })
 const image = computed(() => props.kind === 'image')
 const label = computed(() => taskLabels[props.kind])
 const group = computed(() => props.groups.find((g) => g.id === choice.value.profile_id))
 const subscription = computed(() => protocolInfo(group.value?.protocol).subscription)
 const status = computed(() => modelStatus(group.value, choice.value, props.kind, props.imageCount))
+const active = computed(() => props.groups.find((g) => g.active))
+const defaultLabel = computed(() =>
+  active.value ? active.value.name + ' · ' + active.value.models[0] : '请先设置全局模型',
+)
+function follow() {
+  emit('default', defaultChoice(props.groups, props.kind))
+}
 function pick(id) {
+  if (!id) return follow()
   const target = props.groups.find((g) => g.id === id)
   const selected = initialChoice([target], id, {}, props.kind)
   if (image.value && !protocolInfo(target.protocol).subscription) selected.mode = choice.value.mode
@@ -33,11 +42,14 @@ function pick(id) {
         {{ label }}配置组
         <select
           :aria-label="label + '配置组'"
-          :value="choice.profile_id"
+          :value="following ? '' : choice.profile_id"
           :disabled="disabled"
           @change="pick($event.target.value)"
         >
-          <option v-if="!group" value="" disabled>请选择配置组</option>
+          <option value="">默认</option>
+          <option v-if="!group && !following && choice.profile_id" :value="choice.profile_id" disabled>
+            配置组已移除
+          </option>
           <option v-for="entry of groups" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
         </select>
       </label>
@@ -47,6 +59,9 @@ function pick(id) {
           :key="choice.profile_id"
           :aria-label="label + '模型'"
           :options="group?.models || []"
+          :default-label="defaultLabel"
+          :following="following"
+          @default="follow"
           :capabilities="group?.capabilities"
           :model-value="choice.model"
           :allow-custom="false"
@@ -59,6 +74,7 @@ function pick(id) {
         />
       </div>
     </div>
+    <small v-if="following && active" class="current-default">跟随默认 · {{ defaultLabel }}</small>
     <p v-if="status.error" class="warn">
       {{ status.error }}
       <RouterLink v-if="!group?.models.length" class="text-link" to="/settings">模型设置</RouterLink>
@@ -81,7 +97,13 @@ function pick(id) {
       <summary>高级设置</summary>
       <label class="row tight"
         >生图方式
-        <select class="flex" aria-label="生图方式" v-model="choice.mode" :disabled="disabled">
+        <select
+          class="flex"
+          aria-label="生图方式"
+          :value="choice.mode"
+          @change="choice = { ...choice, mode: $event.target.value }"
+          :disabled="disabled"
+        >
           <option value="auto">自动选择</option>
           <option value="images">Images 图片接口</option>
           <option value="chat">Chat 多模态输出</option>
@@ -98,6 +120,9 @@ function pick(id) {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 12px;
+}
+.current-default {
+  overflow-wrap: anywhere;
 }
 .choices > * {
   min-width: 0;
