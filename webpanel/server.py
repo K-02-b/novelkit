@@ -55,7 +55,7 @@ from services import jobs as jobs_service  # noqa: E402
 from services import editor as editor_service  # noqa: E402
 from services import works as works_service  # noqa: E402
 from services import continuity, covers, observer, planning as planning_service, style_library  # noqa: E402
-from novelkit import memory, planning, review_trace, semantic, story, styles  # noqa: E402
+from novelkit import memory, planning, prompt, review_trace, semantic, story, styles  # noqa: E402
 from services import library  # noqa: E402
 from services import tools as tools_service  # noqa: E402
 from services import snippets as snippets_service  # noqa: E402
@@ -623,8 +623,13 @@ def api_refine(handler, match, body, query) -> None:
         chapter, rows = _selection(body)
     except ValueError as exc:
         return _error(handler, f"章节或段落编号无效：{exc}")
+    try:
+        feedback = prompt.refine_feedback(body.get("feedback", ""))
+    except ValueError as exc:
+        raise RequestError(str(exc)) from exc
     result = jobs_service.start_refine(
         work.name, chapter, rows or None,
+        feedback=feedback,
         **_translation_model(body),
         expected_version=_draft_version(work, chapter, body),
         **_retrieval(body),

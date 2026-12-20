@@ -261,9 +261,14 @@ def run(page, root, base, model):
     }
     model.release.clear()
     button("精修选中 2 段").click()
+    refine = page.get_by_role("dialog")
+    expect(refine).to_contain_text("2 段")
+    expect(refine.get_by_label("本次精修意见")).to_be_editable()
+    assert not model.calls
+    button("开始精修").click()
     visible(button("查看进度"))
     assert model.started.wait(15)
-    assert "2 段" in confirms[-1]
+    assert not confirms, confirms
     position = page.evaluate("scrollY")
     button("查看进度").click()
     progress = page.get_by_role("dialog", name="最近任务")

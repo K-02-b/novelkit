@@ -337,13 +337,15 @@ def observer_command(task, *, start=None, end=None, force=False, chapters=None):
     return argv
 
 
-def _translation_input(argv, model, profile):
+def _translation_input(argv, model, profile, *, feedback=""):
     if profile is not None:
         argv.append("--profile-stdin")
-        return json.dumps(profile, ensure_ascii=False).encode()
-    if model:
+    elif model:
         argv += ["--model", model]
-    return None
+    if feedback:
+        argv.append("--feedback-stdin")
+        profile = {**(profile or {}), "feedback": feedback}
+    return json.dumps(profile, ensure_ascii=False).encode() if profile is not None else None
 
 
 def start_translate(work: str, chapter: str, *, model: str = "", profile=None, rag: bool = False,
@@ -409,14 +411,14 @@ def start_refine(work: str, chapter: int, rows: Optional[List[int]] = None, *,
                  model: str = "", profile=None, rag: bool = False,
                  rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
                  allow_term_changes: bool = False,
-                 ignore_draft: bool = False,
+                 ignore_draft: bool = False, feedback: str = "",
                  expected_version: str = "") -> Dict[str, Any]:
     """Refine：逐段点评并修订，附改动理由。rows 为空表示全章。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "refine.py"),
             "--dir", work, "--chapter", str(chapter)]
     if rows:
         argv += ["--rows", ",".join(str(r) for r in rows)]
-    private_input = _translation_input(argv, model, profile)
+    private_input = _translation_input(argv, model, profile, feedback=feedback)
     argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
     if no_memory:
         argv.append("--no-memory")

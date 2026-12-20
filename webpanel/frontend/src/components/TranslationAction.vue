@@ -8,7 +8,13 @@ defineEmits(['run', 'choose'])
 
 <template>
   <div class="translation-action">
-    <button :class="{ primary }" :disabled="disabled" @click="$emit('run', kind)">
+    <button
+      :class="{ primary }"
+      :disabled="disabled"
+      :aria-haspopup="kind === 'refine' ? 'dialog' : undefined"
+      :title="kind === 'refine' ? '可在开始前填写本次精修意见' : undefined"
+      @click="$emit('run', kind)"
+    >
       <slot />
     </button>
     <button
