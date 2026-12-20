@@ -91,6 +91,10 @@ Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配
 
 ## Long-form continuity
 
+The chapter toolbar stays visible while you read. Click row numbers and choose **精修选中** in the bottom bar, or use **精修整章** for a whole chapter. The optional **本次精修意见** field applies only to this request. Keep recurring instructions under **翻译选项 → 补充提示词 → 精修**.
+
+Select **默认** in a task's profile or model list to follow the active global profile and model. Analysis, planning, review and cover tasks remember their choices separately.
+
 Open **作品管理** from a book card or the toolbar inside a book. Use **翻译规划** for character and term planning. Both agents can send new plans to a separate review model after generation. **记忆管理** contains the memory tree, cards, examples, timeline, editing preferences and whole-book checks. **翻译选项** controls translation settings and retrieval.
 
 In **作品管理 → 审核中心**, choose story memory, character plans or term plans. Use **全选全部待审** for all pending records across pages, or filter first and choose **全选匹配待审**. Confirm or ignore the selection manually, or switch to smart or full AI review, choose the review model, estimate usage and confirm. Only the selected queue is affected.
