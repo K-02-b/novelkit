@@ -189,6 +189,8 @@ def run(page, root, base, model):
         response = event.value
         assert response.ok, response.text()[:240]
         body = response.request.post_data_json
+        assert set(body["settings"]["summary"]) == {"profile_id", "model"}
+        assert set(body["settings"]["image"]) == {"profile_id", "model", "mode"}
         if summary:
             assert body["completed"] == completed
         else:
@@ -243,6 +245,8 @@ def run(page, root, base, model):
     page.get_by_role("dialog").get_by_text("总结与封面", exact=True).click()
     expect(studio).to_be_visible()
     assert page.url.endswith("/cover")
+    expect(field("总结配置组")).to_have_value("")
+    expect(field("总结模型")).to_have_value("default-global")
     pick("总结", "text", TEXT_MODEL)
     layouts("new")
     assert not model.received
@@ -475,6 +479,73 @@ def run(page, root, base, model):
     assert not errors, errors
     print(
         "PASS refreshing cover models preserves unsaved drafts and recalculates the estimate"
+    )
+
+    # Default is a per-browser choice. The server receives a concrete model.
+    button("重新载入").click()
+    expect(button("重新载入")).to_have_count(0)
+    expect(field("生图配置组")).to_have_value(ids["art"])
+    field("生图模型").click()
+    page.get_by_role("listbox", name="生图模型选项").get_by_role(
+        "option", name="默认", exact=True
+    ).click()
+    button("封面设计").click()
+    expect(field("生图配置组")).to_have_value("")
+    expect(field("生图模型")).to_have_value("translator")
+    expect(field("生图方式")).to_have_value("auto")
+    button("整书总结").click()
+    expect(field("总结模型")).to_have_value(TEXT_MODEL)
+    field("总结配置组").select_option("")
+    expect(field("总结模型")).to_have_value("translator")
+    with action("save") as event:
+        button("保存更改").click()
+    assert event.value.ok
+    active = {"profile_id": ids["global"], "model": "translator"}
+    assert event.value.request.post_data_json["settings"] == {
+        "summary": active,
+        "image": {**active, "mode": "auto"},
+    }
+
+    def activate(group, model_name):
+        changed = page.request.post(
+            credentials,
+            data={
+                "action": "activate_profile",
+                "id": ids[group],
+                "model": model_name,
+                "version": page.request.get(credentials).json()["version"],
+            },
+        )
+        assert changed.ok
+        page.reload()
+
+    activate("text", TEXT_MODEL)
+    expect(field("总结配置组")).to_have_value("")
+    expect(field("总结模型")).to_have_value(TEXT_MODEL)
+    generate("生成全书总结", summary=True)
+    assert model.received[-1] == ("/text/v1/chat/completions", True)
+    expect(field("总结配置组")).to_have_value("")
+    # Manually pin the very model currently used as default.
+    field("总结模型").click()
+    page.locator(f'.combo-option[data-value="{TEXT_MODEL}"]').click()
+    expect(field("总结配置组")).to_have_value(ids["text"])
+    with action("save") as event:
+        button("保存更改").click()
+    assert event.value.ok
+    activate("art", IMAGE_MODEL)
+    expect(field("总结配置组")).to_have_value(ids["text"])
+    expect(field("总结模型")).to_have_value(TEXT_MODEL)
+    button("封面设计").click()
+    expect(field("生图配置组")).to_have_value("")
+    expect(field("生图模型")).to_have_value(IMAGE_MODEL)
+    result = generate("生成封面")
+    assert model.received[-1] == ("/art/v1/images/edits", True)
+    assert result["settings"]["image"]["model"] == IMAGE_MODEL
+    studio.locator("summary").filter(has_text="在此图上修改").click()
+    expect(field("生图配置组")).to_have_value("")
+    assert not errors, errors
+    print(
+        "PASS summary and image defaults follow the active model, while explicit pins stay put"
     )
 
 

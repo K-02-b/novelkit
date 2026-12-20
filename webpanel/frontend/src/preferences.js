@@ -20,6 +20,8 @@ function bookKeys(work) {
   const add = (name, ...scope) => keys.push(storageKey(name, { scope }))
   for (const name of [
     'chapters.filter',
+    'cover.summaryDefault',
+    'cover.imageDefault',
     'glossary.tab',
     'memory.collection',
     'recall.semantic',

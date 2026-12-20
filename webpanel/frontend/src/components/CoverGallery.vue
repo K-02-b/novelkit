@@ -13,8 +13,9 @@ const props = defineProps({
   busy: Boolean,
   locked: Boolean,
   refreshingId: String,
+  following: Boolean,
 })
-const emit = defineEmits(['select', 'revise', 'design', 'refresh'])
+const emit = defineEmits(['select', 'revise', 'design', 'refresh', 'default'])
 const current = defineModel('current', { type: String, required: true })
 const choice = defineModel('choice', { type: Object, required: true })
 const notes = defineModel('notes', { type: Object, required: true })
@@ -117,6 +118,8 @@ function name(asset) {
         >
         <TaskModel
           v-model="choice"
+          :following="following"
+          @default="emit('default', $event)"
           kind="image"
           :groups="groups"
           :image-count="count"
