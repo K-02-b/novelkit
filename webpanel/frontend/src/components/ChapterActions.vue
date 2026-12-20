@@ -25,7 +25,7 @@ import { running, startJob, job, finished } from '../jobs'
 import { bookRoute, glossaryRows, chapterTitle } from '../book'
 import StyleLink from './StyleLink.vue'
 import TranslationSettings from './TranslationSettings.vue'
-import RefineDialog from './RefineDialog.vue'
+import TranslationDialog from './TranslationDialog.vue'
 import ModelDialog from './ModelDialog.vue'
 import TranslationAction from './TranslationAction.vue'
 import TranslationModelPicker from './TranslationModelPicker.vue'
@@ -45,7 +45,7 @@ const { choices, selectModel } = useTranslationModels(props.work)
 function choose(kind) {
   picker.value.open(kind)
 }
-const refine = ref(null)
+const translation = ref(null)
 const settings = ref(null)
 const autoRefine = ref(false)
 const observe = ref(false)
@@ -143,34 +143,20 @@ async function run(kind) {
       choose(kind)
       return
     }
-    let feedback = ''
-    if (translating && (has_translated || rebuild.value || observe.value)) {
-      if (
-        !confirm(
-          `确定使用 ${target.label} 翻译整章？` +
-            (has_translated ? '将备份并替换现有译文。' : '') +
-            (rebuild.value ? '会重建本章自动生成的术语。' : '') +
-            (observe.value
-              ? '成功后会另发本章中文原文给当前模型提取剧情记忆草稿。模型可按需查阅前文记忆、待审线索和引句，可能产生额外费用。'
-              : ''),
-        )
-      )
-        return
-    } else if (kind === 'refine') {
-      feedback = await refine.value.ask({
-        chapter: num,
-        count: rows.length,
-        model: target.label,
-        ignoreDraft: ignoreDraft.value,
-      })
-      if (feedback === null || !isCurrent() || running.value) return
-    } else if (
-      kind === 'retranslate' &&
-      !confirm(`确定使用 ${target.label} 重译选中的 ${rows.length} 段？将先备份原译文。`)
-    )
-      return
+    const feedback = await translation.value.ask({
+      kind,
+      chapter: num,
+      count: rows.length,
+      model: target.label,
+      overwrite: translating && has_translated,
+      rebuild: translating && rebuild.value,
+      observe: translating && observe.value,
+      autoRefine: translating && autoRefine.value,
+      ignoreDraft: kind === 'refine' && ignoreDraft.value,
+    })
+    if (feedback === null || !isCurrent() || running.value) return
     await settings.value.savePrompt(kind)
-    if (!isCurrent()) return
+    if (!isCurrent() || running.value) return
     const body = {
       profile_version: status.version,
       ...choice,
@@ -366,7 +352,7 @@ async function run(kind) {
       </div>
     </dialog>
     <ModelDialog ref="model" />
-    <RefineDialog ref="refine" />
+    <TranslationDialog ref="translation" />
     <TranslationModelPicker ref="picker" :choices="choices" @select="selectModel" />
 
     <div role="group" aria-label="任务进度" v-if="activeJob && running" class="reader-dock row tight">

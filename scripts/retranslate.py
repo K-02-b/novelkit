@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chapter", type=int, required=True, help="章节号")
     parser.add_argument("--rows", required=True, metavar="SPEC", help="要重译的行号，如 '3,7-9'（1 基）")
     parser.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--feedback-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", default=config.get_model(), help="模型 ID")
     parser.add_argument("--base_url", default=config.get_base_url(), help="API 地址")
     parser.add_argument("--api_key", default=None, help="API Key（默认读 .env）")
@@ -199,11 +200,10 @@ def _run(args: argparse.Namespace) -> int:
     anchor = nkcontext.anchor(work_dir, args.chapter, args.anchor, prev_ctx)
 
     # ---- 客户端：dry-run 不需要，放在 RAG 之前以便提名关键词
+    options, feedback = llm.translation_inputs(args)
     client = None
     if not args.dry_run:
-        options = {}
         try:
-            options = llm.translation_options(args)
             client = llm.create_client(**options)
         except llm.DependencyError as exc:
             ui.error(str(exc))
@@ -239,12 +239,14 @@ def _run(args: argparse.Namespace) -> int:
     system, user = nkprompt.build_partial_messages(
         system_prompt, segments, relevant,
         anchor=anchor, prev_context=prev_ctx, future_context=future_ctx,
-        research=research, style=style, book=chosen.block, neighbors=neighbors, extra_instruction=instruction,
+        research=research, style=style, book=chosen.block, neighbors=neighbors,
+        extra_instruction=nkprompt.task_instruction(instruction, feedback, "重译"),
     )
 
     if args.dry_run:
         ui.info(f"[dry-run] system {len(system)} 字符 / user {len(user)} 字符")
-        print(user[:2000])
+        if not feedback:
+            print(user[:2000])
         return EXIT_OK
 
     # ---- 调用模型 ----
@@ -272,10 +274,10 @@ def _run(args: argparse.Namespace) -> int:
         result = llm.run_with_retry(
             attempt, retries=args.retries, base_delay=args.retry_delay,
             on_retry=lambda n, exc, delay: ui.warn(
-                f"第 {n} 次重试（{delay:.1f}s 后）：{llm.translation_error(exc, options, 120)}"),
+                f"第 {n} 次重试（{delay:.1f}s 后）：{llm.translation_error(exc, options, 120, private=bool(feedback))}"),
         )
     except Exception as exc:  # noqa: BLE001
-        ui.error(f"重译失败: {llm.translation_error(exc, options)}")
+        ui.error(f"重译失败: {llm.translation_error(exc, options, private=bool(feedback))}")
         return EXIT_PARTIAL
 
     # ---- 按编号回填 ----

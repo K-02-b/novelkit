@@ -498,12 +498,19 @@ def _translation_model(body):
         raise RequestError(str(exc)) from exc
 
 
-def _retrieval(body):
+def _translation_options(body):
+    try:
+        feedback = prompt.task_feedback(body.get("feedback", ""))
+    except ValueError as exc:
+        raise RequestError(str(exc)) from exc
     scope = body.get("rag_scope", "all")
     if scope not in ("past", "future", "all"):
         raise RequestError("检索范围应为 past、future 或 all")
-    return {"rag": body.get("rag") is True, "rag_scope": scope, "rag_ask": body.get("rag_ask", True) is True,
-            "semantic": body.get("semantic") is True, "no_memory": body.get("no_memory") is True}
+    return {
+        **_translation_model(body), "feedback": feedback,
+        "rag": body.get("rag") is True, "rag_scope": scope, "rag_ask": body.get("rag_ask", True) is True,
+        "semantic": body.get("semantic") is True, "no_memory": body.get("no_memory") is True,
+    }
 
 
 def _has_translation(work, number):
@@ -547,8 +554,7 @@ def api_translate(handler, match, body, query) -> None:
         work.name, str(numbers[0]) if len(numbers) == 1 else chapter,
         expected_version=versions[numbers[0]] if len(numbers) == 1 else "",
         expected_versions=versions if len(numbers) > 1 else None,
-        **_translation_model(body),
-        **_retrieval(body),
+        **_translation_options(body),
         force=force,
         rebuild_glossary=body.get("rebuild_glossary") is True,
         refine=body.get("auto_refine") is True,
@@ -588,9 +594,8 @@ def api_retranslate(handler, match, body, query) -> None:
         return _error(handler, "没有选中任何段落")
     result = jobs_service.start_retranslate(
         work.name, chapter, rows,
-        **_translation_model(body),
+        **_translation_options(body),
         expected_version=_draft_version(work, chapter, body),
-        **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
     )
     _json_response(handler, result, 200 if result.get("ok") else 409)
@@ -623,16 +628,10 @@ def api_refine(handler, match, body, query) -> None:
         chapter, rows = _selection(body)
     except ValueError as exc:
         return _error(handler, f"章节或段落编号无效：{exc}")
-    try:
-        feedback = prompt.refine_feedback(body.get("feedback", ""))
-    except ValueError as exc:
-        raise RequestError(str(exc)) from exc
     result = jobs_service.start_refine(
         work.name, chapter, rows or None,
-        feedback=feedback,
-        **_translation_model(body),
+        **_translation_options(body),
         expected_version=_draft_version(work, chapter, body),
-        **_retrieval(body),
         allow_term_changes=body.get("allow_term_changes") is True,
         ignore_draft=bool(body.get("ignore_draft")),
     )

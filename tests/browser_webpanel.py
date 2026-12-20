@@ -315,6 +315,8 @@ def run(page, root, base, model):
     model.result = {"translated_content": "A new chapter."}
     model.release.clear()
     button("翻译本章").click()
+    expect(page.get_by_label("本次翻译意见")).to_have_value("")
+    button("开始翻译").click()
     expect_job("进行中")
     assert model.started.wait(12)
     assert model.calls[-1]["model"] == "test-model"
@@ -358,6 +360,9 @@ def run(page, root, base, model):
     button("选择段落").click()
     page.get_by_label("选择第 3 行", exact=True).check()
     button("局部重译").click()
+    expect(page.get_by_label("本次重译意见")).to_have_value("")
+    expect(page.get_by_role("dialog")).to_contain_text("备份")
+    button("开始重译").click()
     expect(page.locator(".en p").last).to_have_text("It opened again.", timeout=16000)
     assert chapter.read_bytes() == b"It swung open.\r\n\r\nThe wind scattered leaves.\r\nIt opened again.\r\n"
     print("PASS refine and retranslate keep unrelated duplicate lines, line endings and unchanged DOM")
@@ -368,6 +373,8 @@ def run(page, root, base, model):
     model.release.clear()
     button("更多操作").click()
     button("重新翻译本章").click()
+    expect(page.get_by_role("dialog")).to_contain_text("备份")
+    button("开始翻译").click()
     expect_job("进行中", keep_open=True)
     assert model.started.wait(12)
     button("停止").click()
@@ -406,6 +413,7 @@ def run(page, root, base, model):
     model.release.clear()
     button("更多操作").click()
     button("重新翻译本章").click()
+    button("开始翻译").click()
     expect_job("进行中")
     assert model.started.wait(12)
     data = page.request.get(base + api + "/text/1").json()

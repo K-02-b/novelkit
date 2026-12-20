@@ -16,7 +16,6 @@ def run(page, root, base, model):
     errors = []
     page.set_default_timeout(8000)
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.on("dialog", lambda dialog: dialog.accept())
 
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
@@ -37,16 +36,16 @@ def run(page, root, base, model):
 
     def submit(action, label, text, expected):
         calls = len(model.calls)
+        start = {"translate": "开始翻译", "retranslate": "开始重译", "refine": "开始精修"}
         with page.expect_response(api + "/" + action) as response:
             button(label).click()
-            if action == "refine":
-                expect(page.get_by_role("dialog")).to_contain_text(
-                    expected or "translator"
-                )
-                button("开始精修").click()
+            expect(page.get_by_role("dialog")).to_contain_text(expected or "translator")
+            assert len(model.calls) == calls
+            button(start[action]).click()
         result = response.value
         assert result.ok, result.text()
         body = result.request.post_data_json
+        assert "feedback" not in body
         assert body["no_memory"] is True
         assert body["profile_version"] == state["version"]
         if expected:

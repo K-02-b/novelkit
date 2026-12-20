@@ -185,9 +185,9 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 
 | 方法 | 路径 | 请求或返回值 |
 | --- | --- | --- |
-| POST | `/api/works/<work>/translate` | `chapter` 为章号或章节表达式。可选 `model`、`rag`、`rebuild_glossary`、`force` 和单章 `version` |
-| POST | `/api/works/<work>/retranslate` | `chapter`、`version` 和非空 `rows`。可选 `model`、`rag`、`allow_term_changes` |
-| POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft` 和可选字符串 `feedback`。省略 `rows` 或传空数组会精修整章。单次意见去掉首尾空白后最多 2000 个字符，随本次每批精修发送，不更新作品提示词 |
+| POST | `/api/works/<work>/translate` | `chapter` 为章号或章节表达式。可选 `feedback`、`model`、`rag`、`rebuild_glossary`、`force` 和单章 `version` |
+| POST | `/api/works/<work>/retranslate` | `chapter`、`version` 和非空 `rows`。可选 `feedback`、`model`、`rag`、`allow_term_changes` |
+| POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft`。省略 `rows` 或传空数组会精修整章 |
 | GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
 | POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
 | GET | `/api/jobs` | `latest` 是最近的任务或 `null`。加 `?recent=1` 同时返回 `recent` 数组，按启动时间从新到旧列出最多 10 条任务，含最新一条。数组只含元数据，展开历史任务时按 ID 获取进度 |
@@ -196,6 +196,8 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 | POST | `/api/jobs/<id>/cancel` | 请求停止任务。等待最终状态再提交下一项 |
 
 `rows` 指对照接口里从 **1** 开始的行号，例如 `[1, 3]` 仅处理第一和第三行。重译已有整章译文需传 `force: true`。多个章节不能共用一个 `version`，服务会在排队时分别记录版本，在生成前复核。整章翻译可传 `auto_refine: true` 开启自动审校，默认关闭。
+
+三个接口都接受可选字符串 `feedback`。统一换行、去除首尾空白后最多 2000 个字符，留空等同于省略。意见仅对本次请求指定的章节或选段生效，不更新作品补充提示词。整章翻译的自动审校、修订和分批精修都会收到对应任务的意见。关键词提名和译后剧情提取不会收到意见。
 
 三种任务均可传 `no_memory: true` 暂停本书记忆，或在开启 `rag` 的同时传 `semantic: true` 补查向量索引。索引缺失或不可用时保留普通检索。
 

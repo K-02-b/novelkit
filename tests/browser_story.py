@@ -147,6 +147,7 @@ def run(page, root, base, model):
     model.result = {"translated_content": ["Lin Zhou helped Ajiu stow the rope."]}
     with page.expect_response(api + "/translate") as response:
         button("翻译本章").click()
+        button("开始翻译").click()
     state = wait_for_job(page, base, response.value.json()["job"])
     assert state["state"] == "done", state
     assert len(model.calls) == 2

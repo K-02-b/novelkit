@@ -107,22 +107,25 @@ class RunStats:
 class Translator:
     def __init__(self, args: argparse.Namespace):
         self.args = args
-        self.client_options = llm.translation_options(args)
+        self.client_options, feedback = llm.translation_inputs(args)
+        self.private = bool(feedback)
         self.work_dir = config.resolve_work_dir(args.dir)
 
         if not self.work_dir.is_dir():
             raise SystemExit(f"工作目录不存在: {self.work_dir}")
 
-        # 日志
-        log_file = ui.build_log_path(args.log_dir) if args.debug == "log" else None
-        self.debug = ui.DebugLog(args.debug, log_file)
+        # Debug dumps include full prompts, provider responses and reasoning.
+        debug = None if self.private else args.debug
+        log_file = ui.build_log_path(args.log_dir) if debug == "log" else None
+        self.debug = ui.DebugLog(debug, log_file)
         self.log_file = log_file
 
         # 提示词
         self.system_prompt = self._load_system_prompt()
 
-        # 使用者临时补充要求（<user_supplement>），来自 --instruction / --instruction-file
+        # The draft, automatic review and any targeted revisions share one preference.
         self.instruction_text = _load_instruction(args)
+        self.task_instruction = nkprompt.task_instruction(self.instruction_text, feedback, "翻译")
 
         # 作品级优先，其次是全局和此前章节。
         self.store = nkglossary.GlossaryStore(
@@ -195,7 +198,7 @@ class Translator:
             prompt, content, relevant_glossary,
             anchor=anchor, prev_context=prev_context, future_context=future_context,
             draft=draft, feedback=feedback, research=research,
-            extra_instruction=self.instruction_text, style=style, book=book,
+            extra_instruction=self.task_instruction, style=style, book=book,
         )
 
     # ------------------------------------------------------------ 请求参数降级
@@ -341,16 +344,22 @@ class Translator:
             return text, text, reasoning, False
 
         def on_retry(attempt_no: int, exc: BaseException, delay: float) -> None:
-            short = llm.translation_error(exc, self.client_options, 120)
+            short = llm.translation_error(exc, self.client_options, 120, private=self.private)
             ui.warn(f"第 {attempt_no} 次重试（{delay:.1f}s 后）：{short}")
             self.debug.write(f"[重试] attempt={attempt_no} delay={delay:.2f}s error={short}")
 
-        payload, text, reasoning, salvaged = llm.run_with_retry(
-            attempt,
-            retries=self.args.retries,
-            base_delay=self.args.retry_delay,
-            on_retry=on_retry,
-        )
+        try:
+            payload, text, reasoning, salvaged = llm.run_with_retry(
+                attempt,
+                retries=self.args.retries,
+                base_delay=self.args.retry_delay,
+                on_retry=on_retry,
+            )
+        except Exception as exc:
+            if not self.private:
+                raise
+            # Suppress provider echoes at the request boundary, preserving local errors.
+            raise RuntimeError(llm.translation_error(exc, self.client_options, private=True)) from None
         if salvaged:
             ui.warn("模型未返回 JSON，已提取纯文本供检查，不会覆盖已有译文")
         return payload, text, reasoning, salvaged
@@ -588,7 +597,7 @@ class Translator:
             anchor=anchor, prev_context=previous, future_context=future, research=research,
             style=style, book=book, neighbors=nearby,
             draft="\n".join(f"[{i}] {en[i - 1]}" for i in rows),
-            feedback=feedback, extra_instruction=self.instruction_text,
+            feedback=feedback, extra_instruction=self.task_instruction,
         )
         revised, raw, reasoning, _ = self._invoke(
             self.args.model, system, user, want_json=True, usage=usage,
@@ -739,7 +748,7 @@ class Translator:
             "passages": [{"row": i, "source": z, "draft": e} for i, (z, e) in enumerate(zip(zh, en), 1)],
             "glossary": relevant, "book_memory": book,
             "book_instructions": nkprompt.read_work_prompt(self.work_dir),
-            "supplement": self.instruction_text, "style": style, "baseline": anchor,
+            "supplement": self.task_instruction, "style": style, "baseline": anchor,
             "previous": previous, "future": future, "term_evidence": research, "proposed_terms": proposed,
         }, ensure_ascii=False)
         text, _, _, _ = self._invoke(model, system, user, want_json=False, usage=usage)
@@ -829,6 +838,8 @@ class Translator:
             print(f"  RAG 检索块    : {len(research)} 字符, "
                   f"{research.count('<term ')} 个候选词")
             print(c(research[:1500] + ("\n...[截断]" if len(research) > 1500 else ""), Color.BLUE))
+        if self.private:
+            return
         print(f"  {'-' * 46}")
         preview = user if len(user) <= 1200 else user[:1200] + "\n...[截断]"
         print(c(preview, Color.GREY))
@@ -836,6 +847,8 @@ class Translator:
         self.debug.write(f"[dry-run] 第 {target_num} 章 System:\n{system}\n\nUser:\n{user}")
 
     def _log_response(self, target_num, text, reasoning) -> None:
+        if self.private:
+            return
         if self.args.output and reasoning and reasoning.strip():
             print(f"\n{c('+--- [ AI THINKING ] ---+', Color.BOLD + Color.BLUE)}")
             print(c(reasoning.strip(), Color.BLUE))
@@ -1047,6 +1060,7 @@ def build_parser() -> argparse.ArgumentParser:
     base_group.add_argument("--dir", required=True, metavar="PATH",
                             help="作品目录（相对路径优先在 works/ 工作区里查找）")
     base_group.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
+    base_group.add_argument("--feedback-stdin", action="store_true", help=argparse.SUPPRESS)
     base_group.add_argument("--model", default=config.get_model(),
                             help=f"指定的模型 ID（默认取 .env 的 API_MODEL，否则 {config.DEFAULT_MODEL}）")
     base_group.add_argument("--model_back", type=str, default=None, help="指定回译使用的模型，不提供则默认使用翻译模型")
