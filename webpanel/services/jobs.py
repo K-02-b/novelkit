@@ -65,7 +65,8 @@ def start(kind: str, argv: List[str], *, label: str = "",
           work: str = "", chapter: Optional[int] = None,
           after_success: Optional[List[str]] = None,
           expected_versions: Optional[Dict[int, str]] = None,
-          private_input: Optional[bytes] = None) -> Dict[str, Any]:
+          private_input: Optional[bytes] = None,
+          follow_input: Optional[bytes] = None) -> Dict[str, Any]:
     """启动一个后台任务。若已有任务在跑则拒绝（返回 ok=False）。"""
     with _LOCK:
         running = active_job()
@@ -141,7 +142,7 @@ def start(kind: str, argv: List[str], *, label: str = "",
                 _JOBS[oldest] = stale
                 break
 
-        threading.Thread(target=_wait, args=(job_id, private_input), daemon=True).start()
+        threading.Thread(target=_wait, args=(job_id, private_input, follow_input), daemon=True).start()
         return {"ok": True, "job": public(job)}
 
 
@@ -153,7 +154,7 @@ def _finish(process, private_input):
     return process.returncode
 
 
-def _wait(job_id: str, private_input: Optional[bytes] = None) -> None:
+def _wait(job_id: str, private_input: Optional[bytes] = None, follow_input: Optional[bytes] = None) -> None:
     job = _JOBS.get(job_id)
     if job is None:
         return
@@ -169,7 +170,6 @@ def _wait(job_id: str, private_input: Optional[bytes] = None) -> None:
                     handle.write("\n[面板] 翻译已保存，开始提取剧情记忆草稿\n")
                     # Keep follow-up arguments on one private line, even for multiline values.
                     handle.write("[面板] 命令: " + json.dumps(job["_after_success"]) + "\n")
-                    follow_input = private_input if "--profile-stdin" in job["_after_success"] else None
                     process = _launch(job["_after_success"], handle, pipe=follow_input is not None)
                     job.update(_process=process, pid=process.pid)
                 else:
@@ -351,12 +351,12 @@ def _translation_input(argv, model, profile, *, feedback=""):
 def start_translate(work: str, chapter: str, *, model: str = "", profile=None, rag: bool = False,
                     rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
                     force: bool = False, rebuild_glossary: bool = False, refine: bool = False,
-                    observe: bool = False,
+                    observe: bool = False, feedback: str = "",
                     expected_version: str = "",
                     expected_versions: Optional[Dict[int, str]] = None) -> Dict[str, Any]:
     """翻译指定章节。命令与手工运行 scripts/translate.py 完全一致，便于对照排查。"""
     argv = [sys.executable, str(_SCRIPTS_DIR / "translate.py"), "--dir", work, "--chapter", chapter]
-    private_input = _translation_input(argv, model, profile)
+    private_input = _translation_input(argv, model, profile, feedback=feedback)
     argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
     if no_memory:
         argv.append("--no-memory")
@@ -370,31 +370,31 @@ def start_translate(work: str, chapter: str, *, model: str = "", profile=None, r
     if expected_version:
         argv += ["--expected-version", expected_version]
     label = f"翻译 {work} 第 {chapter} 章" + ("（RAG）" if rag else "")
-    after_success = None
+    after_success = follow_input = None
     if observe is True:
         # Freeze the confirmed original text, never a subsequent rewrite.
         task = observer.plan(config.workspace_root() / work, chapters=text.parse_chapters(chapter),
                              selection=profile["selection"] if profile is not None else None)
         if task.pending:
             after_success = observer_command(task, chapters=chapter)
-            if profile is not None:
-                after_success.append("--profile-stdin")
+            # The observer shares the frozen profile, never the translation note.
+            follow_input = _translation_input(after_success, "", profile)
             label += " · 译后提取剧情记忆"
     return start("translate", argv, work=work, after_success=after_success,
-                 expected_versions=expected_versions, private_input=private_input,
+                 expected_versions=expected_versions, private_input=private_input, follow_input=follow_input,
                  chapter=int(chapter) if str(chapter).isdecimal() else None, label=label)
 
 
 def start_retranslate(work: str, chapter: int, rows: List[int], *,
                       model: str = "", profile=None, rag: bool = False,
                       rag_scope: str = "all", rag_ask: bool = True, semantic: bool = False, no_memory: bool = False,
-                      allow_term_changes: bool = False,
+                      allow_term_changes: bool = False, feedback: str = "",
                       expected_version: str = "") -> Dict[str, Any]:
     """局部重译：只重译指定段落（行号来自面板的对齐结果）。"""
     spec = ",".join(str(r) for r in rows)
     argv = [sys.executable, str(_SCRIPTS_DIR / "retranslate.py"),
             "--dir", work, "--chapter", str(chapter), "--rows", spec]
-    private_input = _translation_input(argv, model, profile)
+    private_input = _translation_input(argv, model, profile, feedback=feedback)
     argv += _retrieval_args(rag, rag_scope, rag_ask, semantic)
     if no_memory:
         argv.append("--no-memory")

@@ -252,16 +252,28 @@ def build_partial_messages(
     return system, user + "\n\n" + instruction
 
 
-def refine_feedback(value: str) -> str:
+def task_feedback(value: str) -> str:
     """Normalize a one-off editing request without touching the stored supplement."""
     if not isinstance(value, str):
-        raise ValueError("精修意见必须是文本")
+        raise ValueError("本次意见必须是文本")
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value):
-        raise ValueError("精修意见包含无效字符")
+        raise ValueError("本次意见包含无效字符")
     value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(value) > 2000:
-        raise ValueError("精修意见最多 2000 个字符")
+        raise ValueError("本次意见最多 2000 个字符")
     return value
+
+
+def task_instruction(saved: str, feedback: str, action: str) -> str:
+    """Keep job preferences separate from both saved preferences and model review notes."""
+    if not feedback:
+        return saved
+    prefix = f"【作品{action}要求】\n{saved.strip()}\n\n" if saved.strip() else ""
+    return (
+        f"{prefix}【本次{action}意见】\n{feedback}\n\n"
+        "仅对本次任务的相关段落应用以上意见。如与作品偏好不同，本次意见优先。"
+        "仍须遵守原文事实、既定术语、行号和输出格式。不要将意见本身写进译文、术语或批注。"
+    )
 
 
 def build_refine_messages(
@@ -324,14 +336,7 @@ def build_refine_messages(
             "- 若某段现译已经足够好，可以原样保留，但仍要说明「无需修改」的理由。"
         )
 
-    if feedback:
-        saved = f"【作品精修要求】\n{extra_instruction.strip()}\n\n" if extra_instruction.strip() else ""
-        extra_instruction = f"{saved}【本次精修意见】\n{feedback}"
-        instruction += (
-            "\n请按本次精修意见调整相关行，若与作品精修偏好不同，本次意见优先。"
-            "仍须遵守原文事实、既定术语、行号和输出格式。不要将意见本身写进译文或批注。"
-        )
-
+    extra_instruction = task_instruction(extra_instruction, feedback, "精修")
     system, user = build_messages(
         system_prompt, content, relevant_glossary,
         anchor=anchor, prev_context=prev_context, future_context=future_context,

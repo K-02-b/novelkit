@@ -96,40 +96,49 @@ class TranslationModels(unittest.TestCase):
             packet = json.loads(start.call_args.kwargs["private_input"])
             self.assertEqual(packet["selection"]["model"], config.DEFAULT_MODEL)
 
-    def test_refine_feedback_is_validated_and_sent_only_on_the_private_pipe(self):
+    def test_feedback_is_validated_and_sent_only_on_the_private_pipe(self):
         (self.work / "1_translated.txt").write_text("Moonlight.", encoding="utf-8")
-        with patch.object(jobs, "start", return_value={"ok": True}) as start:
-            for invalid in (
-                None,
-                False,
-                [],
-                {},
-                42,
-                "长" * 2001,
-                "x\x00",
-                "\x0b",
-                "\x7f",
-                "\ud800",
+        for action, fields in (
+            (server.api_translate, {"force": True}),
+            (server.api_retranslate, {"rows": [1]}),
+            (server.api_refine, {}),
+        ):
+            with (
+                self.subTest(action=action.__name__),
+                patch.object(jobs, "start", return_value={"ok": True}) as start,
             ):
-                with (
-                    self.subTest(value=repr(invalid)[:20]),
-                    self.assertRaises(server.RequestError),
+                for invalid in (
+                    None,
+                    False,
+                    [],
+                    {},
+                    42,
+                    "长" * 2001,
+                    "x\x00",
+                    "\x0b",
+                    "\x7f",
+                    "\ud800",
                 ):
-                    self.request(server.api_refine, feedback=invalid)
-            start.assert_not_called()
-            self.request(server.api_refine, feedback=" \t\r\n")
-            self.assertIsNone(start.call_args.kwargs["private_input"])
-            self.assertNotIn("--feedback-stdin", start.call_args.args[1])
-            note = "长" * 2000
-            self.request(server.api_refine, feedback=f" {note} ", model="manual")
-            argv = start.call_args.args[1]
-            self.assertIn("--feedback-stdin", argv)
-            self.assertNotIn("--profile-stdin", argv)
-            self.assertIn("manual", argv)
-            self.assertNotIn(note, str(argv))
-            self.assertEqual(
-                json.loads(start.call_args.kwargs["private_input"]), {"feedback": note}
-            )
+                    with (
+                        self.subTest(value=repr(invalid)[:20]),
+                        self.assertRaises(server.RequestError),
+                    ):
+                        self.request(action, feedback=invalid, **fields)
+                start.assert_not_called()
+                self.request(action, feedback=" \t\r\n", **fields)
+                self.assertIsNone(start.call_args.kwargs["private_input"])
+                self.assertNotIn("--feedback-stdin", start.call_args.args[1])
+                note = "长" * 2000
+                self.request(action, feedback=f" {note} ", model="manual", **fields)
+                argv = start.call_args.args[1]
+                self.assertIn("--feedback-stdin", argv)
+                self.assertNotIn("--profile-stdin", argv)
+                self.assertIn("manual", argv)
+                self.assertNotIn(note, str(argv))
+                self.assertEqual(
+                    json.loads(start.call_args.kwargs["private_input"]),
+                    {"feedback": note},
+                )
 
     def test_whole_chapter_feedback_reaches_each_batch_without_a_profile(self):
         from test_novelkit import FakeClient, FakeResponse
@@ -233,15 +242,107 @@ class TranslationModels(unittest.TestCase):
                 handler._send(401, error_body(f"Rejected note {note}"))
 
             with patch.object(Handler, "do_POST", reject):
-                self.wait(
-                    self.request(server.api_refine, rows=[2], feedback=note, **choice),
-                    expected="failed",
-                )
-            self.assertIn("401", jobs.latest()["log"])
+                for action, fields in (
+                    (server.api_translate, {"force": True}),
+                    (server.api_retranslate, {"rows": [2]}),
+                    (server.api_refine, {"rows": [2]}),
+                ):
+                    with self.subTest(action=action.__name__):
+                        self.wait(
+                            self.request(action, feedback=note, **fields, **choice),
+                            expected="failed",
+                        )
+                        self.assertIn("401", jobs.latest()["log"])
             self.assertNotIn(note, str(jobs._JOBS))
             for path in self.root.rglob("*"):
                 if path.is_file():
                     self.assertNotIn(note.encode(), path.read_bytes(), str(path))
+
+    @unittest.skipUnless(importlib.util.find_spec("openai"), "requires OpenAI client")
+    def test_translation_feedback_follows_review_and_revision_but_not_other_tasks(self):
+        from test_local_api import start_server
+
+        mock, state, url = start_server(
+            "ok",
+            reply=json.dumps(
+                {
+                    "terms": [],
+                    "translated_content": ["Moonlight."],
+                    "decision": "revise",
+                    "rows": [1],
+                    "feedback": "补回比喻",
+                    "translations": [
+                        {"row": 1, "text": "Moonlight flowed like water."}
+                    ],
+                    "facts": [],
+                }
+            ),
+        )
+        self.addCleanup(mock.server_close)
+        self.addCleanup(mock.shutdown)
+        os.environ["API_BASE_URL"] = url
+        choice = self.save(api_key="private-key", base_url=url)
+        snippets = server.snippets_service
+        permanent = self.root / "prompt_snippets.json"
+        with (
+            patch.object(snippets, "SNIPPETS_PATH", permanent),
+            patch.object(snippets, "_PROJECT_ROOT", self.root),
+        ):
+            snippets.save(self.work.name, "translate", "整章常用要求")
+            snippets.save(self.work.name, "retranslate", "选段常用要求")
+            before = permanent.read_bytes()
+            self.wait(
+                self.request(
+                    server.api_translate,
+                    profile_version=choice["profile_version"],
+                    feedback="  强调月光\r\n保留 <比喻>  ",
+                    rag=True,
+                    auto_refine=True,
+                    observe=True,
+                )
+            )
+            self.assertEqual(len(state.bodies), 5)
+            rag, draft, review, revision, observe = state.bodies
+            self.assertNotIn("强调月光", str([rag, observe]))
+            for body in (draft, review, revision):
+                self.assertEqual(body["model"], "active-model")
+                system, user = body["messages"]
+                self.assertNotIn("强调月光", system["content"])
+                self.assertEqual(user["content"].count("强调月光"), 1)
+                self.assertIn("整章常用要求", user["content"])
+            for body in (draft, revision):
+                self.assertIn(
+                    "【本次翻译意见】\n强调月光\n保留 &lt;比喻&gt;",
+                    body["messages"][-1]["content"],
+                )
+            self.assertIn("补回比喻", revision["messages"][-1]["content"])
+
+            self.wait(
+                self.request(
+                    server.api_retranslate,
+                    rows=[1],
+                    rag=True,
+                    feedback="突出水流 <意象>",
+                    **choice,
+                )
+            )
+            self.assertEqual(len(state.bodies), 7)
+            self.assertNotIn("突出水流", str(state.bodies[-2]))
+            self.assertEqual(state.bodies[-1]["model"], "chosen")
+            system, user = state.bodies[-1]["messages"]
+            self.assertNotIn("突出水流", system["content"])
+            self.assertEqual(user["content"].count("突出水流"), 1)
+            self.assertIn("【本次重译意见】\n突出水流 &lt;意象&gt;", user["content"])
+            self.assertIn("选段常用要求", user["content"])
+            self.assertNotIn("整章常用要求", user["content"])
+
+            self.wait(self.request(server.api_retranslate, rows=[1], **choice))
+            self.wait(self.request(server.api_translate, force=True, **choice))
+            self.assertIn("选段常用要求", str(state.bodies[-2]))
+            self.assertIn("整章常用要求", str(state.bodies[-1]))
+            self.assertNotIn("强调月光", str(state.bodies[5:]))
+            self.assertNotIn("突出水流", str(state.bodies[7:]))
+            self.assertEqual(permanent.read_bytes(), before)
 
     def test_invalid_or_stale_never_falls_back(self):
         choice = self.save(
@@ -288,12 +389,17 @@ class TranslationModels(unittest.TestCase):
         for protocol in ("codex", "agy"):
             choice = self.save(protocol=protocol)
             with patch.object(jobs, "start", return_value={"ok": True}) as start:
-                self.request(server.api_translate, observe=True, **choice)
+                self.request(
+                    server.api_translate, observe=True, feedback="请保留比喻", **choice
+                )
             kwargs = start.call_args.kwargs
             self.assertIn("--profile-stdin", kwargs["after_success"])
-            packet = json.loads(kwargs["private_input"])
+            self.assertNotIn("--feedback-stdin", kwargs["after_success"])
+            profile = {"selection": choice, "client": {"protocol": protocol}}
+            self.assertEqual(json.loads(kwargs["follow_input"]), profile)
             self.assertEqual(
-                packet, {"selection": choice, "client": {"protocol": protocol}}
+                json.loads(kwargs["private_input"]),
+                {**profile, "feedback": "请保留比喻"},
             )
             args = translate.build_parser().parse_args(
                 ["--dir", self.work.name, "--profile-stdin"]

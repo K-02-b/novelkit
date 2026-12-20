@@ -11,8 +11,8 @@ defineEmits(['run', 'choose'])
     <button
       :class="{ primary }"
       :disabled="disabled"
-      :aria-haspopup="kind === 'refine' ? 'dialog' : undefined"
-      :title="kind === 'refine' ? '可在开始前填写本次精修意见' : undefined"
+      aria-haspopup="dialog"
+      title="可在开始前填写仅本次生效的意见"
       @click="$emit('run', kind)"
     >
       <slot />

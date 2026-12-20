@@ -72,7 +72,7 @@ On Windows, replace `python3` with `py -3`. If you use a custom workspace, copy 
 | Bring your own book | Choose **导入中文 EPUB** and check the reading order, optional introduction, and starting number. To append a volume, choose the suggested next number. For plain text, follow the sample folder layout. |
 | Connect a model | Open **设置 → 模型 API**. Save the base URL, model ID, and API key. **验证连接** requests the model list. NovelKit uses OpenAI-compatible Chat Completions and defaults to DeepSeek. |
 | Set terminology | Select a phrase in the Chinese text and click **指定术语**. Choose **固定术语** for one consistent rendering or **语境术语** to record different meanings. A book-specific entry takes precedence over a global entry, followed by the earliest chapter that established that sense. |
-| Draft | Open an untranslated chapter and click **翻译本章**. Under **翻译选项**, you can adjust retrieval and add instructions. |
+| Draft | Open an untranslated chapter, click **翻译本章**, check the model and click **开始翻译**. Adjust retrieval and recurring instructions under **翻译选项**. |
 | Revise | Click one or more row numbers. The bottom bar offers **局部重译** for a fresh translation, **精修** for edits with reasons, or **手改译文** to edit one aligned row yourself. Use **对比原译** to review changes. |
 
 Glossary updates guide future requests. They leave existing prose untouched. **跨章检索 RAG** retrieves relevant passages from other chapters. It looks both backward and forward by default. Choose **只查前文** to limit retrieval to earlier chapters. Uncheck **模型提名关键词** to skip the extra model request per batch.
@@ -91,7 +91,7 @@ Sign in to the [same HTTPS panel](deploy/cloud.md#在手机和电脑上管理配
 
 ## Long-form continuity
 
-The chapter toolbar stays visible while you read. Click row numbers and choose **精修选中** in the bottom bar, or use **精修整章** for a whole chapter. The optional **本次精修意见** field applies only to this request. Keep recurring instructions under **翻译选项 → 补充提示词 → 精修**.
+The chapter toolbar stays visible while you read. Translate or refine a chapter, or click row numbers and choose **局部重译** or **精修选中** in the bottom bar. Each action opens a dialog with an optional note for that job. Cancelling clears the note and keeps the selected rows. Save recurring instructions for each action under **翻译选项 → 补充提示词**.
 
 Select **默认** in a task's profile or model list to follow the active global profile and model. Analysis, planning, review and cover tasks remember their choices separately.
 

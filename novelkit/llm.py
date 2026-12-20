@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-from . import config
+from . import config, prompt
 
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 
@@ -431,6 +431,19 @@ def _import_openai():
     return openai
 
 
+def translation_inputs(args):
+    """Read the optional one-job note and client profile from the same private pipe."""
+    packet = None
+    feedback = ""
+    if getattr(args, "feedback_stdin", False):
+        try:
+            packet = json.load(sys.stdin.buffer)
+            feedback = prompt.task_feedback(packet["feedback"])
+        except (ValueError, KeyError, TypeError):
+            raise ValueError("本次意见读取失败，请重新提交") from None
+    return translation_options(args, packet=packet), feedback
+
+
 def translation_options(args, *, packet=None):
     """Resolve one frozen client and model for all stages of a translation."""
     if not getattr(args, "profile_stdin", False):
@@ -455,8 +468,15 @@ def translation_options(args, *, packet=None):
     return {**options, "timeout": args.timeout}
 
 
-def translation_error(exc, options, limit=200):
-    """Providers may echo a rejected API key. Redact before truncating for logs."""
+def translation_error(exc, options, limit=200, *, private=False):
+    """Providers can echo API keys or arbitrary fragments of a one-job note."""
+    if private:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return f"模型请求失败（HTTP {status}）"
+        if isinstance(exc, ResponseParseError):
+            return "模型回复未通过格式或内容校验"
+        return f"模型请求失败（{type(exc).__name__}）"
     message = str(exc)
     key = options.get("api_key")
     if key:
