@@ -152,11 +152,13 @@ async function analyze() {
       <TaskModel
         kind="analysis"
         :model-value="analysis.choice"
+        :following="analysis.following"
         :groups="groups"
         :disabled="locked"
         :refreshing-id="refreshing"
         @refresh="refreshModels"
         @update:model-value="analysis.select"
+        @default="analysis.select(null)"
       />
       <small v-if="analysis.group">仅用于本书，不影响翻译和封面模型。</small>
       <ReviewOptions

@@ -242,7 +242,8 @@ def run(page, root, base, model):
     print("PASS editable open attributes, evidence review and unchanged legacy files")
 
     ui.button("逐章分析").click()
-    expect(ui.field("分析配置组")).to_have_value(ui.groups["global"])
+    expect(ui.field("分析配置组")).to_have_value("")
+    expect(ui.field("分析模型")).to_have_value("default-global")
     ui.button("任务通知").click()
     page.get_by_role("link", name="查看翻译规划").click()
     expect(ui.field("人物分析模型")).to_have_value(TEXT_MODEL)

@@ -39,6 +39,11 @@ def run(page, root, base, model):
         calls = len(model.calls)
         with page.expect_response(api + "/" + action) as response:
             button(label).click()
+            if action == "refine":
+                expect(page.get_by_role("dialog")).to_contain_text(
+                    expected or "translator"
+                )
+                button("开始精修").click()
         result = response.value
         assert result.ok, result.text()
         body = result.request.post_data_json

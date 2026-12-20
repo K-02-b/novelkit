@@ -118,9 +118,11 @@ async function start() {
       :groups="groups"
       :kind="kind"
       :model-value="task.choice"
+      :following="task.following"
       :disabled="blocked"
       :refreshing-id="refreshing"
       @update:model-value="task.select"
+      @default="task.select(null)"
       @refresh="refreshModels"
     />
     <div v-if="groups.length" class="stack tight">

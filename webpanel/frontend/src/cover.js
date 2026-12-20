@@ -26,3 +26,19 @@ export function inputCount(references, source) {
   if (source) ids.add(source.id)
   return ids.size
 }
+
+// A cover stores resolved models with the manuscript. In this browser keep
+// following the default only while the saved selection still matches it.
+// A distinct choice saved by another client always takes precedence.
+export function coverModelKey(choice) {
+  return choice?.profile_id && choice.model
+    ? JSON.stringify([choice.profile_id, choice.model, choice.mode ?? ''])
+    : ''
+}
+
+export function followsCoverDefault(saved, marker, kind, suggested, current) {
+  if (saved?.profile_id) return !!marker && marker === coverModelKey(saved)
+  // Keep the existing image recommendation on a new book when it differs
+  // from the active text model.
+  return kind === 'summary' || coverModelKey(suggested) === coverModelKey(current)
+}

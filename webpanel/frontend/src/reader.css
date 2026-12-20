@@ -128,12 +128,20 @@ button.next-pending {
 .reader-tools .search-toggle {
   display: none;
 }
-.reader-tools {
+.reader-toolbar {
   position: sticky;
   top: 0;
   z-index: 10;
   background: var(--bg);
-  padding: 12px 0 14px;
+  padding-top: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.reader-toolbar .actions {
+  padding-block: 8px;
+  margin: 0;
+}
+.reader-tools {
+  padding: 8px 0;
   gap: 10px;
 }
 .reader-tools button.icon {
@@ -242,7 +250,7 @@ button.next-pending {
 }
 .parallel {
   border-top: 1px solid var(--line);
-  scroll-margin: 96px 0 148px;
+  scroll-margin: var(--reader-inset, 140px) 0 148px;
 }
 .parallel.picked {
   background: color-mix(in srgb, var(--active) 62%, transparent);
@@ -406,7 +414,7 @@ mark {
   background: #ffe499;
   color: #392c16;
   border-radius: 3px;
-  scroll-margin-top: 160px;
+  scroll-margin-top: var(--reader-inset, 160px);
 }
 mark.current {
   background: #ffab6a;
@@ -483,6 +491,23 @@ mark.current {
     border-left: 0;
   }
 }
+/* Keep the toolbar on two lines at tablet widths, including when the
+   navigation sidebar becomes visible. Preserve the action labels. */
+@media (min-width: 721px) and (max-width: 1279px) {
+  .action-options .option-hint,
+  .action-options .style-link span {
+    display: none;
+  }
+  .action-options .small {
+    padding-inline: 6px;
+  }
+  .action-main .model-trigger {
+    max-width: 108px;
+  }
+  .reader-tools .searchbar {
+    flex-basis: 185px;
+  }
+}
 @media (max-width: 720px) {
   main.reading {
     padding: 14px 12px 110px;
@@ -506,8 +531,14 @@ mark.current {
     flex: 1;
     min-width: max-content;
   }
-  .actions {
-    padding: 10px;
+  .reader-toolbar {
+    padding-top: 3px;
+  }
+  .reader-toolbar .actions {
+    padding: 5px 8px;
+  }
+  .action-line {
+    gap: 4px;
   }
   .action-main {
     width: 100%;
@@ -531,7 +562,7 @@ mark.current {
     width: 100%;
     justify-content: space-between;
     border-top: 1px solid var(--line);
-    padding-top: 6px;
+    padding-top: 3px;
     gap: 3px;
   }
   .action-options .small {
@@ -542,8 +573,8 @@ mark.current {
     display: none;
   }
   .reader-tools {
-    padding: 6px 0 10px;
-    gap: 8px;
+    padding: 4px 0;
+    gap: 6px;
   }
   .reader-tools .searchbar:not(.expanded),
   .tool-label span {
@@ -668,6 +699,21 @@ mark.current {
   }
   .chapter-info {
     margin-inline-start: auto;
+  }
+}
+@media (max-height: 500px) {
+  .reader-toolbar {
+    padding-top: 0;
+  }
+  .reader-toolbar .actions {
+    padding-block: 3px;
+  }
+  .reader-tools {
+    padding-block: 3px;
+  }
+  .reader-dock {
+    bottom: max(4px, env(safe-area-inset-bottom));
+    padding-block: 4px;
   }
 }
 @media (max-width: 520px) {

@@ -32,11 +32,13 @@ const planPolicies = {
       <TaskModel
         :kind="kind"
         :model-value="review.choice"
+        :following="review.following"
         :groups="groups"
         :disabled="disabled"
         :refreshing-id="refreshing"
         @refresh="$emit('refresh', $event)"
         @update:model-value="review.select"
+        @default="review.select(null)"
       />
     </template>
   </div>

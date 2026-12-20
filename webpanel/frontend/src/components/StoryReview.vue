@@ -182,11 +182,13 @@ function undo(batch) {
             v-if="organize"
             kind="organize"
             :model-value="review.choice"
+            :following="review.following"
             :groups="groups"
             :disabled="blocked"
             :refreshing-id="refreshing"
             @refresh="refreshModels"
             @update:model-value="review.select"
+            @default="review.select(null)"
           />
           <ReviewOptions
             v-else

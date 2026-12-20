@@ -2,9 +2,26 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ArrowRight, WandSparkles } from '@lucide/vue'
-import { fileData, notify, post, refreshWorks, request, useLoader, workPath } from '../api'
-import { taskGroups, initialChoice, modelStatus, usageNotice } from '../taskModels'
-import { inputCount, summaryConsent, summaryProgress, summaryRetries, summaryTransfer } from '../cover'
+import {
+  fileData,
+  notify,
+  post,
+  refreshWorks,
+  request,
+  useLoader,
+  usePreference,
+  workPath,
+} from '../api'
+import { taskGroups, defaultChoice, initialChoice, modelStatus, usageNotice } from '../taskModels'
+import {
+  coverModelKey,
+  followsCoverDefault,
+  inputCount,
+  summaryConsent,
+  summaryProgress,
+  summaryRetries,
+  summaryTransfer,
+} from '../cover'
 import { protocolInfo, refreshNotice } from '../profiles'
 import { finished, job, running, startJob } from '../jobs'
 import CoverArt from '../components/CoverArt.vue'
@@ -25,6 +42,13 @@ const endpoint = computed(() => workPath(props.work, '/cover'))
 const record = shallowRef(null)
 const credentials = shallowRef(null)
 const groups = computed(() => (credentials.value ? taskGroups(credentials.value) : []))
+const roles = ['summary', 'image']
+const defaultMarkers = Object.fromEntries(
+  roles.map((kind) => [
+    kind,
+    usePreference('cover.' + kind + 'Default', '', { scope: () => props.work }),
+  ]),
+)
 const form = ref(null)
 const baseline = ref('')
 const current = ref('')
@@ -100,14 +124,17 @@ onBeforeRouteUpdate(canLeave)
 function apply(data) {
   record.value = data
   const settings = {}
-  for (const kind of ['summary', 'image'])
-    settings[kind] = initialChoice(
-      groups.value,
-      credentials.value.active_id,
-      data.settings?.[kind],
-      kind,
-    )
-  form.value = { settings, summary: data.summary || '', brief: data.brief || '' }
+  const following = {}
+  for (const kind of roles) {
+    const saved = data.settings?.[kind]
+    const suggested = initialChoice(groups.value, credentials.value.active_id, saved, kind)
+    const active = defaultChoice(groups.value, kind)
+    const marker = defaultMarkers[kind]
+    following[kind] = followsCoverDefault(saved, marker.value, kind, suggested, active)
+    if (marker.value && marker.value !== coverModelKey(saved)) marker.value = ''
+    settings[kind] = following[kind] ? active : suggested
+  }
+  form.value = { settings, following, summary: data.summary || '', brief: data.brief || '' }
   baseline.value = JSON.stringify(form.value)
   conflict.value = ''
   if (!candidates.value.some((asset) => asset.id === current.value))
@@ -165,6 +192,19 @@ watch(finished, (meta) => {
   submitted = false
 })
 
+function selectModel(kind, choice, following = false) {
+  form.value.settings[kind] = choice
+  form.value.following[kind] = following
+}
+
+// Save the local preference only after the server accepted this version.
+function rememberModels() {
+  for (const kind of roles) {
+    const key = coverModelKey(form.value.settings[kind])
+    if (key) defaultMarkers[kind].value = form.value.following[kind] ? key : ''
+  }
+}
+
 function payload() {
   const { summary, brief, settings } = form.value
   return {
@@ -201,6 +241,9 @@ function refreshModels(id) {
       })
       // Update the options in place without reloading the book or resetting its draft.
       credentials.value = result.status
+      for (const kind of roles) {
+        if (form.value.following[kind]) form.value.settings[kind] = defaultChoice(groups.value, kind)
+      }
       notify(refreshNotice(result))
     } finally {
       refreshingId.value = ''
@@ -209,7 +252,9 @@ function refreshModels(id) {
 }
 function save() {
   write(async () => {
-    apply(await update('save', payload()))
+    const data = await update('save', payload())
+    rememberModels()
+    apply(data)
     notify('本书封面设置和文字已保存')
   })
 }
@@ -314,8 +359,10 @@ function launch(action, source) {
         instruction: source ? notes.value[source.id].trim() : '',
         consent: true,
       })
-      if (started) baseline.value = JSON.stringify(form.value)
-      else submitted = false
+      if (started) {
+        rememberModels()
+        baseline.value = JSON.stringify(form.value)
+      } else submitted = false
     } catch (e) {
       submitted = false
       throw e
@@ -369,7 +416,10 @@ function launch(action, source) {
             <p class="muted">根据全书原文生成总结和美术描述，也可以手动填写。</p>
           </div>
           <TaskModel
-            v-model="form.settings.summary"
+            :model-value="form.settings.summary"
+            :following="form.following.summary"
+            @update:model-value="selectModel('summary', $event)"
+            @default="selectModel('summary', $event, true)"
             kind="summary"
             :groups="groups"
             :disabled="locked"
@@ -427,7 +477,10 @@ function launch(action, source) {
             <p class="muted">默认生成竖版封面，留出书名空间。如需排字，请写明文字和位置。</p>
           </div>
           <TaskModel
-            v-model="form.settings.image"
+            :model-value="form.settings.image"
+            :following="form.following.image"
+            @update:model-value="selectModel('image', $event)"
+            @default="selectModel('image', $event, true)"
             kind="image"
             :groups="groups"
             :image-count="references.length"
@@ -471,7 +524,10 @@ function launch(action, source) {
         :locked="locked"
         :refreshing-id="refreshingId"
         v-model:current="current"
-        v-model:choice="form.settings.image"
+        :choice="form.settings.image"
+        :following="form.following.image"
+        @update:choice="selectModel('image', $event)"
+        @default="selectModel('image', $event, true)"
         v-model:notes="notes"
         @select="choose"
         @refresh="refreshModels"

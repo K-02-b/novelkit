@@ -431,12 +431,12 @@ def _import_openai():
     return openai
 
 
-def translation_options(args):
+def translation_options(args, *, packet=None):
     """Resolve one frozen client and model for all stages of a translation."""
     if not getattr(args, "profile_stdin", False):
         return {"api_key": args.api_key, "base_url": args.base_url, "timeout": args.timeout}
     try:
-        profile = json.load(sys.stdin.buffer)
+        profile = packet if packet is not None else json.load(sys.stdin.buffer)
         client = profile["client"]
         protocol = client["protocol"]
         model = profile["selection"]["model"]

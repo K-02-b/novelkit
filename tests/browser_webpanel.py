@@ -348,6 +348,8 @@ def run(page, root, base, model):
     page.get_by_label("选择第 1 行", exact=True).check()
     unchanged = page.locator(".parallel").last.element_handle()
     button("精修选中 1 段").click()
+    expect(page.get_by_label("本次精修意见")).to_have_value("")
+    button("开始精修").click()
     expect(page.locator(".en p").first).to_have_text("It swung open.", timeout=16000)
     assert unchanged.evaluate("(node) => node.isConnected")
     assert chapter.read_bytes() == b"It swung open.\r\n\r\nThe wind scattered leaves.\r\nThe door opened.\r\n"

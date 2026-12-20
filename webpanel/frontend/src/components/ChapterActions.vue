@@ -25,6 +25,7 @@ import { running, startJob, job, finished } from '../jobs'
 import { bookRoute, glossaryRows, chapterTitle } from '../book'
 import StyleLink from './StyleLink.vue'
 import TranslationSettings from './TranslationSettings.vue'
+import RefineDialog from './RefineDialog.vue'
 import ModelDialog from './ModelDialog.vue'
 import TranslationAction from './TranslationAction.vue'
 import TranslationModelPicker from './TranslationModelPicker.vue'
@@ -44,8 +45,7 @@ const { choices, selectModel } = useTranslationModels(props.work)
 function choose(kind) {
   picker.value.open(kind)
 }
-const actions = ref(null)
-const outside = ref(false)
+const refine = ref(null)
 const settings = ref(null)
 const autoRefine = ref(false)
 const observe = ref(false)
@@ -56,7 +56,6 @@ const pending = ref(false)
 const activeJob = computed(
   () => job.current?.work === props.work && job.current.chapter === props.chapter.num,
 )
-let observer
 function key(e) {
   if (
     picking.value &&
@@ -69,16 +68,11 @@ function key(e) {
     picking.value = false
 }
 onMounted(() => {
-  observer = new IntersectionObserver(([entry]) => {
-    outside.value = entry.boundingClientRect.bottom <= 0
-  })
-  observer.observe(actions.value)
   window.addEventListener('keydown', key)
 })
 let disposed = false
 onScopeDispose(() => {
   disposed = true
-  observer?.disconnect()
   window.removeEventListener('keydown', key)
 })
 const canRefine = computed(() => props.chapter.en_paragraphs > 0 && props.chapter.zh_paragraphs > 0)
@@ -149,7 +143,7 @@ async function run(kind) {
       choose(kind)
       return
     }
-    const scope = rows.length ? `选中的 ${rows.length} 段` : '整章'
+    let feedback = ''
     if (translating && (has_translated || rebuild.value || observe.value)) {
       if (
         !confirm(
@@ -162,11 +156,17 @@ async function run(kind) {
         )
       )
         return
+    } else if (kind === 'refine') {
+      feedback = await refine.value.ask({
+        chapter: num,
+        count: rows.length,
+        model: target.label,
+        ignoreDraft: ignoreDraft.value,
+      })
+      if (feedback === null || !isCurrent() || running.value) return
     } else if (
-      !translating &&
-      !confirm(
-        `确定使用 ${target.label} ${kind === 'refine' ? '精修' : '重译'}${scope}？将先备份原译文。`,
-      )
+      kind === 'retranslate' &&
+      !confirm(`确定使用 ${target.label} 重译选中的 ${rows.length} 段？将先备份原译文。`)
     )
       return
     await settings.value.savePrompt(kind)
@@ -186,6 +186,7 @@ async function run(kind) {
         observe: observe.value,
       })
     else Object.assign(body, { rows, ignore_draft: kind === 'refine' && ignoreDraft.value })
+    if (feedback) body.feedback = feedback
     await startJob(props.work, kind, body)
   } catch (e) {
     report(e)
@@ -195,7 +196,7 @@ async function run(kind) {
 }
 </script>
 <template>
-  <section ref="actions" class="card actions" aria-label="本章操作">
+  <section class="card actions" aria-label="本章操作">
     <div class="row wrap between action-line">
       <div class="row tight action-main">
         <template v-if="canRefine">
@@ -365,14 +366,10 @@ async function run(kind) {
       </div>
     </dialog>
     <ModelDialog ref="model" />
+    <RefineDialog ref="refine" />
     <TranslationModelPicker ref="picker" :choices="choices" @select="selectModel" />
 
-    <div
-      role="group"
-      aria-label="任务进度"
-      v-if="activeJob && running && outside"
-      class="reader-dock row tight"
-    >
+    <div role="group" aria-label="任务进度" v-if="activeJob && running" class="reader-dock row tight">
       <LoaderCircle class="spin accent" /><span role="status" class="truncate"
         >正在处理{{ chapterTitle(chapter.num) }}…</span
       >

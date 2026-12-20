@@ -252,6 +252,18 @@ def build_partial_messages(
     return system, user + "\n\n" + instruction
 
 
+def refine_feedback(value: str) -> str:
+    """Normalize a one-off editing request without touching the stored supplement."""
+    if not isinstance(value, str):
+        raise ValueError("精修意见必须是文本")
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value):
+        raise ValueError("精修意见包含无效字符")
+    value = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(value) > 2000:
+        raise ValueError("精修意见最多 2000 个字符")
+    return value
+
+
 def build_refine_messages(
     system_prompt: str,
     segments: List[Dict[str, Any]],
@@ -266,6 +278,7 @@ def build_refine_messages(
     neighbors: str = "",
     extra_instruction: str = "",
     ignore_draft: bool = False,
+    feedback: str = "",
 ) -> Tuple[str, str]:
     """refine 的输入：给出原文段落与**现有译文**，要求逐段点评并给出修订稿与理由。
 
@@ -309,6 +322,14 @@ def build_refine_messages(
             "- 术语库中的既定译法必须沿用，不得借修订之名替换。\n"
             "- 数字、单位、专有名词与标点结构保持准确。\n"
             "- 若某段现译已经足够好，可以原样保留，但仍要说明「无需修改」的理由。"
+        )
+
+    if feedback:
+        saved = f"【作品精修要求】\n{extra_instruction.strip()}\n\n" if extra_instruction.strip() else ""
+        extra_instruction = f"{saved}【本次精修意见】\n{feedback}"
+        instruction += (
+            "\n请按本次精修意见调整相关行，若与作品精修偏好不同，本次意见优先。"
+            "仍须遵守原文事实、既定术语、行号和输出格式。不要将意见本身写进译文或批注。"
         )
 
     system, user = build_messages(

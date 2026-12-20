@@ -187,7 +187,7 @@ AI 审核只接受已保存的文本模型。独立审核向 `/review` 提交 `a
 | --- | --- | --- |
 | POST | `/api/works/<work>/translate` | `chapter` 为章号或章节表达式。可选 `model`、`rag`、`rebuild_glossary`、`force` 和单章 `version` |
 | POST | `/api/works/<work>/retranslate` | `chapter`、`version` 和非空 `rows`。可选 `model`、`rag`、`allow_term_changes` |
-| POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft`。省略 `rows` 或传空数组会精修整章 |
+| POST | `/api/works/<work>/refine` | 与局部重译相同，另有 `ignore_draft` 和可选字符串 `feedback`。省略 `rows` 或传空数组会精修整章。单次意见去掉首尾空白后最多 2000 个字符，随本次每批精修发送，不更新作品提示词 |
 | GET | `/api/works/<work>/snippets` | 提示词类型和该作品已保存的补充要求 |
 | POST | `/api/works/<work>/snippets` | `kind` 可选 `translate`、`retranslate` 或 `refine`，`text` 最多 8000 个字符 |
 | GET | `/api/jobs` | `latest` 是最近的任务或 `null`。加 `?recent=1` 同时返回 `recent` 数组，按启动时间从新到旧列出最多 10 条任务，含最新一条。数组只含元数据，展开历史任务时按 ID 获取进度 |

@@ -1,7 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { usePreference, transferBookPreferences } from '../src/preferences.js'
 import { taskGroups, initialChoice, modelStatus, usageNotice } from '../src/taskModels.js'
-import { inputCount, summaryConsent, summaryProgress } from '../src/cover.js'
+import {
+  coverModelKey,
+  followsCoverDefault,
+  inputCount,
+  summaryConsent,
+  summaryProgress,
+} from '../src/cover.js'
 
 test('summary estimates count remaining calls, including merges and final synthesis', () => {
   const plan = { chapters: 598, chars: 1269243, chunks: 149, calls: 166 }
@@ -119,4 +126,45 @@ test('Codex uses the native image tool and honors input modalities', () => {
   assert.ok(modelStatus(group, { model: 'text' }, 'image', 1).error)
   assert.equal(modelStatus(group, { model: 'vision' }, 'image', 7).error, undefined)
   assert.ok(modelStatus(group, { model: 'vision' }, 'image', 8).error)
+})
+
+test('cover defaults track the current model without replacing a saved choice or a new image recommendation', () => {
+  const saved = { profile_id: 'art', model: 'draw', mode: 'images' }
+  const active = { profile_id: 'active', model: 'text', mode: 'auto' }
+  const marker = coverModelKey(saved)
+  assert.equal(coverModelKey({ ...saved, api_key: 'hidden' }), marker)
+  assert.equal(followsCoverDefault(saved, '', 'image', saved, active), false)
+  assert.equal(followsCoverDefault(saved, marker, 'image', saved, active), true)
+  for (const change of [{ profile_id: 'other' }, { model: 'other' }, { mode: 'auto' }]) {
+    assert.equal(followsCoverDefault({ ...saved, ...change }, marker, 'image', saved, active), false)
+  }
+  assert.equal(followsCoverDefault(null, '', 'image', saved, active), false)
+  assert.equal(followsCoverDefault(null, '', 'image', active, active), true)
+  assert.equal(followsCoverDefault(null, '', 'summary', active, active), true)
+  assert.equal(followsCoverDefault(active, '', 'summary', active, active), false)
+})
+
+test('renaming a book moves only its default markers and retiring it clears them', (t) => {
+  const prefs = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => prefs.get(key) ?? null,
+    setItem: (key, value) => prefs.set(key, value),
+    removeItem: (key) => prefs.delete(key),
+  }
+  t.after(() => delete globalThis.localStorage)
+  const markers = ['cover.summaryDefault', 'cover.imageDefault']
+  for (const key of markers) {
+    usePreference(key, '', { scope: '甲' }).value = 'a'
+    usePreference(key, '', { scope: '乙' }).value = 'b'
+  }
+  transferBookPreferences('甲', '丙')
+  for (const key of markers) {
+    assert.equal(usePreference(key, '', { scope: '甲' }).value, '')
+    assert.equal(usePreference(key, '', { scope: '丙' }).value, 'a')
+  }
+  transferBookPreferences('丙')
+  for (const key of markers) {
+    assert.equal(usePreference(key, '', { scope: '丙' }).value, '')
+    assert.equal(usePreference(key, '', { scope: '乙' }).value, 'b')
+  }
 })

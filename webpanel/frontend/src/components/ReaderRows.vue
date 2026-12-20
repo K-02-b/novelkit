@@ -5,6 +5,7 @@ import { cleanSelection } from '../text'
 import Passage from './Passage.vue'
 const props = defineProps({
   rows: Array,
+  toolbar: HTMLElement,
   mode: String,
   query: String,
   matcher: Object,
@@ -94,18 +95,48 @@ function jump(step) {
       : (active.value + step + matches.length) % matches.length
   const hit = matches[active.value]
   hit.classList.add('current')
-  hit.scrollIntoView({ block: 'center' })
+  reveal(hit)
   emit('matches', active.value + 1, matches.length)
 }
+// Center within the available reading space, including wrapped mobile search
+// controls and the selection dock. Start a very long paragraph at its first line.
+const inset = ref(0)
+watch(
+  () => props.toolbar,
+  (bar, _, cleanup) => {
+    if (!bar) return
+    const measure = () => {
+      inset.value = bar.offsetHeight + 8
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(bar)
+    measure()
+    cleanup(() => observer.disconnect())
+  },
+  { immediate: true },
+)
+function topInset() {
+  return props.toolbar ? props.toolbar.offsetHeight + 8 : inset.value
+}
+function reveal(element) {
+  if (!element) return
+  const top = topInset()
+  const bottom =
+    document.querySelector('.reader-dock')?.getBoundingClientRect().top ?? window.innerHeight
+  const rect = element.getBoundingClientRect()
+  const space = Math.max(0, bottom - top - rect.height)
+  window.scrollBy(0, rect.top - top - space / 2)
+}
 function locate(number) {
-  body.value?.querySelector(`[data-row="${number}"]`)?.scrollIntoView({ block: 'center' })
+  reveal(body.value?.querySelector(`[data-row="${number}"]`))
 }
 // Store a visible row and its offset, not the whole chapter or a page height
 // that changes as the controls open and close.
 function anchor() {
   const container = body.value
-  if (!container || container.getBoundingClientRect().top > 120) return
-  const row = [...container.children].find((el) => el.getBoundingClientRect().bottom > 100)
+  const top = topInset()
+  if (!container || container.getBoundingClientRect().top > top + 20) return
+  const row = [...container.children].find((el) => el.getBoundingClientRect().bottom > top)
   if (row) return { number: Number(row.dataset.row), top: row.getBoundingClientRect().top }
 }
 function restore(point) {
@@ -115,8 +146,9 @@ function restore(point) {
 }
 function showAbove(number, bottom) {
   const rect = body.value?.children[number - 1]?.getBoundingClientRect()
-  if (rect && rect.bottom > bottom - 8 && rect.top > 100)
-    window.scrollBy(0, Math.min(rect.bottom - bottom + 8, rect.top - 100))
+  const top = topInset()
+  if (rect && rect.bottom > bottom - 8 && rect.top > top)
+    window.scrollBy(0, Math.min(rect.bottom - bottom + 8, rect.top - top))
 }
 defineExpose({ jump, locate, anchor, restore, showAbove })
 watch(() => [props.rows, props.query, props.mode, props.matcher], resetMatches, { flush: 'post' })
@@ -141,7 +173,7 @@ onBeforeUnmount(() => {
     id="reader-body"
     ref="body"
     :class="['reader-body', mode, { picking }]"
-    :style="{ '--size': size + 'px' }"
+    :style="{ '--size': size + 'px', '--reader-inset': inset + 'px' }"
     @copy="cleanCopy"
   >
     <article

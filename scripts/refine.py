@@ -145,6 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rows", default="", metavar="SPEC",
                         help="要修订的行号，如 '3,7-9'（1 基）；留空表示全章")
     parser.add_argument("--profile-stdin", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--feedback-stdin", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", default=config.get_model())
     parser.add_argument("--base_url", default=config.get_base_url())
     parser.add_argument("--api_key", default=None)
@@ -294,12 +295,22 @@ def _run(args: argparse.Namespace) -> int:
     else:
         instruction = args.instruction or ""
 
+    # Both the optional model profile and the task-only note travel on one pipe.
+    packet = None
+    feedback = ""
+    if args.feedback_stdin:
+        try:
+            packet = json.load(sys.stdin.buffer)
+            feedback = nkprompt.refine_feedback(packet["feedback"])
+        except (ValueError, KeyError, TypeError):
+            raise ValueError("精修意见读取失败，请重新提交") from None
+
     # 客户端提前创建：RAG 阶段要问一次模型提名关键词；dry-run 不需要
     client = None
     if not args.dry_run:
         options = {}
         try:
-            options = llm.translation_options(args)
+            options = llm.translation_options(args, packet=packet)
             client = llm.create_client(**options)
         except llm.DependencyError as exc:
             ui.error(str(exc))
@@ -317,6 +328,17 @@ def _run(args: argparse.Namespace) -> int:
     all_revisions: Dict[int, Dict[str, str]] = {}
     term_payload: Dict[str, Any] = {}
     failures: List[str] = []
+
+    def request_error(exc, limit=200):
+        if not feedback:
+            return llm.translation_error(exc, options, limit)
+        # Provider errors can echo the request, including fragments of a private note.
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return f"模型请求失败（HTTP {status}）"
+        if isinstance(exc, llm.ResponseParseError):
+            return "模型回复未通过精修格式或内容校验"
+        return f"精修请求失败（{type(exc).__name__}）"
 
     for index, batch in enumerate(batches, start=1):
         focus = "\n".join(seg["zh"] for seg in batch)
@@ -338,7 +360,7 @@ def _run(args: argparse.Namespace) -> int:
         system, user = nkprompt.build_refine_messages(
             system_prompt, batch, active, anchor=anchor, prev_context=prev_ctx,
             future_context=future, research=research, style=style, book=chosen.block, neighbors=neighbors,
-            extra_instruction=instruction, ignore_draft=args.ignore_draft)
+            extra_instruction=instruction, ignore_draft=args.ignore_draft, feedback=feedback)
         if not args.ignore_draft:
             hints = {str(s["row"]): notes for s in batch
                      if (notes := review.inspect(s["zh"], s.get("en"), chosen.cards))}
@@ -346,7 +368,8 @@ def _run(args: argparse.Namespace) -> int:
                 system += "\n本地逐行复核提示可能误报，请核实后再修改。\n" + json.dumps(hints, ensure_ascii=False)
         if args.dry_run:
             ui.info(f"[dry-run] 第 {index} 批 {len(batch)} 段；system {len(system)} 字符 / user {len(user)} 字符")
-            print(user[:2000])
+            if not feedback:
+                print(user[:2000])
             continue
         params = {
             "model": args.model,
@@ -383,9 +406,9 @@ def _run(args: argparse.Namespace) -> int:
             data, matched = llm.run_with_retry(
                 attempt, retries=args.retries, base_delay=args.retry_delay,
                 on_retry=lambda n, exc, delay: ui.warn(
-                    f"第 {n} 次重试（{delay:.1f}s 后）：{llm.translation_error(exc, options, 120)}"))
+                    f"第 {n} 次重试（{delay:.1f}s 后）：{request_error(exc, 120)}"))
         except Exception as exc:  # noqa: BLE001
-            error = llm.translation_error(exc, options)
+            error = request_error(exc)
             failures.append(f"第 {index} 批：{error}")
             ui.error(f"第 {index} 批失败：{error}")
             continue
